@@ -39,12 +39,14 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="10dp"
+        android:overScrollMode="never"
         android:scrollbars="none">
 
         <com.google.android.material.chip.ChipGroup
             android:id="@+id/chipGroupEditSubject"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            app:chipSpacingHorizontal="4dp"
             app:selectionRequired="false"
             app:singleLine="true"
             app:singleSelection="true">
@@ -53,36 +55,76 @@
                 android:id="@+id/chipEditMath"
                 style="@style/Widget.Material3.Chip.Filter"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/subject_math" />
+                android:layout_height="34dp"
+                android:minWidth="0dp"
+                android:text="@string/subject_math"
+                android:textSize="12sp"
+                app:chipEndPadding="6dp"
+                app:chipMinHeight="34dp"
+                app:chipStartPadding="6dp"
+                app:ensureMinTouchTargetSize="false"
+                app:textEndPadding="2dp"
+                app:textStartPadding="2dp" />
 
             <com.google.android.material.chip.Chip
                 android:id="@+id/chipEditScience"
                 style="@style/Widget.Material3.Chip.Filter"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/subject_science" />
+                android:layout_height="34dp"
+                android:minWidth="0dp"
+                android:text="@string/subject_science"
+                android:textSize="12sp"
+                app:chipEndPadding="6dp"
+                app:chipMinHeight="34dp"
+                app:chipStartPadding="6dp"
+                app:ensureMinTouchTargetSize="false"
+                app:textEndPadding="2dp"
+                app:textStartPadding="2dp" />
 
             <com.google.android.material.chip.Chip
                 android:id="@+id/chipEditSst"
                 style="@style/Widget.Material3.Chip.Filter"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/subject_sst" />
+                android:layout_height="34dp"
+                android:minWidth="0dp"
+                android:text="@string/subject_sst"
+                android:textSize="12sp"
+                app:chipEndPadding="6dp"
+                app:chipMinHeight="34dp"
+                app:chipStartPadding="6dp"
+                app:ensureMinTouchTargetSize="false"
+                app:textEndPadding="2dp"
+                app:textStartPadding="2dp" />
 
             <com.google.android.material.chip.Chip
                 android:id="@+id/chipEditEnglish"
                 style="@style/Widget.Material3.Chip.Filter"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/subject_english" />
+                android:layout_height="34dp"
+                android:minWidth="0dp"
+                android:text="@string/subject_english"
+                android:textSize="12sp"
+                app:chipEndPadding="6dp"
+                app:chipMinHeight="34dp"
+                app:chipStartPadding="6dp"
+                app:ensureMinTouchTargetSize="false"
+                app:textEndPadding="2dp"
+                app:textStartPadding="2dp" />
 
             <com.google.android.material.chip.Chip
                 android:id="@+id/chipEditOther"
                 style="@style/Widget.Material3.Chip.Filter"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/subject_other" />
+                android:layout_height="34dp"
+                android:minWidth="0dp"
+                android:text="@string/subject_other"
+                android:textSize="12sp"
+                app:chipEndPadding="6dp"
+                app:chipMinHeight="34dp"
+                app:chipStartPadding="6dp"
+                app:ensureMinTouchTargetSize="false"
+                app:textEndPadding="2dp"
+                app:textStartPadding="2dp" />
         </com.google.android.material.chip.ChipGroup>
     </HorizontalScrollView>
 
