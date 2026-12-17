@@ -75,9 +75,13 @@ class OverlayService : Service() {
     private var isCardAttached = false
 
     private var isCardExpanded = false
+    private var isMiniBarMode = false
+    private var preferFullCardWithKeyboard = false
+    private var userDraggedMiniBar = false
     private var isKeyboardShown = false
     private var wasImeVisible = false
     private var preKeyboardCardY: Int? = null
+    private var lastKnownImeTopCardY: Int? = null
     private var pendingFocusTarget: EditText? = null
     private var focusListener: ViewTreeObserver.OnWindowFocusChangeListener? = null
     private var snapAnimator: ValueAnimator? = null
@@ -129,6 +133,7 @@ class OverlayService : Service() {
         val metrics = resources.displayMetrics
         val screenW = metrics.widthPixels
         val screenH = metrics.heightPixels
+        lastKnownImeTopCardY = null
 
         if (isBubbleAttached) {
             snapAnimator?.cancel()
@@ -137,7 +142,7 @@ class OverlayService : Service() {
             windowManager.updateViewLayout(bubbleBinding.root, bubbleParams)
         }
         if (isCardAttached) {
-            cardParams.y = cardParams.y.coerceIn(0, (screenH - dp(120)).coerceAtLeast(0))
+            cardParams.y = cardParams.y.coerceIn(0, (screenH - dp(80)).coerceAtLeast(0))
             applyCardSize()
         }
     }
@@ -263,7 +268,7 @@ class OverlayService : Service() {
         windowManager.addView(closeTargetBinding.root, closeTargetParams)
         isCloseTargetAttached = true
 
-        val initialWidth = minOf((screenW * 0.88f).toInt(), dp(400))
+        val initialWidth = fullCardWidth(screenW)
         cardParams = WindowManager.LayoutParams(
             initialWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -387,7 +392,7 @@ class OverlayService : Service() {
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun setupCardControls() {
+    private fun attachCardDragListener(dragHandle: View) {
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
         var startX = 0
         var startY = 0
@@ -395,7 +400,7 @@ class OverlayService : Service() {
         var touchStartY = 0f
         var dragging = false
 
-        cardBinding.layoutCardHeader.setOnTouchListener { _, event ->
+        dragHandle.setOnTouchListener { _, event ->
             val metrics = resources.displayMetrics
             val screenW = metrics.widthPixels
             val screenH = metrics.heightPixels
@@ -417,9 +422,13 @@ class OverlayService : Service() {
                         dragging = true
                     }
                     if (dragging && isCardAttached) {
+                        val minVisibleH = if (isMiniBarMode) dp(56) else dp(120)
                         cardParams.x = (startX + dx).coerceIn(0, (screenW - cardParams.width).coerceAtLeast(0))
-                        cardParams.y = (startY + dy).coerceIn(0, (screenH - dp(120)).coerceAtLeast(0))
+                        cardParams.y = (startY + dy).coerceIn(0, (screenH - minVisibleH).coerceAtLeast(0))
                         preKeyboardCardY = null
+                        if (isMiniBarMode) {
+                            userDraggedMiniBar = true
+                        }
                         windowManager.updateViewLayout(cardBinding.root, cardParams)
                     }
                     true
@@ -428,6 +437,11 @@ class OverlayService : Service() {
                 else -> false
             }
         }
+    }
+
+    private fun setupCardControls() {
+        attachCardDragListener(cardBinding.layoutCardHeader)
+        attachCardDragListener(cardBinding.layoutMiniDragHandle)
 
         cardBinding.etTitle.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -455,26 +469,57 @@ class OverlayService : Service() {
             saveDraft()
         }
 
-        val openKeyboardOnTap: (EditText) -> Unit = { target ->
+        cardBinding.etTitle.setOnClickListener {
             if (!isKeyboardShown) {
-                setKeyboardMode(showKeyboard = true, targetEditText = target)
+                preferFullCardWithKeyboard = true
+                isMiniBarMode = false
+                setKeyboardMode(showKeyboard = true, targetEditText = cardBinding.etTitle)
             }
         }
-        cardBinding.etTitle.setOnClickListener { openKeyboardOnTap(cardBinding.etTitle) }
-        cardBinding.etDoubt.setOnClickListener { openKeyboardOnTap(cardBinding.etDoubt) }
+        cardBinding.etDoubt.setOnClickListener {
+            if (!isKeyboardShown) {
+                openKeyboardForDoubt()
+            }
+        }
 
         cardBinding.btnMic.setOnClickListener { toggleVoiceDictation() }
         cardBinding.btnKeyboard.setOnClickListener {
             if (isKeyboardShown) {
                 setKeyboardMode(showKeyboard = false)
             } else {
-                setKeyboardMode(showKeyboard = true, targetEditText = cardBinding.etDoubt)
+                openKeyboardForDoubt()
             }
         }
 
+        cardBinding.btnMiniBar.setOnClickListener {
+            isCardExpanded = false
+            preferFullCardWithKeyboard = false
+            userDraggedMiniBar = false
+            enterMiniBarMode(ensureKeyboardOpen = true)
+        }
+
+        cardBinding.btnMiniExpand.setOnClickListener {
+            preferFullCardWithKeyboard = true
+            isMiniBarMode = false
+            userDraggedMiniBar = false
+            val screenW = resources.displayMetrics.widthPixels
+            cardParams.x = (screenW - fullCardWidth(screenW)) / 2
+            applyCardSize()
+            cardBinding.root.post {
+                repositionCardForImeIfNeeded()
+            }
+        }
+
+        cardBinding.btnMiniSave.setOnClickListener { saveCurrentDoubt() }
+        cardBinding.btnMiniClose.setOnClickListener { collapseToBubble(clearDraft = true) }
+
         cardBinding.btnExpandToggle.setOnClickListener {
+            isMiniBarMode = false
             isCardExpanded = !isCardExpanded
             applyCardSize()
+            cardBinding.root.post {
+                repositionCardForImeIfNeeded()
+            }
         }
 
         cardBinding.btnMinimize.setOnClickListener {
@@ -494,6 +539,47 @@ class OverlayService : Service() {
         }
     }
 
+    private fun openKeyboardForDoubt() {
+        if (!isMiniBarMode && !isCardExpanded && !preferFullCardWithKeyboard) {
+            enterMiniBarMode(ensureKeyboardOpen = true)
+        } else {
+            setKeyboardMode(showKeyboard = true, targetEditText = cardBinding.etDoubt)
+        }
+    }
+
+    private fun prepareMiniBarEntryPosition() {
+        val screenH = resources.displayMetrics.heightPixels
+        if (!isMiniBarMode && preKeyboardCardY == null) {
+            preKeyboardCardY = cardParams.y
+        }
+        val imeTop = lastKnownImeTopCardY
+        cardParams.y = if (imeTop != null) {
+            (imeTop - dp(56) - dp(6)).coerceAtLeast(dp(8))
+        } else {
+            // Place near the bottom initially so IME overlap reports exact imeBottom insets
+            (screenH - dp(80)).coerceAtLeast(dp(8))
+        }
+    }
+
+    private fun enterMiniBarMode(ensureKeyboardOpen: Boolean) {
+        if (isMicActive) {
+            stopVoiceDictation()
+        }
+        prepareMiniBarEntryPosition()
+        isMiniBarMode = true
+        if (ensureKeyboardOpen && !isKeyboardShown) {
+            setKeyboardMode(showKeyboard = true, targetEditText = cardBinding.etDoubt)
+        } else {
+            applyCardSize()
+            if (isKeyboardShown && isCardAttached && !cardBinding.etDoubt.hasFocus()) {
+                focusAndShowIme(cardBinding.etDoubt)
+            }
+            cardBinding.root.post {
+                repositionCardForImeIfNeeded()
+            }
+        }
+    }
+
     private fun setupCardImeAndBackSync() {
         val backKeyListener = View.OnKeyListener { _, keyCode, event ->
             if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP && isKeyboardShown) {
@@ -508,27 +594,61 @@ class OverlayService : Service() {
         cardBinding.etTitle.setOnKeyListener(backKeyListener)
         cardBinding.etDoubt.setOnKeyListener(backKeyListener)
 
+        cardBinding.root.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            val newH = bottom - top
+            val oldH = oldBottom - oldTop
+            if (newH > 0 && newH != oldH && isCardAttached) {
+                cardBinding.root.post {
+                    repositionCardForImeIfNeeded()
+                }
+            }
+        }
+
         ViewCompat.setOnApplyWindowInsetsListener(cardBinding.root) { _, insets ->
             val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
             val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
 
-            if (imeVisible && isKeyboardShown && isCardAttached && imeBottom > 0) {
-                val screenH = resources.displayMetrics.heightPixels
-                val imeTop = screenH - imeBottom
-                val cardH = cardBinding.root.height.takeIf { it > 0 } ?: dp(300)
-                if (cardParams.y + cardH > imeTop - dp(12)) {
-                    if (preKeyboardCardY == null) {
-                        preKeyboardCardY = cardParams.y
-                    }
-                    cardParams.y = (imeTop - cardH - dp(12)).coerceAtLeast(dp(8))
-                    windowManager.updateViewLayout(cardBinding.root, cardParams)
+            if (imeVisible && isKeyboardShown && isCardAttached) {
+                if (imeBottom > 0) {
+                    val cardH = cardBinding.root.height.takeIf { it > 0 }
+                        ?: if (isMiniBarMode) dp(56) else dp(300)
+                    val imeTop = cardParams.y + cardH - imeBottom
+                    lastKnownImeTopCardY = imeTop
+                    repositionCardForImeIfNeeded()
                 }
             } else if (wasImeVisible && !imeVisible && isKeyboardShown) {
                 // User dismissed keyboard via IME down-arrow or Back
+                lastKnownImeTopCardY = null
                 setKeyboardMode(showKeyboard = false)
             }
             wasImeVisible = imeVisible
             insets
+        }
+    }
+
+    private fun repositionCardForImeIfNeeded() {
+        if (!isCardAttached || !isKeyboardShown) return
+        val imeTop = lastKnownImeTopCardY ?: return
+        val cardH = cardBinding.root.height.takeIf { it > 0 }
+            ?: if (isMiniBarMode) dp(56) else dp(300)
+
+        if (isMiniBarMode) {
+            if (!userDraggedMiniBar) {
+                val targetY = (imeTop - cardH - dp(6)).coerceAtLeast(dp(8))
+                if (abs(cardParams.y - targetY) > dp(2)) {
+                    cardParams.y = targetY
+                    windowManager.updateViewLayout(cardBinding.root, cardParams)
+                }
+            }
+        } else {
+            val maxAllowedY = (imeTop - cardH - dp(8)).coerceAtLeast(dp(8))
+            if (cardParams.y > maxAllowedY) {
+                if (preKeyboardCardY == null) {
+                    preKeyboardCardY = cardParams.y
+                }
+                cardParams.y = maxAllowedY
+                windowManager.updateViewLayout(cardBinding.root, cardParams)
+            }
         }
     }
 
@@ -553,8 +673,16 @@ class OverlayService : Service() {
         val nextNum = repository.peekNextDoubtNumberForToday()
         cardBinding.etTitle.hint = "Title (optional, auto Doubt $nextNum)"
 
+        isCardExpanded = false
+        isMiniBarMode = false
+        preferFullCardWithKeyboard = false
+        userDraggedMiniBar = false
         wasImeVisible = false
+        lastKnownImeTopCardY = null
         preKeyboardCardY = null
+
+        val screenW = resources.displayMetrics.widthPixels
+        cardParams.x = (screenW - fullCardWidth(screenW)) / 2
         applyKeyboardFlags(showKeyboard = false)
         applyCardSizeParamsOnly()
 
@@ -568,7 +696,17 @@ class OverlayService : Service() {
 
     private fun collapseToBubble(clearDraft: Boolean) {
         stopVoiceDictation()
+        lastKnownImeTopCardY = null
+        val savedY = preKeyboardCardY
         setKeyboardMode(showKeyboard = false)
+        isMiniBarMode = false
+        isCardExpanded = false
+        preferFullCardWithKeyboard = false
+        userDraggedMiniBar = false
+        preKeyboardCardY = null
+        if (savedY != null) {
+            cardParams.y = savedY
+        }
         if (clearDraft) {
             clearCardFields()
         }
@@ -593,27 +731,91 @@ class OverlayService : Service() {
         closeTargetBinding.ivCloseTarget.scaleY = scale
     }
 
+    private fun fullCardWidth(screenW: Int): Int {
+        return if (isCardExpanded) {
+            minOf((screenW * 0.94f).toInt(), dp(480))
+        } else {
+            minOf((screenW * 0.88f).toInt(), dp(400))
+        }
+    }
+
     private fun applyCardSizeParamsOnly() {
         val metrics = resources.displayMetrics
         val screenW = metrics.widthPixels
         val bodyParams = cardBinding.layoutBodyRow.layoutParams as LinearLayout.LayoutParams
+        val doubtParams = cardBinding.etDoubt.layoutParams as LinearLayout.LayoutParams
 
-        if (isCardExpanded) {
-            cardParams.width = minOf((screenW * 0.94f).toInt(), dp(480))
-            cardParams.height = (metrics.heightPixels * 0.62f).toInt()
-            bodyParams.height = 0
-            bodyParams.weight = 1f
-            cardBinding.btnExpandToggle.setImageResource(R.drawable.ic_shrink)
-        } else {
-            cardParams.width = minOf((screenW * 0.88f).toInt(), dp(400))
-            cardParams.height = WindowManager.LayoutParams.WRAP_CONTENT
-            bodyParams.height = dp(112)
+        if (isMiniBarMode) {
+            cardBinding.cardRoot.setPadding(dp(6), dp(6), dp(6), dp(6))
+            cardBinding.layoutCardHeader.visibility = View.GONE
+            cardBinding.etTitle.visibility = View.GONE
+            cardBinding.layoutSideRail.visibility = View.GONE
+            cardBinding.scrollChips.visibility = View.GONE
+            cardBinding.layoutFullActions.visibility = View.GONE
+
+            cardBinding.layoutMiniDragHandle.visibility = View.VISIBLE
+            cardBinding.layoutMiniActions.visibility = View.VISIBLE
+
+            cardBinding.layoutBodyRow.gravity = Gravity.CENTER_VERTICAL
+            bodyParams.topMargin = 0
+            bodyParams.height = LinearLayout.LayoutParams.WRAP_CONTENT
             bodyParams.weight = 0f
-            cardBinding.btnExpandToggle.setImageResource(R.drawable.ic_expand)
+
+            doubtParams.height = LinearLayout.LayoutParams.WRAP_CONTENT
+            cardBinding.etDoubt.layoutParams = doubtParams
+            cardBinding.etDoubt.minHeight = dp(38)
+            cardBinding.etDoubt.maxLines = 2
+            cardBinding.etDoubt.gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            cardBinding.etDoubt.setPadding(dp(8), dp(6), dp(8), dp(6))
+            cardBinding.etDoubt.hint = getString(R.string.hint_doubt_mini)
+            cardBinding.etDoubt.isVerticalScrollBarEnabled = true
+
+            cardParams.width = minOf(screenW - dp(12), dp(540))
+            cardParams.height = WindowManager.LayoutParams.WRAP_CONTENT
+            if (!userDraggedMiniBar) {
+                cardParams.x = (screenW - cardParams.width) / 2
+            } else {
+                cardParams.x = cardParams.x.coerceIn(0, (screenW - cardParams.width).coerceAtLeast(0))
+            }
+        } else {
+            cardBinding.cardRoot.setPadding(dp(12), dp(12), dp(12), dp(12))
+            cardBinding.layoutCardHeader.visibility = View.VISIBLE
+            cardBinding.etTitle.visibility = View.VISIBLE
+            cardBinding.layoutSideRail.visibility = View.VISIBLE
+            cardBinding.scrollChips.visibility = View.VISIBLE
+            cardBinding.layoutFullActions.visibility = View.VISIBLE
+
+            cardBinding.layoutMiniDragHandle.visibility = View.GONE
+            cardBinding.layoutMiniActions.visibility = View.GONE
+
+            cardBinding.layoutBodyRow.gravity = Gravity.TOP
+            bodyParams.topMargin = dp(8)
+
+            doubtParams.height = LinearLayout.LayoutParams.MATCH_PARENT
+            cardBinding.etDoubt.layoutParams = doubtParams
+            cardBinding.etDoubt.minHeight = dp(96)
+            cardBinding.etDoubt.maxLines = Int.MAX_VALUE
+            cardBinding.etDoubt.gravity = Gravity.TOP or Gravity.START
+            cardBinding.etDoubt.setPadding(dp(10), dp(10), dp(10), dp(10))
+            cardBinding.etDoubt.hint = getString(R.string.hint_doubt)
+
+            if (isCardExpanded) {
+                cardParams.width = fullCardWidth(screenW)
+                cardParams.height = (metrics.heightPixels * 0.62f).toInt()
+                bodyParams.height = 0
+                bodyParams.weight = 1f
+                cardBinding.btnExpandToggle.setImageResource(R.drawable.ic_shrink)
+            } else {
+                cardParams.width = fullCardWidth(screenW)
+                cardParams.height = WindowManager.LayoutParams.WRAP_CONTENT
+                bodyParams.height = dp(112)
+                bodyParams.weight = 0f
+                cardBinding.btnExpandToggle.setImageResource(R.drawable.ic_expand)
+            }
+            cardParams.x = cardParams.x.coerceIn(0, (screenW - cardParams.width).coerceAtLeast(0))
         }
 
         cardBinding.layoutBodyRow.layoutParams = bodyParams
-        cardParams.x = cardParams.x.coerceIn(0, (screenW - cardParams.width).coerceAtLeast(0))
     }
 
     private fun applyCardSize() {
@@ -655,19 +857,29 @@ class OverlayService : Service() {
         clearPendingFocusListener()
         if (!showKeyboard) {
             wasImeVisible = false
+            preferFullCardWithKeyboard = false
             cardBinding.etTitle.clearFocus()
             cardBinding.etDoubt.clearFocus()
             if (isCardAttached) {
                 imm.hideSoftInputFromWindow(cardBinding.root.windowToken, 0)
             }
-            preKeyboardCardY?.let { savedY ->
-                val maxY = (resources.displayMetrics.heightPixels - dp(120)).coerceAtLeast(0)
-                cardParams.y = savedY.coerceIn(0, maxY)
-                preKeyboardCardY = null
+            if (isMiniBarMode) {
+                if (!userDraggedMiniBar) {
+                    val screenH = resources.displayMetrics.heightPixels
+                    val barH = cardBinding.root.height.takeIf { it > 0 } ?: dp(56)
+                    cardParams.y = (screenH - barH - dp(20)).coerceAtLeast(dp(8))
+                }
+            } else {
+                preKeyboardCardY?.let { savedY ->
+                    val maxY = (resources.displayMetrics.heightPixels - dp(120)).coerceAtLeast(0)
+                    cardParams.y = savedY.coerceIn(0, maxY)
+                    preKeyboardCardY = null
+                }
             }
         }
 
         applyKeyboardFlags(showKeyboard)
+        applyCardSizeParamsOnly()
 
         if (isCardAttached) {
             windowManager.updateViewLayout(cardBinding.root, cardParams)
