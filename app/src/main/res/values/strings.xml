@@ -18,6 +18,7 @@
     <string name="btn_cancel">Cancel</string>
     <string name="hint_title">Title (optional, auto Doubt #N)</string>
     <string name="hint_doubt">Tap Mic to dictate (keyboard stays hidden) or tap here to type…</string>
+    <string name="hint_doubt_mini">Speak or type doubt…</string>
     <string name="notification_channel_name">Floating Doubt Bubble</string>
     <string name="notification_title">DoubtBubble is active</string>
     <string name="notification_text">Tap the floating bubble to capture an MCQ doubt</string>
