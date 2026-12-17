@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:padding="8dp">
+
+    <ImageView
+        android:id="@+id/ivCloseTarget"
+        android:layout_width="60dp"
+        android:layout_height="60dp"
+        android:background="@drawable/bg_close_target"
+        android:contentDescription="Drag here to close"
+        android:elevation="8dp"
+        android:padding="16dp"
+        android:src="@drawable/ic_close" />
+</FrameLayout>
