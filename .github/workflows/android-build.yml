@@ -9,6 +9,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -47,3 +49,30 @@ jobs:
           name: doubt-bubble-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Extract App Version
+        id: version
+        run: |
+          VERSION_NAME=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION_CODE=$(grep -m1 'versionCode' app/build.gradle.kts | sed -E 's/.*=[[:space:]]*([0-9]+).*/\1/')
+          echo "tag=v${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
+          APK_OUT="${{ runner.temp }}/DoubtBubble-debug.apk"
+          cp "$APK_SRC" "$APK_OUT"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_OUT" --clobber
+          else
+            gh release create "$TAG" "$APK_OUT" \
+              --target "${{ github.sha }}" \
+              --title "DoubtBubble ${TAG} (Build ${{ steps.version.outputs.version_code }})" \
+              --notes "Automated debug APK build for DoubtBubble ${TAG} (versionCode ${{ steps.version.outputs.version_code }})."
+          fi
