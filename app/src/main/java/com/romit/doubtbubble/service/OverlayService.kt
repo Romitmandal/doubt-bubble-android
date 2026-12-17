@@ -75,7 +75,7 @@ class OverlayService : Service() {
     private var isCardAttached = false
 
     private var isCardExpanded = false
-    private var isMiniBarMode = false
+    private var isMiniBarMode = true
     private var preferFullCardWithKeyboard = false
     private var userDraggedMiniBar = false
     private var isKeyboardShown = false
@@ -122,7 +122,9 @@ class OverlayService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_OPEN_CARD -> {
-                showCard()
+                if (!isCardAttached) {
+                    showCard()
+                }
             }
         }
         return START_STICKY
@@ -156,9 +158,9 @@ class OverlayService : Service() {
         speechRecognizer = null
         mainHandler.removeCallbacksAndMessages(null)
 
-        removeViewSafe(bubbleBinding.root, isBubbleAttached).also { isBubbleAttached = false }
-        removeViewSafe(closeTargetBinding.root, isCloseTargetAttached).also { isCloseTargetAttached = false }
-        removeViewSafe(cardBinding.root, isCardAttached).also { isCardAttached = false }
+        removeViewImmediateSafe(bubbleBinding.root, isBubbleAttached).also { isBubbleAttached = false }
+        removeViewImmediateSafe(closeTargetBinding.root, isCloseTargetAttached).also { isCloseTargetAttached = false }
+        removeViewImmediateSafe(cardBinding.root, isCardAttached).also { isCardAttached = false }
 
         isRunning = false
         notifyRunningChanged(false)
@@ -350,13 +352,21 @@ class OverlayService : Service() {
                     true
                 }
 
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_UP -> {
                     hideCloseTarget()
                     if (!dragging) {
                         showCard()
-                    } else if (overCloseTarget && event.actionMasked == MotionEvent.ACTION_UP) {
+                    } else if (overCloseTarget) {
                         stopSelf()
                     } else {
+                        snapBubbleToEdge()
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    hideCloseTarget()
+                    if (dragging) {
                         snapBubbleToEdge()
                     }
                     true
@@ -501,6 +511,7 @@ class OverlayService : Service() {
         cardBinding.btnMiniExpand.setOnClickListener {
             preferFullCardWithKeyboard = true
             isMiniBarMode = false
+            isCardExpanded = false
             userDraggedMiniBar = false
             val screenW = resources.displayMetrics.widthPixels
             cardParams.x = (screenW - fullCardWidth(screenW)) / 2
@@ -589,7 +600,6 @@ class OverlayService : Service() {
                 false
             }
         }
-        cardBinding.root.isFocusableInTouchMode = true
         cardBinding.root.setOnKeyListener(backKeyListener)
         cardBinding.etTitle.setOnKeyListener(backKeyListener)
         cardBinding.etDoubt.setOnKeyListener(backKeyListener)
@@ -654,36 +664,40 @@ class OverlayService : Service() {
 
     private fun showBubble() {
         if (isCardAttached) {
-            removeViewSafe(cardBinding.root, true)
             isCardAttached = false
+            removeViewImmediateSafe(cardBinding.root, true)
         }
         if (!isBubbleAttached) {
+            val metrics = resources.displayMetrics
+            bubbleParams.x = bubbleParams.x.coerceIn(0, (metrics.widthPixels - dp(60)).coerceAtLeast(0))
+            bubbleParams.y = bubbleParams.y.coerceIn(0, (metrics.heightPixels - dp(80)).coerceAtLeast(0))
             windowManager.addView(bubbleBinding.root, bubbleParams)
             isBubbleAttached = true
         }
     }
 
     private fun showCard() {
+        clearPendingFocusListener()
         if (isBubbleAttached) {
-            removeViewSafe(bubbleBinding.root, true)
             isBubbleAttached = false
+            removeViewImmediateSafe(bubbleBinding.root, true)
         }
         hideCloseTarget()
 
         val nextNum = repository.peekNextDoubtNumberForToday()
         cardBinding.etTitle.hint = "Title (optional, auto Doubt $nextNum)"
 
+        // Default to slim Mini-Bar above the soft keyboard with etDoubt focused
         isCardExpanded = false
-        isMiniBarMode = false
+        isMiniBarMode = true
         preferFullCardWithKeyboard = false
         userDraggedMiniBar = false
         wasImeVisible = false
         lastKnownImeTopCardY = null
-        preKeyboardCardY = null
+        preKeyboardCardY = dp(36)
 
-        val screenW = resources.displayMetrics.widthPixels
-        cardParams.x = (screenW - fullCardWidth(screenW)) / 2
-        applyKeyboardFlags(showKeyboard = false)
+        prepareMiniBarEntryPosition()
+        applyKeyboardFlags(showKeyboard = true)
         applyCardSizeParamsOnly()
 
         if (!isCardAttached) {
@@ -692,21 +706,31 @@ class OverlayService : Service() {
         } else {
             windowManager.updateViewLayout(cardBinding.root, cardParams)
         }
+
+        requestFocusAndShowImeWhenReady(cardBinding.etDoubt)
     }
 
     private fun collapseToBubble(clearDraft: Boolean) {
+        clearPendingFocusListener()
         stopVoiceDictation()
+        wasImeVisible = false
         lastKnownImeTopCardY = null
-        val savedY = preKeyboardCardY
-        setKeyboardMode(showKeyboard = false)
-        isMiniBarMode = false
+        preKeyboardCardY = null
+        isMiniBarMode = true
         isCardExpanded = false
         preferFullCardWithKeyboard = false
         userDraggedMiniBar = false
-        preKeyboardCardY = null
-        if (savedY != null) {
-            cardParams.y = savedY
+
+        cardBinding.etTitle.clearFocus()
+        cardBinding.etDoubt.clearFocus()
+        if (isCardAttached) {
+            try {
+                imm.hideSoftInputFromWindow(cardBinding.root.windowToken, 0)
+            } catch (_: Exception) {
+            }
         }
+        applyKeyboardFlags(showKeyboard = false)
+
         if (clearDraft) {
             clearCardFields()
         }
@@ -861,7 +885,10 @@ class OverlayService : Service() {
             cardBinding.etTitle.clearFocus()
             cardBinding.etDoubt.clearFocus()
             if (isCardAttached) {
-                imm.hideSoftInputFromWindow(cardBinding.root.windowToken, 0)
+                try {
+                    imm.hideSoftInputFromWindow(cardBinding.root.windowToken, 0)
+                } catch (_: Exception) {
+                }
             }
             if (isMiniBarMode) {
                 if (!userDraggedMiniBar) {
@@ -886,26 +913,36 @@ class OverlayService : Service() {
         }
 
         if (showKeyboard && targetEditText != null && isCardAttached) {
-            if (cardBinding.root.hasWindowFocus()) {
-                focusAndShowIme(targetEditText)
-            } else {
-                pendingFocusTarget = targetEditText
-                val listener = object : ViewTreeObserver.OnWindowFocusChangeListener {
-                    override fun onWindowFocusChanged(hasFocus: Boolean) {
-                        if (hasFocus) {
-                            cardBinding.root.viewTreeObserver.removeOnWindowFocusChangeListener(this)
-                            focusListener = null
-                            val target = pendingFocusTarget
-                            pendingFocusTarget = null
-                            if (target != null && isCardAttached && isKeyboardShown) {
-                                focusAndShowIme(target)
+            requestFocusAndShowImeWhenReady(targetEditText)
+        }
+    }
+
+    private fun requestFocusAndShowImeWhenReady(targetEditText: EditText) {
+        clearPendingFocusListener()
+        targetEditText.requestFocus()
+        if (cardBinding.root.hasWindowFocus()) {
+            focusAndShowIme(targetEditText)
+        } else {
+            pendingFocusTarget = targetEditText
+            val listener = object : ViewTreeObserver.OnWindowFocusChangeListener {
+                override fun onWindowFocusChanged(hasFocus: Boolean) {
+                    if (hasFocus) {
+                        cardBinding.root.viewTreeObserver.removeOnWindowFocusChangeListener(this)
+                        focusListener = null
+                        val target = pendingFocusTarget
+                        pendingFocusTarget = null
+                        if (target != null && isCardAttached && isKeyboardShown) {
+                            target.post {
+                                if (isCardAttached && isKeyboardShown) {
+                                    focusAndShowIme(target)
+                                }
                             }
                         }
                     }
                 }
-                focusListener = listener
-                cardBinding.root.viewTreeObserver.addOnWindowFocusChangeListener(listener)
             }
+            focusListener = listener
+            cardBinding.root.viewTreeObserver.addOnWindowFocusChangeListener(listener)
         }
     }
 
@@ -1199,11 +1236,15 @@ class OverlayService : Service() {
         collapseToBubble(clearDraft = true)
     }
 
-    private fun removeViewSafe(view: View, attached: Boolean) {
+    private fun removeViewImmediateSafe(view: View, attached: Boolean) {
         if (attached) {
             try {
-                windowManager.removeView(view)
+                windowManager.removeViewImmediate(view)
             } catch (_: Exception) {
+                try {
+                    windowManager.removeView(view)
+                } catch (_: Exception) {
+                }
             }
         }
     }
