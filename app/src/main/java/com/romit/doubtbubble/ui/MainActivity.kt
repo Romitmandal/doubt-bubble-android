@@ -1,6 +1,7 @@
 package com.romit.doubtbubble.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -9,6 +10,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
 import android.widget.Toast
@@ -31,6 +33,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var adapter: DoubtAdapter
 
     private var pendingStartAfterPermissions = false
+    private var hasPromptedBatteryThisSession = false
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -54,11 +57,35 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (!granted) {
-            Toast.makeText(
-                this,
-                "Mic permission denied — voice dictation won't work until enabled",
-                Toast.LENGTH_LONG
-            ).show()
+            val permanentlyDenied = !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
+            if (permanentlyDenied) {
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Microphone Permission Disabled")
+                    .setMessage("Voice dictation is disabled because Microphone permission was permanently denied. You can enable it in App Settings.")
+                    .setPositiveButton("Open App Settings") { _, _ ->
+                        val intent = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:$packageName")
+                        )
+                        startActivity(intent)
+                        if (pendingStartAfterPermissions) {
+                            continueStartOverlayFlowAfterAudio()
+                        }
+                    }
+                    .setNegativeButton("Continue Without Mic") { _, _ ->
+                        if (pendingStartAfterPermissions) {
+                            continueStartOverlayFlowAfterAudio()
+                        }
+                    }
+                    .show()
+                return@registerForActivityResult
+            } else {
+                Toast.makeText(
+                    this,
+                    "Mic permission denied — voice dictation won't work until enabled",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
         if (pendingStartAfterPermissions) {
             continueStartOverlayFlowAfterAudio()
@@ -67,6 +94,14 @@ class MainActivity : AppCompatActivity() {
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
+    ) {
+        if (pendingStartAfterPermissions) {
+            continueStartOverlayFlowAfterNotifications()
+        }
+    }
+
+    private val batteryOptimizationLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
     ) {
         if (pendingStartAfterPermissions) {
             pendingStartAfterPermissions = false
@@ -97,6 +132,10 @@ class MainActivity : AppCompatActivity() {
 
         binding.rvDoubts.layoutManager = LinearLayoutManager(this)
         binding.rvDoubts.adapter = adapter
+
+        binding.btnExportAll.setOnClickListener {
+            showExportDialog()
+        }
 
         binding.switchBubble.setOnClickListener {
             val shouldStart = binding.switchBubble.isChecked
@@ -134,6 +173,7 @@ class MainActivity : AppCompatActivity() {
         val groups = repository.getDayGroups()
         adapter.submitGroups(groups)
         binding.layoutEmpty.visibility = if (groups.isEmpty()) View.VISIBLE else View.GONE
+        binding.btnExportAll.isEnabled = groups.isNotEmpty()
     }
 
     private fun updateBubbleStatusUi() {
@@ -194,6 +234,36 @@ class MainActivity : AppCompatActivity() {
                 return
             }
         }
+        continueStartOverlayFlowAfterNotifications()
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun continueStartOverlayFlowAfterNotifications() {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (!pm.isIgnoringBatteryOptimizations(packageName) && !hasPromptedBatteryThisSession) {
+            hasPromptedBatteryThisSession = true
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Keep Floating Bubble Alive")
+                .setMessage("To prevent your phone (especially Vivo/OEM battery savers) from killing the floating bubble mid-quiz, allow unrestricted background battery usage.")
+                .setPositiveButton("Allow") { _, _ ->
+                    try {
+                        val intent = Intent(
+                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            Uri.parse("package:$packageName")
+                        )
+                        batteryOptimizationLauncher.launch(intent)
+                    } catch (_: Exception) {
+                        pendingStartAfterPermissions = false
+                        launchOverlayService()
+                    }
+                }
+                .setNegativeButton("Not Now") { _, _ ->
+                    pendingStartAfterPermissions = false
+                    launchOverlayService()
+                }
+                .show()
+            return
+        }
         pendingStartAfterPermissions = false
         launchOverlayService()
     }
@@ -206,6 +276,37 @@ class MainActivity : AppCompatActivity() {
         val intent = Intent(this, OverlayService::class.java)
         ContextCompat.startForegroundService(this, intent)
         updateBubbleStatusUi()
+    }
+
+    private fun showExportDialog() {
+        val options = arrayOf(
+            "Share All as Plain Text",
+            "Share All as JSON Backup",
+            "Copy All to Clipboard"
+        )
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Export / Backup Doubts")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> shareText(repository.exportAllAsText(), "DoubtBubble Doubts")
+                    1 -> shareText(repository.exportAllAsJson(), "DoubtBubble JSON Backup")
+                    2 -> copyText(repository.exportAllAsText(), "Copied all doubts to clipboard")
+                }
+            }
+            .show()
+    }
+
+    private fun shareText(content: String, subject: String) {
+        if (content.isBlank()) {
+            Toast.makeText(this, "No doubts to export yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, content)
+        }
+        startActivity(Intent.createChooser(intent, subject))
     }
 
     private fun showEditDialog(item: DoubtItem) {
