@@ -159,6 +159,18 @@ class DoubtRepository private constructor(context: Context) {
         return sb.toString().trimEnd()
     }
 
+    fun exportAllAsText(): String {
+        val groups = getDayGroups()
+        if (groups.isEmpty()) return ""
+        return groups.joinToString("\n\n====================\n\n") { formatDayForCopy(it) }
+    }
+
+    fun exportAllAsJson(): String {
+        synchronized(lock) {
+            return buildJsonArrayLocked().toString(2)
+        }
+    }
+
     private fun computeNextNumberForDateLocked(dateIso: String): Int {
         val dayItems = doubts.filter { it.dateIso == dateIso }
         val regex = Regex("^Doubt\\s+(\\d+)$", RegexOption.IGNORE_CASE)
@@ -196,7 +208,7 @@ class DoubtRepository private constructor(context: Context) {
         }
     }
 
-    private fun saveToDiskLocked() {
+    private fun buildJsonArrayLocked(): JSONArray {
         val arr = JSONArray()
         for (item in doubts) {
             val obj = JSONObject().apply {
@@ -210,6 +222,11 @@ class DoubtRepository private constructor(context: Context) {
             }
             arr.put(obj)
         }
+        return arr
+    }
+
+    private fun saveToDiskLocked() {
+        val arr = buildJsonArrayLocked()
         val parent = storageFile.parentFile
         if (parent != null && !parent.exists()) {
             parent.mkdirs()
