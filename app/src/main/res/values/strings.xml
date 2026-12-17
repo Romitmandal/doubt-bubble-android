@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DoubtBubble</string>
+    <string name="subtitle">Offline MCQ Doubt Capture</string>
+    <string name="bubble_toggle_title">Floating Doubt Bubble</string>
+    <string name="bubble_status_active">Active over other apps</string>
+    <string name="bubble_status_inactive">Off • Tap switch to launch overlay</string>
+    <string name="empty_title">No doubts captured yet</string>
+    <string name="empty_subtitle">Turn on the Floating Doubt Bubble above, switch to any quiz or MCQ site, and tap the bubble to record or type a doubt.</string>
+    <string name="copy_all">Copy All</string>
+    <string name="subject_math">Math</string>
+    <string name="subject_science">Science</string>
+    <string name="subject_sst">SST</string>
+    <string name="subject_english">English</string>
+    <string name="subject_other">Other</string>
+    <string name="btn_save">Save</string>
+    <string name="btn_clear">Clear</string>
+    <string name="btn_cancel">Cancel</string>
+    <string name="hint_title">Title (optional, auto Doubt #N)</string>
+    <string name="hint_doubt">Tap Mic to dictate (keyboard stays hidden) or tap here to type…</string>
+    <string name="notification_channel_name">Floating Doubt Bubble</string>
+    <string name="notification_title">DoubtBubble is active</string>
+    <string name="notification_text">Tap the floating bubble to capture an MCQ doubt</string>
+    <string name="action_new_doubt">New Doubt</string>
+    <string name="action_stop">Stop</string>
+</resources>
