@@ -5,6 +5,8 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.romit.doubtbubble.R
 import com.romit.doubtbubble.data.DoubtRepository.DayGroup
@@ -21,33 +23,31 @@ class DoubtAdapter(
     private val onItemClick: (DoubtItem) -> Unit,
     private val onToggleResolved: (DoubtItem) -> Unit,
     private val onDeleteClick: (DoubtItem) -> Unit
-) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+) : ListAdapter<DoubtAdapter.Row, RecyclerView.ViewHolder>(DIFF_CALLBACK) {
 
     sealed class Row {
         data class Header(val group: DayGroup) : Row()
         data class Item(val doubt: DoubtItem) : Row()
     }
 
-    private val rows = mutableListOf<Row>()
     private val timeFormatter = DateTimeFormatter.ofPattern("hh:mm a", Locale.getDefault())
 
     fun submitGroups(groups: List<DayGroup>) {
-        rows.clear()
-        for (group in groups) {
-            rows.add(Row.Header(group))
-            for (doubt in group.doubts) {
-                rows.add(Row.Item(doubt))
+        val newRows = buildList {
+            for (group in groups) {
+                add(Row.Header(group))
+                for (doubt in group.doubts) {
+                    add(Row.Item(doubt))
+                }
             }
         }
-        notifyDataSetChanged()
+        submitList(newRows)
     }
 
-    override fun getItemViewType(position: Int): Int = when (rows[position]) {
+    override fun getItemViewType(position: Int): Int = when (getItem(position)) {
         is Row.Header -> VIEW_TYPE_HEADER
         is Row.Item -> VIEW_TYPE_ITEM
     }
-
-    override fun getItemCount(): Int = rows.size
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
         val inflater = LayoutInflater.from(parent.context)
@@ -59,7 +59,7 @@ class DoubtAdapter(
     }
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
-        when (val row = rows[position]) {
+        when (val row = getItem(position)) {
             is Row.Header -> (holder as HeaderViewHolder).bind(row.group)
             is Row.Item -> (holder as ItemViewHolder).bind(row.doubt)
         }
@@ -133,5 +133,21 @@ class DoubtAdapter(
     companion object {
         private const val VIEW_TYPE_HEADER = 0
         private const val VIEW_TYPE_ITEM = 1
+
+        private val DIFF_CALLBACK = object : DiffUtil.ItemCallback<Row>() {
+            override fun areItemsTheSame(oldItem: Row, newItem: Row): Boolean {
+                return when {
+                    oldItem is Row.Header && newItem is Row.Header ->
+                        oldItem.group.dateIso == newItem.group.dateIso
+                    oldItem is Row.Item && newItem is Row.Item ->
+                        oldItem.doubt.id == newItem.doubt.id
+                    else -> false
+                }
+            }
+
+            override fun areContentsTheSame(oldItem: Row, newItem: Row): Boolean {
+                return oldItem == newItem
+            }
+        }
     }
 }
