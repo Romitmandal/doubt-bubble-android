@@ -64,6 +64,12 @@ class SessionPrefs private constructor(context: Context) {
         SHOW_PROMPT
     }
 
+    data class KeyEntry(
+        val slotIndex: Int,
+        val keyNumber: Int,
+        val apiKey: String
+    )
+
     data class ActiveSession(
         val id: String,
         val startMillis: Long,
@@ -75,6 +81,23 @@ class SessionPrefs private constructor(context: Context) {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
+
+    init {
+        migrateLegacySingleKeyIfNeeded()
+    }
+
+    private fun migrateLegacySingleKeyIfNeeded() {
+        val slot0Key = keyPrefName(0)
+        if (!prefs.contains(slot0Key) && prefs.contains(LEGACY_KEY_GEMINI_API_KEY)) {
+            val legacyVal = prefs.getString(LEGACY_KEY_GEMINI_API_KEY, "").orEmpty().trim()
+            val editor = prefs.edit()
+            if (legacyVal.isNotEmpty()) {
+                editor.putString(slot0Key, legacyVal)
+            }
+            editor.remove(LEGACY_KEY_GEMINI_API_KEY)
+            editor.apply()
+        }
+    }
 
     fun addListener(listener: () -> Unit) {
         listeners.addIfAbsent(listener)
@@ -120,14 +143,7 @@ class SessionPrefs private constructor(context: Context) {
             prefs.edit().putBoolean(KEY_SUPPRESSED, value).apply()
         }
 
-    // --- Gemini & Voice Settings ---
-
-    var geminiApiKey: String
-        get() = prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty().trim()
-        set(value) {
-            prefs.edit().putString(KEY_GEMINI_API_KEY, value.trim()).apply()
-            notifyListeners()
-        }
+    // --- Multi-Key Gemini & Voice Settings (Up to 5 Keys) ---
 
     var voiceMode: VoiceMode
         get() = VoiceMode.fromKey(prefs.getString(KEY_VOICE_MODE, VoiceMode.GEMINI_AUTO_FALLBACK.key))
@@ -145,74 +161,124 @@ class SessionPrefs private constructor(context: Context) {
             notifyListeners()
         }
 
-    var isGeminiCooldownActive: Boolean
-        get() = prefs.getBoolean(KEY_GEMINI_COOLDOWN_ACTIVE, false)
-        private set(value) {
-            prefs.edit().putBoolean(KEY_GEMINI_COOLDOWN_ACTIVE, value).apply()
-        }
+    fun getGeminiApiKey(slot: Int): String {
+        if (slot !in 0 until MAX_GEMINI_KEYS) return ""
+        return prefs.getString(keyPrefName(slot), "").orEmpty().trim()
+    }
 
-    var cooldownUntilMillis: Long
-        get() = prefs.getLong(KEY_GEMINI_COOLDOWN_UNTIL, 0L)
-        private set(value) {
-            prefs.edit().putLong(KEY_GEMINI_COOLDOWN_UNTIL, value).apply()
-        }
+    fun setGeminiApiKey(slot: Int, rawKey: String) {
+        if (slot !in 0 until MAX_GEMINI_KEYS) return
+        val newKey = rawKey.trim()
+        val oldKey = getGeminiApiKey(slot)
+        if (newKey == oldKey) return
 
-    var lastCooldownReason: String
-        get() = prefs.getString(KEY_GEMINI_COOLDOWN_REASON, "").orEmpty()
-        private set(value) {
-            prefs.edit().putString(KEY_GEMINI_COOLDOWN_REASON, value).apply()
-        }
+        val editor = prefs.edit().putString(keyPrefName(slot), newKey)
+        // Automatically clear that slot's cooldown when edited or added
+        editor.putBoolean(cooldownActiveKey(slot), false)
+        editor.putLong(cooldownUntilKey(slot), 0L)
+        editor.remove(cooldownReasonKey(slot))
+        editor.apply()
+        notifyListeners()
+    }
 
-    fun isCooldownCurrentlyActive(nowMillis: Long = System.currentTimeMillis()): Boolean {
-        if (!isGeminiCooldownActive) return false
+    fun getConfiguredKeys(): List<KeyEntry> {
+        val list = mutableListOf<KeyEntry>()
+        for (slot in 0 until MAX_GEMINI_KEYS) {
+            val k = getGeminiApiKey(slot)
+            if (k.isNotBlank()) {
+                list.add(KeyEntry(slotIndex = slot, keyNumber = slot + 1, apiKey = k))
+            }
+        }
+        return list
+    }
+
+    fun getAvailableKeys(nowMillis: Long = System.currentTimeMillis()): List<KeyEntry> {
+        return getConfiguredKeys().filter { !isKeyInCooldown(it.slotIndex, nowMillis) }
+    }
+
+    fun isKeyInCooldown(slot: Int, nowMillis: Long = System.currentTimeMillis()): Boolean {
+        if (slot !in 0 until MAX_GEMINI_KEYS) return false
+        if (!prefs.getBoolean(cooldownActiveKey(slot), false)) return false
         val duration = geminiCooldownDuration
         if (duration == GeminiCooldownDuration.MANUAL_ONLY) return true
-        val until = cooldownUntilMillis
+
+        val until = prefs.getLong(cooldownUntilKey(slot), 0L)
         if (until <= 0L || nowMillis >= until) {
-            resetGeminiCooldown()
+            clearKeyCooldownInternal(slot)
             return false
         }
         return true
     }
 
-    fun activateGeminiCooldown(reason: String, nowMillis: Long = System.currentTimeMillis()) {
+    fun activateKeyCooldown(slot: Int, reason: String, nowMillis: Long = System.currentTimeMillis()) {
+        if (slot !in 0 until MAX_GEMINI_KEYS) return
         val duration = geminiCooldownDuration
         val until = if (duration.millis > 0L) nowMillis + duration.millis else 0L
         prefs.edit()
-            .putBoolean(KEY_GEMINI_COOLDOWN_ACTIVE, true)
-            .putLong(KEY_GEMINI_COOLDOWN_UNTIL, until)
-            .putString(KEY_GEMINI_COOLDOWN_REASON, reason)
+            .putBoolean(cooldownActiveKey(slot), true)
+            .putLong(cooldownUntilKey(slot), until)
+            .putString(cooldownReasonKey(slot), reason)
             .apply()
         notifyListeners()
     }
 
-    fun resetGeminiCooldown() {
-        prefs.edit()
-            .putBoolean(KEY_GEMINI_COOLDOWN_ACTIVE, false)
-            .putLong(KEY_GEMINI_COOLDOWN_UNTIL, 0L)
-            .remove(KEY_GEMINI_COOLDOWN_REASON)
-            .apply()
+    fun resetAllGeminiCooldowns() {
+        val editor = prefs.edit()
+        for (slot in 0 until MAX_GEMINI_KEYS) {
+            editor.putBoolean(cooldownActiveKey(slot), false)
+            editor.putLong(cooldownUntilKey(slot), 0L)
+            editor.remove(cooldownReasonKey(slot))
+        }
+        editor.apply()
         notifyListeners()
     }
 
     fun getVoiceEngineStatusSummary(nowMillis: Long = System.currentTimeMillis()): String {
+        val configured = getConfiguredKeys()
+        val available = configured.filter { !isKeyInCooldown(it.slotIndex, nowMillis) }
+
         return when (voiceMode) {
             VoiceMode.ALWAYS_LOCAL -> "Active: Local Mic (Offline)"
             VoiceMode.ALWAYS_GEMINI -> {
-                if (geminiApiKey.isBlank()) "Gemini API Key required"
-                else "Active: Always Gemini AI"
+                when {
+                    configured.isEmpty() -> "No keys configured (0/$MAX_GEMINI_KEYS)"
+                    available.isEmpty() -> "All ${configured.size}/$MAX_GEMINI_KEYS keys in cooldown"
+                    else -> buildActiveKeyLine(configured, available, nowMillis)
+                }
             }
             VoiceMode.GEMINI_AUTO_FALLBACK -> {
                 when {
-                    geminiApiKey.isBlank() -> "Fallback: Local Mic (no Gemini key)"
-                    isCooldownCurrentlyActive(nowMillis) -> {
-                        val reason = lastCooldownReason.ifBlank { "limit hit" }
-                        "Fallback: Local Mic ($reason)"
-                    }
-                    else -> "Active: Gemini AI"
+                    configured.isEmpty() -> "Fallback: Local Mic (no keys configured)"
+                    available.isEmpty() -> "Fallback: Local Mic (all configured keys hit limit)"
+                    else -> buildActiveKeyLine(configured, available, nowMillis)
                 }
             }
         }
+    }
+
+    private fun buildActiveKeyLine(
+        configured: List<KeyEntry>,
+        available: List<KeyEntry>,
+        nowMillis: Long
+    ): String {
+        val active = available.first()
+        val skippedCooled = configured.filter {
+            it.slotIndex < active.slotIndex && isKeyInCooldown(it.slotIndex, nowMillis)
+        }
+        return if (skippedCooled.isNotEmpty()) {
+            val names = skippedCooled.joinToString(", ") { "Key ${it.keyNumber}" }
+            "Active: Key ${active.keyNumber} ($names in cooldown)"
+        } else {
+            "Active: Key ${active.keyNumber} (${configured.size}/$MAX_GEMINI_KEYS configured)"
+        }
+    }
+
+    private fun clearKeyCooldownInternal(slot: Int) {
+        prefs.edit()
+            .putBoolean(cooldownActiveKey(slot), false)
+            .putLong(cooldownUntilKey(slot), 0L)
+            .remove(cooldownReasonKey(slot))
+            .apply()
     }
 
     // --- Session State ---
@@ -339,7 +405,14 @@ class SessionPrefs private constructor(context: Context) {
         }
     }
 
+    private fun keyPrefName(slot: Int) = "setting_gemini_api_key_$slot"
+    private fun cooldownActiveKey(slot: Int) = "gemini_key_cooldown_active_$slot"
+    private fun cooldownUntilKey(slot: Int) = "gemini_key_cooldown_until_$slot"
+    private fun cooldownReasonKey(slot: Int) = "gemini_key_cooldown_reason_$slot"
+
     companion object {
+        const val MAX_GEMINI_KEYS = 5
+
         private const val PREFS_NAME = "doubt_bubble_session_prefs"
         private const val KEY_ACTIVE_ID = "active_session_id"
         private const val KEY_ACTIVE_START = "active_session_start"
@@ -352,12 +425,9 @@ class SessionPrefs private constructor(context: Context) {
         private const val KEY_ASK_CLEAR_AFTER_COPY = "setting_ask_clear_after_copy"
         private const val KEY_AUTO_DELETE_DAYS = "setting_auto_delete_days"
 
-        private const val KEY_GEMINI_API_KEY = "setting_gemini_api_key"
+        private const val LEGACY_KEY_GEMINI_API_KEY = "setting_gemini_api_key"
         private const val KEY_VOICE_MODE = "setting_voice_mode"
         private const val KEY_GEMINI_COOLDOWN_DURATION = "setting_gemini_cooldown_duration"
-        private const val KEY_GEMINI_COOLDOWN_ACTIVE = "gemini_cooldown_active"
-        private const val KEY_GEMINI_COOLDOWN_UNTIL = "gemini_cooldown_until_millis"
-        private const val KEY_GEMINI_COOLDOWN_REASON = "gemini_cooldown_reason"
 
         private val timeFormatter = DateTimeFormatter.ofPattern("hh:mm a", Locale.getDefault())
 
