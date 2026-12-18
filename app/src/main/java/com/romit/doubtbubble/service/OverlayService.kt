@@ -414,7 +414,6 @@ class OverlayService : Service() {
 
                         if (isMicGestureArmed) {
                             if (dy > dp(48)) {
-                                // User dragged downward instead of upward — allow normal close drag
                                 isMicGestureArmed = false
                                 overMicTarget = false
                                 hideMicTarget()
@@ -535,7 +534,7 @@ class OverlayService : Service() {
         micTargetBinding.ivMicTarget.scaleY = scale
     }
 
-    // --- Hold & Swipe-Up Voice Capture (Gemini + Local Mic Auto-Fallback) ---
+    // --- Hold & Swipe-Up Voice Capture (Multi-Key Gemini Rotation + Local Mic Auto-Fallback) ---
 
     private fun startRedBubbleVoiceCapture() {
         if (isVoiceRecording) return
@@ -562,9 +561,10 @@ class OverlayService : Service() {
                 startLocalSpeechRecording()
             }
             SessionPrefs.VoiceMode.GEMINI_AUTO_FALLBACK -> {
-                val key = sessionPrefs.geminiApiKey
+                val configured = sessionPrefs.getConfiguredKeys()
+                val available = sessionPrefs.getAvailableKeys()
                 when {
-                    key.isBlank() -> {
+                    configured.isEmpty() -> {
                         Toast.makeText(
                             this,
                             "No Gemini key saved → Using Local Mic",
@@ -572,7 +572,8 @@ class OverlayService : Service() {
                         ).show()
                         startLocalSpeechRecording()
                     }
-                    sessionPrefs.isCooldownCurrentlyActive() -> {
+                    available.isEmpty() -> {
+                        // All configured keys are in cooldown — silently use Local Mic
                         startLocalSpeechRecording()
                     }
                     else -> {
@@ -581,15 +582,26 @@ class OverlayService : Service() {
                 }
             }
             SessionPrefs.VoiceMode.ALWAYS_GEMINI -> {
-                val key = sessionPrefs.geminiApiKey
-                if (key.isBlank()) {
-                    Toast.makeText(
-                        this,
-                        "Add Gemini API Key in Settings first",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                } else {
-                    startGeminiAudioRecording()
+                val configured = sessionPrefs.getConfiguredKeys()
+                val available = sessionPrefs.getAvailableKeys()
+                when {
+                    configured.isEmpty() -> {
+                        Toast.makeText(
+                            this,
+                            "Add Gemini API Key in Settings first",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    available.isEmpty() -> {
+                        Toast.makeText(
+                            this,
+                            "All Gemini keys are in cooldown — tap Reset All Keys Now in Settings",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    else -> {
+                        startGeminiAudioRecording()
+                    }
                 }
             }
         }
@@ -820,51 +832,77 @@ class OverlayService : Service() {
             return
         }
 
-        Toast.makeText(this, "Saving doubt...", Toast.LENGTH_SHORT).show()
-        val apiKey = sessionPrefs.geminiApiKey
-        val activeSession = sessionPrefs.getActiveSession()
+        val availableKeys = sessionPrefs.getAvailableKeys()
         val modeAtStop = sessionPrefs.voiceMode
+        if (availableKeys.isEmpty()) {
+            try {
+                audioFile.delete()
+            } catch (_: Exception) {
+            }
+            val msg = if (modeAtStop == SessionPrefs.VoiceMode.GEMINI_AUTO_FALLBACK) {
+                "All Gemini keys hit limit → Switched to Local Mic"
+            } else {
+                "No available Gemini keys"
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            return
+        }
 
-        GeminiTranscriber.transcribeAudioFile(audioFile, apiKey) { result ->
-            when (result) {
-                is GeminiTranscriber.TranscribeResult.Success -> {
-                    repository.addDoubt(
-                        rawTitle = "",
-                        content = result.text,
-                        subject = "",
-                        session = activeSession
-                    )
-                    Toast.makeText(this, "Doubt saved ✓", Toast.LENGTH_SHORT).show()
-                }
-                is GeminiTranscriber.TranscribeResult.RateLimited -> {
-                    if (modeAtStop == SessionPrefs.VoiceMode.GEMINI_AUTO_FALLBACK) {
-                        sessionPrefs.activateGeminiCooldown("limit hit")
-                        Toast.makeText(
-                            this,
-                            "Gemini limit hit → Switched to Local Mic",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    } else {
+        Toast.makeText(this, "Saving doubt...", Toast.LENGTH_SHORT).show()
+        val activeSession = sessionPrefs.getActiveSession()
+
+        GeminiTranscriber.transcribeWithRotation(
+            audioFile = audioFile,
+            keys = availableKeys,
+            onKeyCooldown = { slotIndex, reason ->
+                sessionPrefs.activateKeyCooldown(slotIndex, reason)
+            },
+            onKeySwitched = { fromNum, toNum ->
+                Toast.makeText(
+                    this,
+                    "Key $fromNum limit hit → Using Key $toNum",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
+            onComplete = { result ->
+                when (result) {
+                    is GeminiTranscriber.RotationResult.Success -> {
+                        repository.addDoubt(
+                            rawTitle = "",
+                            content = result.text,
+                            subject = "",
+                            session = activeSession
+                        )
+                        Toast.makeText(this, "Doubt saved ✓", Toast.LENGTH_SHORT).show()
+                    }
+                    is GeminiTranscriber.RotationResult.AllKeysExhausted -> {
+                        if (modeAtStop == SessionPrefs.VoiceMode.GEMINI_AUTO_FALLBACK) {
+                            Toast.makeText(
+                                this,
+                                "All Gemini keys hit limit → Switched to Local Mic",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    is GeminiTranscriber.RotationResult.NetworkFailure -> {
+                        if (modeAtStop == SessionPrefs.VoiceMode.GEMINI_AUTO_FALLBACK) {
+                            Toast.makeText(
+                                this,
+                                "All Gemini keys hit limit → Switched to Local Mic",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    is GeminiTranscriber.RotationResult.OtherError -> {
                         Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
                     }
-                }
-                is GeminiTranscriber.TranscribeResult.NetworkError -> {
-                    if (modeAtStop == SessionPrefs.VoiceMode.GEMINI_AUTO_FALLBACK) {
-                        sessionPrefs.activateGeminiCooldown("network error")
-                        Toast.makeText(
-                            this,
-                            "Gemini limit hit → Switched to Local Mic",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    } else {
-                        Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
-                    }
-                }
-                is GeminiTranscriber.TranscribeResult.ApiError -> {
-                    Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
                 }
             }
-        }
+        )
     }
 
     private fun stopAndSaveLocalSpeech() {
