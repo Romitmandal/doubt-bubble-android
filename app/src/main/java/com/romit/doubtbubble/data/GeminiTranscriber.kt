@@ -156,7 +156,11 @@ object GeminiTranscriber {
                 }
             }.orEmpty()
 
-            if (code == 429 || code == 403) {
+            val isInvalidKeyError = code == 401 || (code == 400 && (
+                body.contains("API_KEY_INVALID", ignoreCase = true) ||
+                    body.contains("API key not valid", ignoreCase = true)
+                ))
+            if (code == 429 || code == 403 || isInvalidKeyError) {
                 return SingleAttempt.RotatableError(code, "Gemini API error: $code")
             }
             if (code !in 200..299) {
