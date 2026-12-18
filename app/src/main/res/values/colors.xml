@@ -19,4 +19,8 @@
     <color name="close_target_bg">#CC1E293B</color>
     <color name="close_target_active">#E6DC2626</color>
     <color name="drag_pill">#CBD5E1</color>
+    <color name="dial_orange">#F97316</color>
+    <color name="dial_dark_surface">#F2090D16</color>
+    <color name="session_strip_bg">#FFF7ED</color>
+    <color name="session_strip_stroke">#FED7AA</color>
 </resources>
