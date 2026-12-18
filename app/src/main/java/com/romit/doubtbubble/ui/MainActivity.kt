@@ -56,45 +56,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private val audioPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (!granted) {
-            val permanentlyDenied = !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
-            if (permanentlyDenied) {
-                MaterialAlertDialogBuilder(this)
-                    .setTitle("Microphone Permission Disabled")
-                    .setMessage("Hold & Swipe-Up voice capture needs Microphone permission. You can enable it in App Settings.")
-                    .setPositiveButton("Open App Settings") { _, _ ->
-                        val intent = Intent(
-                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            Uri.parse("package:$packageName")
-                        )
-                        startActivity(intent)
-                        if (pendingStartAfterPermissions) {
-                            continueStartOverlayFlowAfterAudio()
-                        }
-                    }
-                    .setNegativeButton("Continue Without Mic") { _, _ ->
-                        if (pendingStartAfterPermissions) {
-                            continueStartOverlayFlowAfterAudio()
-                        }
-                    }
-                    .show()
-                return@registerForActivityResult
-            } else {
-                Toast.makeText(
-                    this,
-                    "Mic permission denied — Hold & Swipe-Up voice recording won't work until enabled",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-        }
-        if (pendingStartAfterPermissions) {
-            continueStartOverlayFlowAfterAudio()
-        }
-    }
-
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
@@ -321,18 +282,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun continueStartOverlayFlow() {
-        val hasAudio = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!hasAudio) {
-            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            return
-        }
-        continueStartOverlayFlowAfterAudio()
-    }
-
-    private fun continueStartOverlayFlowAfterAudio() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val hasNotif = ContextCompat.checkSelfPermission(
                 this,
