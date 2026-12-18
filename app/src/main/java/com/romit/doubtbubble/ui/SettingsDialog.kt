@@ -4,6 +4,7 @@ import android.content.Context
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.LayoutInflater
+import android.view.View
 import android.widget.Toast
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.romit.doubtbubble.R
@@ -21,8 +22,81 @@ object SettingsDialog {
     ) {
         val binding = DialogSettingsBinding.inflate(LayoutInflater.from(context))
 
-        // Voice & Gemini AI controls
-        binding.etGeminiApiKey.setText(sessionPrefs.geminiApiKey)
+        val keyRows = listOf(
+            binding.rowKey1,
+            binding.rowKey2,
+            binding.rowKey3,
+            binding.rowKey4,
+            binding.rowKey5
+        )
+        val keyEdits = listOf(
+            binding.etGeminiKey1,
+            binding.etGeminiKey2,
+            binding.etGeminiKey3,
+            binding.etGeminiKey4,
+            binding.etGeminiKey5
+        )
+        val clearBtns = listOf(
+            binding.btnClearKey1,
+            binding.btnClearKey2,
+            binding.btnClearKey3,
+            binding.btnClearKey4,
+            binding.btnClearKey5
+        )
+
+        fun refreshVoiceStatus() {
+            binding.tvVoiceEngineStatus.text = sessionPrefs.getVoiceEngineStatusSummary()
+        }
+
+        fun refreshAddKeyVisibility() {
+            val allVisible = keyRows.all { it.visibility == View.VISIBLE }
+            binding.btnAddApiKey.visibility = if (allVisible) View.GONE else View.VISIBLE
+        }
+
+        // Load saved keys; show Key 1 & Key 2 by default plus any non-blank slots 3..5
+        var highestNonBlank = 1
+        for (slot in 2 until SessionPrefs.MAX_GEMINI_KEYS) {
+            if (sessionPrefs.getGeminiApiKey(slot).isNotBlank()) {
+                highestNonBlank = slot
+            }
+        }
+        for (slot in 0 until SessionPrefs.MAX_GEMINI_KEYS) {
+            keyRows[slot].visibility = if (slot <= highestNonBlank) View.VISIBLE else View.GONE
+            keyEdits[slot].setText(sessionPrefs.getGeminiApiKey(slot))
+        }
+        refreshAddKeyVisibility()
+        refreshVoiceStatus()
+
+        for (slot in 0 until SessionPrefs.MAX_GEMINI_KEYS) {
+            keyEdits[slot].addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: Editable?) {
+                    sessionPrefs.setGeminiApiKey(slot, s?.toString().orEmpty())
+                    refreshVoiceStatus()
+                }
+            })
+
+            clearBtns[slot].setOnClickListener {
+                keyEdits[slot].setText("")
+                sessionPrefs.setGeminiApiKey(slot, "")
+                if (slot >= 2) {
+                    keyRows[slot].visibility = View.GONE
+                    refreshAddKeyVisibility()
+                }
+                refreshVoiceStatus()
+            }
+        }
+
+        binding.btnAddApiKey.setOnClickListener {
+            val nextHidden = keyRows.indexOfFirst { it.visibility != View.VISIBLE }
+            if (nextHidden >= 0) {
+                keyRows[nextHidden].visibility = View.VISIBLE
+                keyEdits[nextHidden].requestFocus()
+            }
+            refreshAddKeyVisibility()
+        }
+
         when (sessionPrefs.voiceMode) {
             SessionPrefs.VoiceMode.GEMINI_AUTO_FALLBACK -> binding.rgVoiceMode.check(R.id.rbVoiceGeminiAuto)
             SessionPrefs.VoiceMode.ALWAYS_LOCAL -> binding.rgVoiceMode.check(R.id.rbVoiceLocal)
@@ -33,20 +107,6 @@ object SettingsDialog {
             SessionPrefs.GeminiCooldownDuration.FIVE_HOURS -> binding.rgGeminiCooldown.check(R.id.rbCooldown5h)
             SessionPrefs.GeminiCooldownDuration.ONE_HOUR -> binding.rgGeminiCooldown.check(R.id.rbCooldown1h)
         }
-
-        fun refreshVoiceStatus() {
-            binding.tvVoiceEngineStatus.text = sessionPrefs.getVoiceEngineStatusSummary()
-        }
-        refreshVoiceStatus()
-
-        binding.etGeminiApiKey.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: Editable?) {
-                sessionPrefs.geminiApiKey = s?.toString().orEmpty()
-                refreshVoiceStatus()
-            }
-        })
 
         binding.rgVoiceMode.setOnCheckedChangeListener { _, checkedId ->
             sessionPrefs.voiceMode = when (checkedId) {
@@ -67,9 +127,9 @@ object SettingsDialog {
         }
 
         binding.btnResetGeminiNow.setOnClickListener {
-            sessionPrefs.resetGeminiCooldown()
+            sessionPrefs.resetAllGeminiCooldowns()
             refreshVoiceStatus()
-            Toast.makeText(context, "Gemini cooldown reset ✓", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "All Gemini key cooldowns reset ✓", Toast.LENGTH_SHORT).show()
         }
 
         // Session & cleanup controls
@@ -91,7 +151,9 @@ object SettingsDialog {
             .setTitle("Settings")
             .setView(binding.root)
             .setPositiveButton("Done") { _, _ ->
-                sessionPrefs.geminiApiKey = binding.etGeminiApiKey.text?.toString().orEmpty()
+                for (slot in 0 until SessionPrefs.MAX_GEMINI_KEYS) {
+                    sessionPrefs.setGeminiApiKey(slot, keyEdits[slot].text?.toString().orEmpty())
+                }
                 sessionPrefs.askForSessionAutomatically = binding.switchAutoSessionPrompt.isChecked
                 sessionPrefs.defaultQuickDuration = when (binding.rgQuickDuration.checkedRadioButtonId) {
                     R.id.rbDuration30m -> SessionPrefs.QuickDuration.THIRTY_MIN
