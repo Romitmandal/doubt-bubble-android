@@ -16,15 +16,22 @@ import java.util.concurrent.Executors
 
 object GeminiTranscriber {
 
-    sealed class TranscribeResult {
-        data class Success(val text: String) : TranscribeResult()
-        data class RateLimited(val message: String) : TranscribeResult()
-        data class NetworkError(val message: String) : TranscribeResult()
-        data class ApiError(val code: Int, val message: String) : TranscribeResult()
+    sealed class RotationResult {
+        data class Success(val text: String, val usedKeyNumber: Int) : RotationResult()
+        data class AllKeysExhausted(val lastCode: Int, val message: String) : RotationResult()
+        data class NetworkFailure(val message: String) : RotationResult()
+        data class OtherError(val message: String) : RotationResult()
+    }
+
+    private sealed class SingleAttempt {
+        data class Ok(val text: String) : SingleAttempt()
+        data class RotatableError(val code: Int, val message: String) : SingleAttempt()
+        data class NetworkError(val message: String) : SingleAttempt()
+        data class FatalError(val code: Int, val message: String) : SingleAttempt()
     }
 
     private const val ENDPOINT_URL =
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
     private const val PROMPT =
         "Transcribe this short student study doubt accurately into clean text. Preserve Hinglish (Hindi + English) and technical terms (Physics, Chemistry, Math, SST, English) exactly as spoken. Return ONLY the transcribed text with no extra commentary."
     private const val CONNECT_TIMEOUT_MS = 15_000
@@ -33,53 +40,97 @@ object GeminiTranscriber {
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    fun transcribeAudioFile(
+    fun transcribeWithRotation(
         audioFile: File,
-        apiKey: String,
-        callback: (TranscribeResult) -> Unit
+        keys: List<SessionPrefs.KeyEntry>,
+        onKeyCooldown: (slotIndex: Int, reason: String) -> Unit,
+        onKeySwitched: (fromKeyNumber: Int, toKeyNumber: Int) -> Unit,
+        onComplete: (RotationResult) -> Unit
     ) {
         executor.execute {
-            val result = performRequest(audioFile, apiKey.trim())
-            mainHandler.post { callback(result) }
+            val result = executeRotation(audioFile, keys, onKeyCooldown, onKeySwitched)
+            mainHandler.post { onComplete(result) }
         }
     }
 
-    private fun performRequest(audioFile: File, apiKey: String): TranscribeResult {
-        var conn: HttpURLConnection? = null
+    private fun executeRotation(
+        audioFile: File,
+        keys: List<SessionPrefs.KeyEntry>,
+        onKeyCooldown: (slotIndex: Int, reason: String) -> Unit,
+        onKeySwitched: (fromKeyNumber: Int, toKeyNumber: Int) -> Unit
+    ): RotationResult {
         try {
+            if (keys.isEmpty()) {
+                return RotationResult.AllKeysExhausted(429, "No available Gemini keys")
+            }
             if (!audioFile.exists() || audioFile.length() <= 0L) {
-                return TranscribeResult.ApiError(-1, "No audio recorded")
+                return RotationResult.OtherError("No audio recorded")
             }
 
             val audioBytes = audioFile.readBytes()
             val audioBase64 = Base64.encodeToString(audioBytes, Base64.NO_WRAP)
 
+            for (i in keys.indices) {
+                val current = keys[i]
+                when (val attempt = performSingleRequest(audioBase64, current.apiKey)) {
+                    is SingleAttempt.Ok -> {
+                        return RotationResult.Success(
+                            text = attempt.text,
+                            usedKeyNumber = current.keyNumber
+                        )
+                    }
+                    is SingleAttempt.RotatableError -> {
+                        val reason = if (attempt.code == 429) "limit hit" else "auth ${attempt.code}"
+                        onKeyCooldown(current.slotIndex, reason)
+                        if (i + 1 < keys.size) {
+                            val next = keys[i + 1]
+                            mainHandler.post {
+                                onKeySwitched(current.keyNumber, next.keyNumber)
+                            }
+                        } else {
+                            return RotationResult.AllKeysExhausted(attempt.code, attempt.message)
+                        }
+                    }
+                    is SingleAttempt.NetworkError -> {
+                        for (j in i until keys.size) {
+                            onKeyCooldown(keys[j].slotIndex, "network error")
+                        }
+                        return RotationResult.NetworkFailure(attempt.message)
+                    }
+                    is SingleAttempt.FatalError -> {
+                        return RotationResult.OtherError(attempt.message)
+                    }
+                }
+            }
+            return RotationResult.AllKeysExhausted(429, "All Gemini keys exhausted")
+        } catch (e: Exception) {
+            return RotationResult.OtherError(e.message ?: "Transcription error")
+        } finally {
+            try {
+                if (audioFile.exists()) {
+                    audioFile.delete()
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun performSingleRequest(audioBase64: String, apiKey: String): SingleAttempt {
+        var conn: HttpURLConnection? = null
+        try {
             val inlineData = JSONObject().apply {
                 put("mime_type", "audio/mp4")
                 put("data", audioBase64)
             }
-            val audioPart = JSONObject().apply {
-                put("inline_data", inlineData)
-            }
-            val textPart = JSONObject().apply {
-                put("text", PROMPT)
-            }
             val parts = JSONArray().apply {
-                put(audioPart)
-                put(textPart)
-            }
-            val content = JSONObject().apply {
-                put("parts", parts)
-            }
-            val contents = JSONArray().apply {
-                put(content)
-            }
-            val generationConfig = JSONObject().apply {
-                put("temperature", 0.1)
+                put(JSONObject().apply { put("inline_data", inlineData) })
+                put(JSONObject().apply { put("text", PROMPT) })
             }
             val payload = JSONObject().apply {
-                put("contents", contents)
-                put("generationConfig", generationConfig)
+                put("contents", JSONArray().apply {
+                    put(JSONObject().apply { put("parts", parts) })
+                })
+                put("generationConfig", JSONObject().apply { put("temperature", 0.1) })
             }
 
             conn = (URL(ENDPOINT_URL).openConnection() as HttpURLConnection).apply {
@@ -105,8 +156,8 @@ object GeminiTranscriber {
                 }
             }.orEmpty()
 
-            if (code == 429) {
-                return TranscribeResult.RateLimited("Gemini API error: 429")
+            if (code == 429 || code == 403) {
+                return SingleAttempt.RotatableError(code, "Gemini API error: $code")
             }
             if (code !in 200..299) {
                 val errDetail = try {
@@ -119,7 +170,7 @@ object GeminiTranscriber {
                 } else {
                     "Gemini API error: $code"
                 }
-                return TranscribeResult.ApiError(code, msg)
+                return SingleAttempt.FatalError(code, msg)
             }
 
             val json = JSONObject(body)
@@ -138,22 +189,16 @@ object GeminiTranscriber {
             }
             val transcript = sb.toString().trim()
             return if (transcript.isNotBlank()) {
-                TranscribeResult.Success(transcript)
+                SingleAttempt.Ok(transcript)
             } else {
-                TranscribeResult.ApiError(code, "Empty transcription")
+                SingleAttempt.FatalError(code, "Empty transcription")
             }
         } catch (_: IOException) {
-            return TranscribeResult.NetworkError("Network error")
+            return SingleAttempt.NetworkError("Network error")
         } catch (e: Exception) {
-            return TranscribeResult.ApiError(-1, e.message ?: "Transcription error")
+            return SingleAttempt.FatalError(-1, e.message ?: "Transcription error")
         } finally {
             conn?.disconnect()
-            try {
-                if (audioFile.exists()) {
-                    audioFile.delete()
-                }
-            } catch (_: Exception) {
-            }
         }
     }
 }
