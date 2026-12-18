@@ -174,6 +174,11 @@ class CircularSessionDialView @JvmOverloads constructor(
         setInitialSession(null, null)
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        ensureTickSound()
+    }
+
     override fun onDetachedFromWindow() {
         lastStepChangeTimeMs = 0L
         dialTickSound?.release()
@@ -634,8 +639,8 @@ class CircularSessionDialView @JvmOverloads constructor(
         val deltaTimeMs = rawDelta.coerceIn(20L, 300L)
         val speed = ((250f - deltaTimeMs) / (250f - 35f)).coerceIn(0f, 1f)
 
-        val volume = 0.28f + speed * (0.90f - 0.28f)
-        val pitchRate = 0.90f + speed * (1.20f - 0.90f)
+        val volume = 0.35f + speed * (1.0f - 0.35f)
+        val pitchRate = 0.85f + speed * (1.25f - 0.85f)
 
         val sound = ensureTickSound()
         if (isHour) {
