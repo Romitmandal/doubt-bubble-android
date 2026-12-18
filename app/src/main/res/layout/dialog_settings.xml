@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchAutoSessionPrompt"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Ask for session time automatically" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="Default quick duration"
+            android:textColor="@color/text_primary"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <RadioGroup
+            android:id="@+id/rgQuickDuration"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp">
+
+            <RadioButton
+                android:id="@+id/rbDuration30m"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="30 min" />
+
+            <RadioButton
+                android:id="@+id/rbDuration1h"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="1 hr" />
+
+            <RadioButton
+                android:id="@+id/rbDurationAsk"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Ask every time" />
+        </RadioGroup>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginVertical="10dp"
+            android:background="@color/card_stroke" />
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchAskClearAfterCopy"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Ask to clear session after Copy All" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="Auto-delete old doubts"
+            android:textColor="@color/text_primary"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <RadioGroup
+            android:id="@+id/rgAutoDelete"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp">
+
+            <RadioButton
+                android:id="@+id/rbDeleteOff"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Off" />
+
+            <RadioButton
+                android:id="@+id/rbDelete3d"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Older than 3 days" />
+
+            <RadioButton
+                android:id="@+id/rbDelete7d"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Older than 7 days" />
+        </RadioGroup>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginVertical="10dp"
+            android:background="@color/card_stroke" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnSettingsExport"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Export / Backup All Doubts" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnSettingsBattery"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Battery Optimization Check" />
+
+    </LinearLayout>
+</ScrollView>
