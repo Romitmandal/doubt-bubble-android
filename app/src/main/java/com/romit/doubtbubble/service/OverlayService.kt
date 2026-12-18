@@ -16,13 +16,9 @@ import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.os.Build
-import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.ContextThemeWrapper
@@ -36,6 +32,7 @@ import android.view.ViewConfiguration
 import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -46,9 +43,11 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.romit.doubtbubble.R
 import com.romit.doubtbubble.data.DoubtRepository
+import com.romit.doubtbubble.data.SessionPrefs
 import com.romit.doubtbubble.databinding.OverlayBubbleBinding
 import com.romit.doubtbubble.databinding.OverlayCardBinding
 import com.romit.doubtbubble.databinding.OverlayCloseTargetBinding
+import com.romit.doubtbubble.databinding.OverlaySessionDialBinding
 import com.romit.doubtbubble.ui.MainActivity
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.abs
@@ -58,25 +57,27 @@ class OverlayService : Service() {
 
     private lateinit var windowManager: WindowManager
     private lateinit var repository: DoubtRepository
+    private lateinit var sessionPrefs: SessionPrefs
     private lateinit var imm: InputMethodManager
     private lateinit var draftPrefs: SharedPreferences
-    private val mainHandler = Handler(Looper.getMainLooper())
 
     private lateinit var bubbleBinding: OverlayBubbleBinding
     private lateinit var closeTargetBinding: OverlayCloseTargetBinding
     private lateinit var cardBinding: OverlayCardBinding
+    private lateinit var dialBinding: OverlaySessionDialBinding
 
     private lateinit var bubbleParams: WindowManager.LayoutParams
     private lateinit var closeTargetParams: WindowManager.LayoutParams
     private lateinit var cardParams: WindowManager.LayoutParams
+    private lateinit var dialParams: WindowManager.LayoutParams
 
     private var isBubbleAttached = false
     private var isCloseTargetAttached = false
     private var isCardAttached = false
+    private var isDialAttached = false
 
-    private var isCardExpanded = false
+    private var isExpanded = false
     private var isMiniBarMode = true
-    private var preferFullCardWithKeyboard = false
     private var userDraggedMiniBar = false
     private var isKeyboardShown = false
     private var wasImeVisible = false
@@ -86,17 +87,8 @@ class OverlayService : Service() {
     private var focusListener: ViewTreeObserver.OnWindowFocusChangeListener? = null
     private var snapAnimator: ValueAnimator? = null
 
-    private var speechRecognizer: SpeechRecognizer? = null
-    private var isMicActive = false
-    private var committedDoubtText = ""
-    private var latestPartialText = ""
-    private var consecutiveSilentTimeouts = 0
-    private var isUpdatingFromSpeech = false
-    private val restartListeningRunnable = Runnable {
-        if (isMicActive && isCardAttached) {
-            startListeningCycle()
-        }
-    }
+    private var pendingDialReturnToMiniBar = true
+    private var currentDialLabel = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -104,6 +96,7 @@ class OverlayService : Service() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         repository = DoubtRepository.getInstance(this)
+        sessionPrefs = SessionPrefs.getInstance(this)
         imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         draftPrefs = getSharedPreferences(DRAFT_PREFS, Context.MODE_PRIVATE)
 
@@ -122,7 +115,7 @@ class OverlayService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_OPEN_CARD -> {
-                if (!isCardAttached) {
+                if (!isCardAttached && !isDialAttached) {
                     showCard()
                 }
             }
@@ -139,8 +132,8 @@ class OverlayService : Service() {
 
         if (isBubbleAttached) {
             snapAnimator?.cancel()
-            bubbleParams.x = bubbleParams.x.coerceIn(0, (screenW - dp(60)).coerceAtLeast(0))
-            bubbleParams.y = bubbleParams.y.coerceIn(0, (screenH - dp(80)).coerceAtLeast(0))
+            bubbleParams.x = bubbleParams.x.coerceIn(0, (screenW - dp(52)).coerceAtLeast(0))
+            bubbleParams.y = bubbleParams.y.coerceIn(0, (screenH - dp(68)).coerceAtLeast(0))
             windowManager.updateViewLayout(bubbleBinding.root, bubbleParams)
         }
         if (isCardAttached) {
@@ -153,14 +146,12 @@ class OverlayService : Service() {
         super.onDestroy()
         snapAnimator?.cancel()
         clearPendingFocusListener()
-        stopVoiceDictation()
-        speechRecognizer?.destroy()
-        speechRecognizer = null
         mainHandler.removeCallbacksAndMessages(null)
 
         removeViewImmediateSafe(bubbleBinding.root, isBubbleAttached).also { isBubbleAttached = false }
         removeViewImmediateSafe(closeTargetBinding.root, isCloseTargetAttached).also { isCloseTargetAttached = false }
         removeViewImmediateSafe(cardBinding.root, isCardAttached).also { isCardAttached = false }
+        removeViewImmediateSafe(dialBinding.root, isDialAttached).also { isDialAttached = false }
 
         isRunning = false
         notifyRunningChanged(false)
@@ -222,8 +213,6 @@ class OverlayService : Service() {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             }
             startForeground(NOTIFICATION_ID, notification, fgsType)
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasAudio) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
@@ -237,6 +226,7 @@ class OverlayService : Service() {
         bubbleBinding = OverlayBubbleBinding.inflate(inflater)
         closeTargetBinding = OverlayCloseTargetBinding.inflate(inflater)
         cardBinding = OverlayCardBinding.inflate(inflater)
+        dialBinding = OverlaySessionDialBinding.inflate(inflater)
 
         val metrics = resources.displayMetrics
         val screenW = metrics.widthPixels
@@ -250,7 +240,7 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = screenW - dp(72)
+            x = screenW - dp(60)
             y = screenH / 3
         }
 
@@ -265,7 +255,6 @@ class OverlayService : Service() {
             y = dp(32)
         }
 
-        // Pre-attach close target as GONE to avoid frame drops when dragging starts
         closeTargetBinding.root.visibility = View.GONE
         windowManager.addView(closeTargetBinding.root, closeTargetParams)
         isCloseTargetAttached = true
@@ -284,9 +273,21 @@ class OverlayService : Service() {
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
 
+        dialParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+        }
+
         setupBubbleTouch()
         setupCardControls()
         setupCardImeAndBackSync()
+        setupDialControls()
         restoreDraft()
     }
 
@@ -326,8 +327,8 @@ class OverlayService : Service() {
                         showCloseTarget()
                     }
                     if (dragging) {
-                        bubbleParams.x = (startX + dx).coerceIn(0, (screenW - dp(60)).coerceAtLeast(0))
-                        bubbleParams.y = (startY + dy).coerceIn(0, (screenH - dp(80)).coerceAtLeast(0))
+                        bubbleParams.x = (startX + dx).coerceIn(0, (screenW - dp(50)).coerceAtLeast(0))
+                        bubbleParams.y = (startY + dy).coerceIn(0, (screenH - dp(68)).coerceAtLeast(0))
                         if (isBubbleAttached) {
                             windowManager.updateViewLayout(bubbleBinding.root, bubbleParams)
                         }
@@ -380,8 +381,8 @@ class OverlayService : Service() {
     private fun snapBubbleToEdge() {
         if (!isBubbleAttached) return
         val screenW = resources.displayMetrics.widthPixels
-        val bubbleW = bubbleBinding.root.width.takeIf { it > 0 } ?: dp(64)
-        val margin = dp(10)
+        val bubbleW = bubbleBinding.root.width.takeIf { it > 0 } ?: dp(52)
+        val margin = dp(8)
         val targetX = if (bubbleParams.x + bubbleW / 2 < screenW / 2) {
             margin
         } else {
@@ -453,141 +454,249 @@ class OverlayService : Service() {
         attachCardDragListener(cardBinding.layoutCardHeader)
         attachCardDragListener(cardBinding.layoutMiniDragHandle)
 
-        cardBinding.etTitle.addTextChangedListener(object : TextWatcher {
+        val draftWatcher = object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) {
-                if (!isUpdatingFromSpeech) {
-                    saveDraft()
-                }
+                saveDraft()
             }
-        })
-
-        cardBinding.etDoubt.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: Editable?) {
-                if (!isUpdatingFromSpeech) {
-                    committedDoubtText = s?.toString().orEmpty()
-                    latestPartialText = ""
-                    saveDraft()
-                }
-            }
-        })
-
-        cardBinding.chipGroupSubject.setOnCheckedStateChangeListener { _, _ ->
-            saveDraft()
         }
+        cardBinding.etTitle.addTextChangedListener(draftWatcher)
+        cardBinding.etDoubt.addTextChangedListener(draftWatcher)
 
         cardBinding.etTitle.setOnClickListener {
             if (!isKeyboardShown) {
-                preferFullCardWithKeyboard = true
-                isMiniBarMode = false
                 setKeyboardMode(showKeyboard = true, targetEditText = cardBinding.etTitle)
             }
         }
         cardBinding.etDoubt.setOnClickListener {
             if (!isKeyboardShown) {
-                openKeyboardForDoubt()
+                setKeyboardMode(showKeyboard = true, targetEditText = cardBinding.etDoubt)
             }
         }
 
-        cardBinding.btnMic.setOnClickListener { toggleVoiceDictation() }
-        cardBinding.btnKeyboard.setOnClickListener {
-            if (isKeyboardShown) {
-                setKeyboardMode(showKeyboard = false)
-            } else {
-                openKeyboardForDoubt()
-            }
+        // Quick session prompt actions (non-nagging 1-time prompt)
+        cardBinding.btnQuick30m.setOnClickListener {
+            val session = sessionPrefs.startQuickSession(30)
+            cardBinding.layoutQuickPrompt.visibility = View.GONE
+            renderSessionStrip()
+            Toast.makeText(
+                this,
+                "⏱ Session: ${sessionPrefs.formatStripSummary(session)}",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        cardBinding.btnQuick1h.setOnClickListener {
+            val session = sessionPrefs.startQuickSession(60)
+            cardBinding.layoutQuickPrompt.visibility = View.GONE
+            renderSessionStrip()
+            Toast.makeText(
+                this,
+                "⏱ Session: ${sessionPrefs.formatStripSummary(session)}",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        cardBinding.btnQuickDial.setOnClickListener {
+            cardBinding.layoutQuickPrompt.visibility = View.GONE
+            openSessionDialOverlay(returnToMiniBarAfterDial = isMiniBarMode)
+        }
+        cardBinding.btnQuickSkip.setOnClickListener {
+            sessionPrefs.suppressForCurrentRun()
+            cardBinding.layoutQuickPrompt.visibility = View.GONE
+            renderSessionStrip()
         }
 
-        cardBinding.btnMiniBar.setOnClickListener {
-            isCardExpanded = false
-            preferFullCardWithKeyboard = false
-            userDraggedMiniBar = false
-            enterMiniBarMode(ensureKeyboardOpen = true)
-        }
-
-        cardBinding.btnMiniExpand.setOnClickListener {
-            preferFullCardWithKeyboard = true
-            isMiniBarMode = false
-            isCardExpanded = false
-            userDraggedMiniBar = false
-            val screenW = resources.displayMetrics.widthPixels
-            cardParams.x = (screenW - fullCardWidth(screenW)) / 2
-            applyCardSize()
-            cardBinding.root.post {
-                repositionCardForImeIfNeeded()
-            }
-        }
-
+        // Mini-Bar action buttons
         cardBinding.btnMiniSave.setOnClickListener { saveCurrentDoubt() }
+        cardBinding.btnMiniExpand.setOnClickListener { switchToExpandedCard() }
         cardBinding.btnMiniClose.setOnClickListener { collapseToBubble(clearDraft = true) }
 
-        cardBinding.btnExpandToggle.setOnClickListener {
-            isMiniBarMode = false
-            isCardExpanded = !isCardExpanded
-            applyCardSize()
-            cardBinding.root.post {
-                repositionCardForImeIfNeeded()
+        // Expanded Card header & session strip controls
+        cardBinding.btnMiniBar.setOnClickListener { switchToMiniBar() }
+        cardBinding.btnMinimize.setOnClickListener { collapseToBubble(clearDraft = false) }
+
+        cardBinding.btnSessionEdit.setOnClickListener {
+            openSessionDialOverlay(returnToMiniBarAfterDial = false)
+        }
+        cardBinding.btnSessionReset.setOnClickListener {
+            sessionPrefs.resetSession()
+            renderSessionStrip()
+            cardBinding.layoutQuickPrompt.visibility = View.VISIBLE
+            cardBinding.root.post { repositionCardForImeIfNeeded() }
+        }
+
+        cardBinding.btnCancel.setOnClickListener { collapseToBubble(clearDraft = true) }
+        cardBinding.btnClear.setOnClickListener { clearCardFields() }
+        cardBinding.btnSave.setOnClickListener { saveCurrentDoubt() }
+    }
+
+    private fun setupDialControls() {
+        val labelBackOrDone: () -> Unit = {
+            currentDialLabel = SessionPrefs.sanitizeLabel(dialBinding.etDialLabel.text?.toString().orEmpty())
+            renderDialLabelPill(editing = false)
+        }
+
+        dialBinding.layoutLabelPill.setOnClickListener {
+            if (dialBinding.etDialLabel.visibility != View.VISIBLE) {
+                renderDialLabelPill(editing = true)
+            }
+        }
+        dialBinding.btnDialLabelDone.setOnClickListener { labelBackOrDone() }
+        dialBinding.etDialLabel.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                labelBackOrDone()
+                true
+            } else {
+                false
             }
         }
 
-        cardBinding.btnMinimize.setOnClickListener {
-            collapseToBubble(clearDraft = false)
+        dialBinding.sessionDialView.onSessionConfirmed = { startMs, endMs ->
+            if (dialBinding.etDialLabel.visibility == View.VISIBLE) {
+                currentDialLabel = SessionPrefs.sanitizeLabel(dialBinding.etDialLabel.text?.toString().orEmpty())
+            }
+            val session = sessionPrefs.saveOrUpdateActiveSession(startMs, endMs, currentDialLabel)
+            Toast.makeText(
+                this,
+                "⏱ Session locked: ${sessionPrefs.formatStripSummary(session)}",
+                Toast.LENGTH_SHORT
+            ).show()
+            dismissDialOverlay(reopenCard = true)
         }
 
-        cardBinding.btnCancel.setOnClickListener {
-            collapseToBubble(clearDraft = true)
+        dialBinding.sessionDialView.onCancelRequested = {
+            dismissDialOverlay(reopenCard = true)
         }
 
-        cardBinding.btnClear.setOnClickListener {
-            clearCardFields()
+        dialBinding.dialRoot.setOnClickListener {
+            dismissDialOverlay(reopenCard = true)
         }
 
-        cardBinding.btnSave.setOnClickListener {
-            saveCurrentDoubt()
+        dialBinding.dialRoot.isFocusableInTouchMode = true
+        dialBinding.dialRoot.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                dismissDialOverlay(reopenCard = true)
+                true
+            } else {
+                false
+            }
         }
     }
 
-    private fun openKeyboardForDoubt() {
-        if (!isMiniBarMode && !isCardExpanded && !preferFullCardWithKeyboard) {
-            enterMiniBarMode(ensureKeyboardOpen = true)
+    private fun renderDialLabelPill(editing: Boolean) {
+        if (editing) {
+            dialBinding.tvDialLabelPill.visibility = View.GONE
+            dialBinding.etDialLabel.visibility = View.VISIBLE
+            dialBinding.btnDialLabelDone.visibility = View.VISIBLE
+            dialBinding.etDialLabel.setText(currentDialLabel)
+            dialBinding.etDialLabel.setSelection(currentDialLabel.length)
+            dialBinding.etDialLabel.requestFocus()
+            dialBinding.etDialLabel.post {
+                if (isDialAttached) {
+                    imm.showSoftInput(dialBinding.etDialLabel, InputMethodManager.SHOW_IMPLICIT)
+                }
+            }
         } else {
-            setKeyboardMode(showKeyboard = true, targetEditText = cardBinding.etDoubt)
+            try {
+                imm.hideSoftInputFromWindow(dialBinding.etDialLabel.windowToken, 0)
+            } catch (_: Exception) {
+            }
+            dialBinding.etDialLabel.clearFocus()
+            dialBinding.etDialLabel.visibility = View.GONE
+            dialBinding.btnDialLabelDone.visibility = View.GONE
+            dialBinding.tvDialLabelPill.visibility = View.VISIBLE
+            dialBinding.tvDialLabelPill.text = if (currentDialLabel.isNotBlank()) {
+                currentDialLabel
+            } else {
+                "+ Label"
+            }
         }
     }
 
-    private fun prepareMiniBarEntryPosition() {
-        val screenH = resources.displayMetrics.heightPixels
-        if (!isMiniBarMode && preKeyboardCardY == null) {
-            preKeyboardCardY = cardParams.y
+    private fun openSessionDialOverlay(returnToMiniBarAfterDial: Boolean) {
+        pendingDialReturnToMiniBar = returnToMiniBarAfterDial
+        clearPendingFocusListener()
+
+        if (isCardAttached) {
+            try {
+                imm.hideSoftInputFromWindow(cardBinding.root.windowToken, 0)
+            } catch (_: Exception) {
+            }
+            isCardAttached = false
+            removeViewImmediateSafe(cardBinding.root, true)
         }
-        val imeTop = lastKnownImeTopCardY
-        cardParams.y = if (imeTop != null) {
-            (imeTop - dp(56) - dp(6)).coerceAtLeast(dp(8))
-        } else {
-            // Place near the bottom initially so IME overlap reports exact imeBottom insets
-            (screenH - dp(80)).coerceAtLeast(dp(8))
+
+        val active = sessionPrefs.getActiveSession()
+        currentDialLabel = active?.label.orEmpty()
+        dialBinding.sessionDialView.setInitialSession(active?.startMillis, active?.endMillis)
+        renderDialLabelPill(editing = false)
+
+        if (!isDialAttached) {
+            windowManager.addView(dialBinding.root, dialParams)
+            isDialAttached = true
+            dialBinding.dialRoot.requestFocus()
         }
     }
 
-    private fun enterMiniBarMode(ensureKeyboardOpen: Boolean) {
-        if (isMicActive) {
-            stopVoiceDictation()
+    private fun dismissDialOverlay(reopenCard: Boolean) {
+        try {
+            imm.hideSoftInputFromWindow(dialBinding.etDialLabel.windowToken, 0)
+        } catch (_: Exception) {
         }
-        prepareMiniBarEntryPosition()
+        dialBinding.etDialLabel.clearFocus()
+        if (isDialAttached) {
+            isDialAttached = false
+            removeViewImmediateSafe(dialBinding.root, true)
+        }
+        if (reopenCard) {
+            if (pendingDialReturnToMiniBar) {
+                showCard()
+            } else {
+                showExpandedCardDirect()
+            }
+        }
+    }
+
+    private fun switchToExpandedCard() {
+        isMiniBarMode = false
+        isExpanded = true
+        userDraggedMiniBar = false
+        renderSessionStrip()
+        val screenW = resources.displayMetrics.widthPixels
+        cardParams.x = (screenW - fullCardWidth(screenW)) / 2
+        applyCardSize()
+        cardBinding.root.post {
+            repositionCardForImeIfNeeded()
+        }
+    }
+
+    private fun switchToMiniBar() {
         isMiniBarMode = true
-        if (ensureKeyboardOpen && !isKeyboardShown) {
+        isExpanded = false
+        userDraggedMiniBar = false
+        prepareMiniBarEntryPosition()
+        if (!isKeyboardShown) {
             setKeyboardMode(showKeyboard = true, targetEditText = cardBinding.etDoubt)
         } else {
             applyCardSize()
-            if (isKeyboardShown && isCardAttached && !cardBinding.etDoubt.hasFocus()) {
+            if (isCardAttached && !cardBinding.etDoubt.hasFocus()) {
                 focusAndShowIme(cardBinding.etDoubt)
             }
             cardBinding.root.post {
                 repositionCardForImeIfNeeded()
             }
+        }
+    }
+
+    private fun renderSessionStrip() {
+        val active = sessionPrefs.getActiveSession()
+        cardBinding.tvSessionStripText.text = sessionPrefs.formatStripSummary(active)
+        if (active != null) {
+            cardBinding.btnSessionReset.visibility = View.VISIBLE
+            cardBinding.btnSessionEdit.text = "Edit"
+        } else {
+            cardBinding.btnSessionReset.visibility = View.GONE
+            cardBinding.btnSessionEdit.text = "+ Set Time"
         }
     }
 
@@ -627,7 +736,6 @@ class OverlayService : Service() {
                     repositionCardForImeIfNeeded()
                 }
             } else if (wasImeVisible && !imeVisible && isKeyboardShown) {
-                // User dismissed keyboard via IME down-arrow or Back
                 lastKnownImeTopCardY = null
                 setKeyboardMode(showKeyboard = false)
             }
@@ -662,15 +770,34 @@ class OverlayService : Service() {
         }
     }
 
+    private fun prepareMiniBarEntryPosition() {
+        val screenH = resources.displayMetrics.heightPixels
+        if (!isMiniBarMode && preKeyboardCardY == null) {
+            preKeyboardCardY = cardParams.y
+        }
+        val imeTop = lastKnownImeTopCardY
+        cardParams.y = if (imeTop != null) {
+            (imeTop - dp(56) - dp(6)).coerceAtLeast(dp(8))
+        } else {
+            (screenH - dp(80)).coerceAtLeast(dp(8))
+        }
+    }
+
     private fun showBubble() {
         if (isCardAttached) {
             isCardAttached = false
             removeViewImmediateSafe(cardBinding.root, true)
         }
+        if (isDialAttached) {
+            isDialAttached = false
+            removeViewImmediateSafe(dialBinding.root, true)
+        }
+        hideCloseTarget()
+
         if (!isBubbleAttached) {
             val metrics = resources.displayMetrics
-            bubbleParams.x = bubbleParams.x.coerceIn(0, (metrics.widthPixels - dp(60)).coerceAtLeast(0))
-            bubbleParams.y = bubbleParams.y.coerceIn(0, (metrics.heightPixels - dp(80)).coerceAtLeast(0))
+            bubbleParams.x = bubbleParams.x.coerceIn(0, (metrics.widthPixels - dp(52)).coerceAtLeast(0))
+            bubbleParams.y = bubbleParams.y.coerceIn(0, (metrics.heightPixels - dp(68)).coerceAtLeast(0))
             windowManager.addView(bubbleBinding.root, bubbleParams)
             isBubbleAttached = true
         }
@@ -687,10 +814,30 @@ class OverlayService : Service() {
         val nextNum = repository.peekNextDoubtNumberForToday()
         cardBinding.etTitle.hint = "Title (optional, auto Doubt $nextNum)"
 
-        // Default to slim Mini-Bar above the soft keyboard with etDoubt focused
-        isCardExpanded = false
+        // Handle non-nagging session prompt logic
+        when (sessionPrefs.resolvePromptOnFloatingOpen()) {
+            SessionPrefs.OpenPromptBehavior.AUTO_30M -> {
+                val s = sessionPrefs.startQuickSession(30)
+                cardBinding.layoutQuickPrompt.visibility = View.GONE
+                Toast.makeText(this, "⏱ Session: ${sessionPrefs.formatStripSummary(s)}", Toast.LENGTH_SHORT).show()
+            }
+            SessionPrefs.OpenPromptBehavior.AUTO_1H -> {
+                val s = sessionPrefs.startQuickSession(60)
+                cardBinding.layoutQuickPrompt.visibility = View.GONE
+                Toast.makeText(this, "⏱ Session: ${sessionPrefs.formatStripSummary(s)}", Toast.LENGTH_SHORT).show()
+            }
+            SessionPrefs.OpenPromptBehavior.SHOW_PROMPT -> {
+                cardBinding.layoutQuickPrompt.visibility = View.VISIBLE
+            }
+            SessionPrefs.OpenPromptBehavior.NONE -> {
+                cardBinding.layoutQuickPrompt.visibility = View.GONE
+            }
+        }
+        renderSessionStrip()
+
+        // Always open in slim Mini-Bar mode above keyboard with etDoubt focused
         isMiniBarMode = true
-        preferFullCardWithKeyboard = false
+        isExpanded = false
         userDraggedMiniBar = false
         wasImeVisible = false
         lastKnownImeTopCardY = null
@@ -710,16 +857,44 @@ class OverlayService : Service() {
         requestFocusAndShowImeWhenReady(cardBinding.etDoubt)
     }
 
+    private fun showExpandedCardDirect() {
+        clearPendingFocusListener()
+        val nextNum = repository.peekNextDoubtNumberForToday()
+        cardBinding.etTitle.hint = "Title (optional, auto Doubt $nextNum)"
+        cardBinding.layoutQuickPrompt.visibility = View.GONE
+        renderSessionStrip()
+
+        isMiniBarMode = false
+        isExpanded = true
+        userDraggedMiniBar = false
+        wasImeVisible = false
+        lastKnownImeTopCardY = null
+
+        val screenW = resources.displayMetrics.widthPixels
+        cardParams.x = (screenW - fullCardWidth(screenW)) / 2
+        cardParams.y = dp(36)
+        applyKeyboardFlags(showKeyboard = true)
+        applyCardSizeParamsOnly()
+
+        if (!isCardAttached) {
+            windowManager.addView(cardBinding.root, cardParams)
+            isCardAttached = true
+        } else {
+            windowManager.updateViewLayout(cardBinding.root, cardParams)
+        }
+
+        requestFocusAndShowImeWhenReady(cardBinding.etDoubt)
+    }
+
     private fun collapseToBubble(clearDraft: Boolean) {
         clearPendingFocusListener()
-        stopVoiceDictation()
         wasImeVisible = false
         lastKnownImeTopCardY = null
         preKeyboardCardY = null
         isMiniBarMode = true
-        isCardExpanded = false
-        preferFullCardWithKeyboard = false
+        isExpanded = false
         userDraggedMiniBar = false
+        cardBinding.layoutQuickPrompt.visibility = View.GONE
 
         cardBinding.etTitle.clearFocus()
         cardBinding.etDoubt.clearFocus()
@@ -756,11 +931,7 @@ class OverlayService : Service() {
     }
 
     private fun fullCardWidth(screenW: Int): Int {
-        return if (isCardExpanded) {
-            minOf((screenW * 0.94f).toInt(), dp(480))
-        } else {
-            minOf((screenW * 0.88f).toInt(), dp(400))
-        }
+        return minOf((screenW * 0.90f).toInt(), dp(420))
     }
 
     private fun applyCardSizeParamsOnly() {
@@ -773,8 +944,7 @@ class OverlayService : Service() {
             cardBinding.cardRoot.setPadding(dp(6), dp(6), dp(6), dp(6))
             cardBinding.layoutCardHeader.visibility = View.GONE
             cardBinding.etTitle.visibility = View.GONE
-            cardBinding.layoutSideRail.visibility = View.GONE
-            cardBinding.scrollChips.visibility = View.GONE
+            cardBinding.layoutSessionStrip.visibility = View.GONE
             cardBinding.layoutFullActions.visibility = View.GONE
 
             cardBinding.layoutMiniDragHandle.visibility = View.VISIBLE
@@ -805,8 +975,7 @@ class OverlayService : Service() {
             cardBinding.cardRoot.setPadding(dp(12), dp(12), dp(12), dp(12))
             cardBinding.layoutCardHeader.visibility = View.VISIBLE
             cardBinding.etTitle.visibility = View.VISIBLE
-            cardBinding.layoutSideRail.visibility = View.VISIBLE
-            cardBinding.scrollChips.visibility = View.VISIBLE
+            cardBinding.layoutSessionStrip.visibility = View.VISIBLE
             cardBinding.layoutFullActions.visibility = View.VISIBLE
 
             cardBinding.layoutMiniDragHandle.visibility = View.GONE
@@ -814,28 +983,19 @@ class OverlayService : Service() {
 
             cardBinding.layoutBodyRow.gravity = Gravity.TOP
             bodyParams.topMargin = dp(8)
+            bodyParams.height = dp(116)
+            bodyParams.weight = 0f
 
             doubtParams.height = LinearLayout.LayoutParams.MATCH_PARENT
             cardBinding.etDoubt.layoutParams = doubtParams
-            cardBinding.etDoubt.minHeight = dp(96)
+            cardBinding.etDoubt.minHeight = dp(104)
             cardBinding.etDoubt.maxLines = Int.MAX_VALUE
             cardBinding.etDoubt.gravity = Gravity.TOP or Gravity.START
             cardBinding.etDoubt.setPadding(dp(10), dp(10), dp(10), dp(10))
             cardBinding.etDoubt.hint = getString(R.string.hint_doubt)
 
-            if (isCardExpanded) {
-                cardParams.width = fullCardWidth(screenW)
-                cardParams.height = (metrics.heightPixels * 0.62f).toInt()
-                bodyParams.height = 0
-                bodyParams.weight = 1f
-                cardBinding.btnExpandToggle.setImageResource(R.drawable.ic_shrink)
-            } else {
-                cardParams.width = fullCardWidth(screenW)
-                cardParams.height = WindowManager.LayoutParams.WRAP_CONTENT
-                bodyParams.height = dp(112)
-                bodyParams.weight = 0f
-                cardBinding.btnExpandToggle.setImageResource(R.drawable.ic_expand)
-            }
+            cardParams.width = fullCardWidth(screenW)
+            cardParams.height = WindowManager.LayoutParams.WRAP_CONTENT
             cardParams.x = cardParams.x.coerceIn(0, (screenW - cardParams.width).coerceAtLeast(0))
         }
 
@@ -855,16 +1015,10 @@ class OverlayService : Service() {
             cardParams.flags = cardParams.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
             cardBinding.etTitle.showSoftInputOnFocus = true
             cardBinding.etDoubt.showSoftInputOnFocus = true
-            cardBinding.btnKeyboard.setImageResource(R.drawable.ic_keyboard_hide)
-            cardBinding.btnKeyboard.setBackgroundResource(R.drawable.bg_rail_btn_active)
-            cardBinding.btnKeyboard.setColorFilter(ContextCompat.getColor(this, android.R.color.white))
         } else {
             cardParams.flags = cardParams.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
             cardBinding.etTitle.showSoftInputOnFocus = false
             cardBinding.etDoubt.showSoftInputOnFocus = false
-            cardBinding.btnKeyboard.setImageResource(R.drawable.ic_keyboard)
-            cardBinding.btnKeyboard.setBackgroundResource(R.drawable.bg_rail_btn)
-            cardBinding.btnKeyboard.setColorFilter(ContextCompat.getColor(this, R.color.on_primary_container))
         }
     }
 
@@ -881,7 +1035,6 @@ class OverlayService : Service() {
         clearPendingFocusListener()
         if (!showKeyboard) {
             wasImeVisible = false
-            preferFullCardWithKeyboard = false
             cardBinding.etTitle.clearFocus()
             cardBinding.etDoubt.clearFocus()
             if (isCardAttached) {
@@ -952,254 +1105,23 @@ class OverlayService : Service() {
         imm.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT)
     }
 
-    private fun toggleVoiceDictation() {
-        if (isMicActive) {
-            stopVoiceDictation()
-            return
-        }
-
-        val hasAudio = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!hasAudio) {
-            Toast.makeText(
-                this,
-                "Grant Microphone permission in DoubtBubble app to use voice input",
-                Toast.LENGTH_SHORT
-            ).show()
-            return
-        }
-
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            Toast.makeText(
-                this,
-                "Speech recognition is not available on this device",
-                Toast.LENGTH_SHORT
-            ).show()
-            return
-        }
-
-        if (isKeyboardShown) {
-            setKeyboardMode(showKeyboard = false)
-        }
-
-        committedDoubtText = cardBinding.etDoubt.text?.toString().orEmpty()
-        latestPartialText = ""
-        consecutiveSilentTimeouts = 0
-        isMicActive = true
-        updateMicUi(active = true)
-        startListeningCycle()
-    }
-
-    private fun stopVoiceDictation() {
-        isMicActive = false
-        latestPartialText = ""
-        consecutiveSilentTimeouts = 0
-        mainHandler.removeCallbacks(restartListeningRunnable)
-        try {
-            speechRecognizer?.cancel()
-        } catch (_: Exception) {
-        }
-        updateMicUi(active = false)
-    }
-
-    private fun updateMicUi(active: Boolean) {
-        if (active) {
-            cardBinding.tvMicStatus.visibility = View.VISIBLE
-            cardBinding.tvCardHeader.text = "Listening…"
-            cardBinding.btnMic.setImageResource(R.drawable.ic_mic_off)
-            cardBinding.btnMic.setBackgroundResource(R.drawable.bg_rail_btn_active)
-            cardBinding.btnMic.setColorFilter(ContextCompat.getColor(this, android.R.color.white))
-        } else {
-            cardBinding.tvMicStatus.visibility = View.GONE
-            cardBinding.tvCardHeader.text = "New Doubt"
-            cardBinding.btnMic.setImageResource(R.drawable.ic_mic)
-            cardBinding.btnMic.setBackgroundResource(R.drawable.bg_rail_btn)
-            cardBinding.btnMic.setColorFilter(ContextCompat.getColor(this, R.color.on_primary_container))
-            cardBinding.btnMic.animate().scaleX(1f).scaleY(1f).setDuration(120L).start()
-        }
-    }
-
-    private fun ensureSpeechRecognizer(): SpeechRecognizer {
-        val existing = speechRecognizer
-        if (existing != null) return existing
-
-        return SpeechRecognizer.createSpeechRecognizer(this).apply {
-            setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) = Unit
-                override fun onBeginningOfSpeech() {
-                    consecutiveSilentTimeouts = 0
-                }
-                override fun onRmsChanged(rmsdB: Float) {
-                    if (!isMicActive) return
-                    val norm = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
-                    val scale = 1.0f + norm * 0.16f
-                    cardBinding.btnMic.animate().scaleX(scale).scaleY(scale).setDuration(80L).start()
-                }
-                override fun onBufferReceived(buffer: ByteArray?) = Unit
-                override fun onEndOfSpeech() = Unit
-                override fun onEvent(eventType: Int, params: Bundle?) = Unit
-
-                override fun onPartialResults(partialResults: Bundle?) {
-                    if (!isMicActive) return
-                    val partial = partialResults
-                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()
-                        .orEmpty()
-                    if (partial.isNotBlank()) {
-                        consecutiveSilentTimeouts = 0
-                        latestPartialText = partial
-                        val combined = joinSpeechText(committedDoubtText, partial)
-                        setDoubtTextFromSpeech(combined)
-                    }
-                }
-
-                override fun onResults(results: Bundle?) {
-                    val spoken = results
-                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()
-                        .orEmpty()
-                    val toCommit = spoken.ifBlank { latestPartialText }
-                    latestPartialText = ""
-                    if (toCommit.isNotBlank()) {
-                        consecutiveSilentTimeouts = 0
-                        committedDoubtText = joinSpeechText(committedDoubtText, toCommit)
-                        saveDraft()
-                    }
-                    setDoubtTextFromSpeech(committedDoubtText)
-
-                    if (isMicActive) {
-                        mainHandler.removeCallbacks(restartListeningRunnable)
-                        mainHandler.postDelayed(restartListeningRunnable, 150L)
-                    }
-                }
-
-                override fun onError(error: Int) {
-                    if (!isMicActive) return
-                    when (error) {
-                        SpeechRecognizer.ERROR_NO_MATCH,
-                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                            if (latestPartialText.isNotBlank()) {
-                                committedDoubtText = joinSpeechText(committedDoubtText, latestPartialText)
-                                latestPartialText = ""
-                                consecutiveSilentTimeouts = 0
-                                saveDraft()
-                            } else {
-                                consecutiveSilentTimeouts++
-                            }
-                            setDoubtTextFromSpeech(committedDoubtText)
-
-                            if (consecutiveSilentTimeouts >= MAX_SILENT_TIMEOUTS) {
-                                stopVoiceDictation()
-                                Toast.makeText(
-                                    this@OverlayService,
-                                    "Mic paused (no speech) — tap Mic to resume",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            } else {
-                                mainHandler.removeCallbacks(restartListeningRunnable)
-                                mainHandler.postDelayed(restartListeningRunnable, 250L)
-                            }
-                        }
-                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
-                            mainHandler.removeCallbacks(restartListeningRunnable)
-                            mainHandler.postDelayed(restartListeningRunnable, 250L)
-                        }
-                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                            stopVoiceDictation()
-                            Toast.makeText(
-                                this@OverlayService,
-                                "Microphone permission required for voice dictation",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                        else -> {
-                            try {
-                                speechRecognizer?.destroy()
-                            } catch (_: Exception) {
-                            }
-                            speechRecognizer = null
-                            mainHandler.removeCallbacks(restartListeningRunnable)
-                            mainHandler.postDelayed(restartListeningRunnable, 400L)
-                        }
-                    }
-                }
-            })
-            speechRecognizer = this
-        }
-    }
-
-    private fun startListeningCycle() {
-        if (!isMicActive) return
-        try {
-            val recognizer = ensureSpeechRecognizer()
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
-            }
-            recognizer.startListening(intent)
-        } catch (_: Exception) {
-            stopVoiceDictation()
-        }
-    }
-
-    private fun setDoubtTextFromSpeech(text: String) {
-        isUpdatingFromSpeech = true
-        cardBinding.etDoubt.setText(text)
-        cardBinding.etDoubt.setSelection(text.length)
-        isUpdatingFromSpeech = false
-    }
-
-    private fun joinSpeechText(base: String, addition: String): String {
-        val cleanAdd = addition.trim()
-        if (cleanAdd.isEmpty()) return base
-        if (base.isBlank()) return cleanAdd
-        return if (base.endsWith(" ") || base.endsWith("\n")) {
-            "$base$cleanAdd"
-        } else {
-            "$base $cleanAdd"
-        }
-    }
-
     private fun saveDraft() {
         draftPrefs.edit()
             .putString(KEY_DRAFT_TITLE, cardBinding.etTitle.text?.toString().orEmpty())
-            .putString(KEY_DRAFT_CONTENT, committedDoubtText)
-            .putInt(KEY_DRAFT_SUBJECT_ID, cardBinding.chipGroupSubject.checkedChipId)
+            .putString(KEY_DRAFT_CONTENT, cardBinding.etDoubt.text?.toString().orEmpty())
             .apply()
     }
 
     private fun restoreDraft() {
         val title = draftPrefs.getString(KEY_DRAFT_TITLE, "").orEmpty()
         val content = draftPrefs.getString(KEY_DRAFT_CONTENT, "").orEmpty()
-        val subjectId = draftPrefs.getInt(KEY_DRAFT_SUBJECT_ID, View.NO_ID)
-
-        isUpdatingFromSpeech = true
         if (title.isNotEmpty()) cardBinding.etTitle.setText(title)
-        if (content.isNotEmpty()) {
-            committedDoubtText = content
-            cardBinding.etDoubt.setText(content)
-        }
-        isUpdatingFromSpeech = false
-
-        if (subjectId != View.NO_ID) {
-            cardBinding.chipGroupSubject.check(subjectId)
-        }
+        if (content.isNotEmpty()) cardBinding.etDoubt.setText(content)
     }
 
     private fun clearCardFields() {
-        committedDoubtText = ""
-        latestPartialText = ""
-        isUpdatingFromSpeech = true
         cardBinding.etTitle.setText("")
         cardBinding.etDoubt.setText("")
-        isUpdatingFromSpeech = false
-        cardBinding.chipGroupSubject.clearCheck()
         draftPrefs.edit().clear().apply()
     }
 
@@ -1211,19 +1133,12 @@ class OverlayService : Service() {
             return
         }
 
-        val subject = when (cardBinding.chipGroupSubject.checkedChipId) {
-            R.id.chipMath -> "Math"
-            R.id.chipScience -> "Science"
-            R.id.chipSst -> "SST"
-            R.id.chipEnglish -> "English"
-            R.id.chipOther -> "Other"
-            else -> ""
-        }
-
+        val activeSession = sessionPrefs.getActiveSession()
         val result = repository.addDoubt(
             rawTitle = title,
             content = content,
-            subject = subject
+            subject = "",
+            session = activeSession
         )
 
         val toastText = if (result.wasAutoNamed) {
@@ -1237,7 +1152,7 @@ class OverlayService : Service() {
     }
 
     private fun removeViewImmediateSafe(view: View, attached: Boolean) {
-        if (attached) {
+        if (attached || view.isAttachedToWindow) {
             try {
                 windowManager.removeViewImmediate(view)
             } catch (_: Exception) {
@@ -1261,8 +1176,6 @@ class OverlayService : Service() {
         private const val DRAFT_PREFS = "doubt_bubble_draft"
         private const val KEY_DRAFT_TITLE = "draft_title"
         private const val KEY_DRAFT_CONTENT = "draft_content"
-        private const val KEY_DRAFT_SUBJECT_ID = "draft_subject_id"
-        private const val MAX_SILENT_TIMEOUTS = 3
 
         @Volatile
         var isRunning: Boolean = false
