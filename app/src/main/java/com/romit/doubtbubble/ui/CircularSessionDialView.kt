@@ -9,6 +9,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.SweepGradient
 import android.graphics.Typeface
+import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -64,6 +65,9 @@ class CircularSessionDialView @JvmOverloads constructor(
     private var downX = 0f
     private var downY = 0f
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+
+    private var dialTickSound: DialTickSound? = null
+    private var lastStepChangeTimeMs: Long = 0L
 
     private val outerArcRect = RectF()
     private val moonPath = Path()
@@ -170,6 +174,13 @@ class CircularSessionDialView @JvmOverloads constructor(
         setInitialSession(null, null)
     }
 
+    override fun onDetachedFromWindow() {
+        lastStepChangeTimeMs = 0L
+        dialTickSound?.release()
+        dialTickSound = null
+        super.onDetachedFromWindow()
+    }
+
     fun setInitialSession(startMillis: Long?, endMillis: Long?) {
         val zone = ZoneId.systemDefault()
         val now = LocalTime.now()
@@ -196,6 +207,7 @@ class CircularSessionDialView @JvmOverloads constructor(
 
         hasUserEditedEnd = (startMillis != null && endMillis != null)
         currentStep = Step.START
+        lastStepChangeTimeMs = 0L
         invalidate()
         onStepChanged?.invoke(currentStep)
     }
@@ -455,11 +467,13 @@ class CircularSessionDialView @JvmOverloads constructor(
                     }
                     dist <= maxR * 0.745f -> {
                         parent?.requestDisallowInterceptTouchEvent(true)
+                        lastStepChangeTimeMs = 0L
                         updateHourFromPoint(dx, dy)
                         DragZone.HOUR
                     }
                     dist <= maxR * 1.07f -> {
                         parent?.requestDisallowInterceptTouchEvent(true)
+                        lastStepChangeTimeMs = 0L
                         updateMinuteFromPoint(dx, dy)
                         DragZone.MINUTE
                     }
@@ -519,14 +533,14 @@ class CircularSessionDialView @JvmOverloads constructor(
             if (newHour12 != startHour12) {
                 startHour12 = newHour12
                 syncDefaultEndFromStartIfNeeded()
-                triggerTickHaptic()
+                triggerStepFeedback(isHour = true)
                 invalidate()
             }
         } else {
             if (newHour12 != endHour12) {
                 hasUserEditedEnd = true
                 endHour12 = newHour12
-                triggerTickHaptic()
+                triggerStepFeedback(isHour = true)
                 invalidate()
             }
         }
@@ -540,14 +554,14 @@ class CircularSessionDialView @JvmOverloads constructor(
             if (newMinute != startMinute) {
                 startMinute = newMinute
                 syncDefaultEndFromStartIfNeeded()
-                triggerTickHaptic()
+                triggerStepFeedback(isHour = false)
                 invalidate()
             }
         } else {
             if (newMinute != endMinute) {
                 hasUserEditedEnd = true
                 endMinute = newMinute
-                triggerTickHaptic()
+                triggerStepFeedback(isHour = false)
                 invalidate()
             }
         }
@@ -569,6 +583,7 @@ class CircularSessionDialView @JvmOverloads constructor(
         if (currentStep == Step.START) {
             syncDefaultEndFromStartIfNeeded()
             currentStep = Step.END
+            lastStepChangeTimeMs = 0L
             triggerTickHaptic()
             invalidate()
             onStepChanged?.invoke(currentStep)
@@ -601,6 +616,33 @@ class CircularSessionDialView @JvmOverloads constructor(
         val endZdt = ZonedDateTime.of(endDate, eLocal, zone)
 
         return startZdt.toInstant().toEpochMilli() to endZdt.toInstant().toEpochMilli()
+    }
+
+    private fun ensureTickSound(): DialTickSound {
+        return dialTickSound ?: DialTickSound(context.applicationContext).also {
+            dialTickSound = it
+        }
+    }
+
+    private fun triggerStepFeedback(isHour: Boolean) {
+        triggerTickHaptic()
+
+        val now = SystemClock.elapsedRealtime()
+        val rawDelta = if (lastStepChangeTimeMs > 0L) now - lastStepChangeTimeMs else 300L
+        lastStepChangeTimeMs = now
+
+        val deltaTimeMs = rawDelta.coerceIn(20L, 300L)
+        val speed = ((250f - deltaTimeMs) / (250f - 35f)).coerceIn(0f, 1f)
+
+        val volume = 0.28f + speed * (0.90f - 0.28f)
+        val pitchRate = 0.90f + speed * (1.20f - 0.90f)
+
+        val sound = ensureTickSound()
+        if (isHour) {
+            sound.playTock(volume, pitchRate)
+        } else {
+            sound.playTick(volume, pitchRate)
+        }
     }
 
     private fun triggerTickHaptic() {
