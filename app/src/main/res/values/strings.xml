@@ -8,6 +8,10 @@
     <string name="empty_title">No doubts captured yet</string>
     <string name="empty_subtitle">Turn on the Floating Doubt Bubble above, switch to any quiz or MCQ site, and tap the bubble to record or type a doubt.</string>
     <string name="copy_all">Copy All</string>
+    <string name="clear_section">Clear</string>
+    <string name="new_session">+ New Session</string>
+    <string name="no_time_set">No Time Set</string>
+    <string name="general_section_title">General / No Time Set</string>
     <string name="subject_math">Math</string>
     <string name="subject_science">Science</string>
     <string name="subject_sst">SST</string>
@@ -17,7 +21,7 @@
     <string name="btn_clear">Clear</string>
     <string name="btn_cancel">Cancel</string>
     <string name="hint_title">Title (optional, auto Doubt #N)</string>
-    <string name="hint_doubt">Tap Mic to dictate (keyboard stays hidden) or tap here to type…</string>
+    <string name="hint_doubt">Type or dictate doubt…</string>
     <string name="hint_doubt_mini">Speak or type doubt…</string>
     <string name="notification_channel_name">Floating Doubt Bubble</string>
     <string name="notification_title">DoubtBubble is active</string>
