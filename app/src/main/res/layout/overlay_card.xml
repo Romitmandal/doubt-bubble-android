@@ -9,7 +9,7 @@
     android:orientation="vertical"
     android:padding="12dp">
 
-    <!-- Header bar (draggable) -->
+    <!-- Header bar (Expanded card only, draggable) -->
     <LinearLayout
         android:id="@+id/layoutCardHeader"
         android:layout_width="match_parent"
@@ -34,17 +34,6 @@
             android:textSize="14sp"
             android:textStyle="bold" />
 
-        <TextView
-            android:id="@+id/tvMicStatus"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
-            android:text="● Listening"
-            android:textColor="@color/danger"
-            android:textSize="11sp"
-            android:textStyle="bold"
-            android:visibility="gone" />
-
         <ImageButton
             android:id="@+id/btnMiniBar"
             android:layout_width="32dp"
@@ -53,17 +42,6 @@
             android:contentDescription="Switch to mini-bar mode"
             android:padding="6dp"
             android:src="@drawable/ic_mini_bar"
-            app:tint="@color/text_secondary" />
-
-        <ImageButton
-            android:id="@+id/btnExpandToggle"
-            android:layout_width="32dp"
-            android:layout_height="32dp"
-            android:layout_marginStart="2dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Expand or shrink"
-            android:padding="6dp"
-            android:src="@drawable/ic_expand"
             app:tint="@color/text_secondary" />
 
         <ImageButton
@@ -78,7 +56,86 @@
             app:tint="@color/text_secondary" />
     </LinearLayout>
 
-    <!-- Optional Title -->
+    <!-- One-time non-nagging session time prompt strip (Mini-Bar only) -->
+    <HorizontalScrollView
+        android:id="@+id/layoutQuickPrompt"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="4dp"
+        android:overScrollMode="never"
+        android:scrollbars="none"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnQuick30m"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="wrap_content"
+                android:layout_height="28dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingHorizontal="10dp"
+                android:text="+30m"
+                android:textSize="11sp"
+                app:cornerRadius="8dp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnQuick1h"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="wrap_content"
+                android:layout_height="28dp"
+                android:layout_marginStart="4dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingHorizontal="10dp"
+                android:text="+1h"
+                android:textSize="11sp"
+                app:cornerRadius="8dp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnQuickDial"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="wrap_content"
+                android:layout_height="28dp"
+                android:layout_marginStart="4dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingHorizontal="10dp"
+                android:text="Custom Dial"
+                android:textColor="@color/dial_orange"
+                android:textSize="11sp"
+                app:cornerRadius="8dp"
+                app:strokeColor="@color/dial_orange" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnQuickSkip"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="28dp"
+                android:layout_marginStart="4dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingHorizontal="8dp"
+                android:text="Not this time"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp" />
+        </LinearLayout>
+    </HorizontalScrollView>
+
+    <!-- Optional Title (Expanded card only) -->
     <EditText
         android:id="@+id/etTitle"
         android:layout_width="match_parent"
@@ -94,13 +151,12 @@
         android:textColorHint="@color/text_secondary"
         android:textSize="13sp" />
 
-    <!-- Doubt Text Box + Side Mic/Keyboard Rail OR Mini-Bar Actions -->
+    <!-- Full-width Doubt Text Box (Expanded) OR Slim Bar (Mini-Bar) -->
     <LinearLayout
         android:id="@+id/layoutBodyRow"
         android:layout_width="match_parent"
-        android:layout_height="0dp"
+        android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
-        android:layout_weight="1"
         android:orientation="horizontal">
 
         <FrameLayout
@@ -121,50 +177,20 @@
         <EditText
             android:id="@+id/etDoubt"
             android:layout_width="0dp"
-            android:layout_height="match_parent"
+            android:layout_height="wrap_content"
             android:layout_weight="1"
             android:background="@drawable/bg_input_box"
             android:gravity="top|start"
             android:hint="@string/hint_doubt"
             android:importantForAutofill="no"
             android:inputType="textMultiLine|textCapSentences"
-            android:minHeight="96dp"
+            android:minHeight="104dp"
             android:overScrollMode="ifContentScrolls"
             android:padding="10dp"
             android:scrollbars="vertical"
             android:textColor="@color/text_primary"
             android:textColorHint="@color/text_secondary"
             android:textSize="14sp" />
-
-        <LinearLayout
-            android:id="@+id/layoutSideRail"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:gravity="center_horizontal"
-            android:orientation="vertical">
-
-            <ImageButton
-                android:id="@+id/btnMic"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:background="@drawable/bg_rail_btn"
-                android:contentDescription="Toggle voice input"
-                android:padding="10dp"
-                android:src="@drawable/ic_mic"
-                app:tint="@color/on_primary_container" />
-
-            <ImageButton
-                android:id="@+id/btnKeyboard"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/bg_rail_btn"
-                android:contentDescription="Show or hide keyboard"
-                android:padding="10dp"
-                android:src="@drawable/ic_keyboard"
-                app:tint="@color/on_primary_container" />
-        </LinearLayout>
 
         <LinearLayout
             android:id="@+id/layoutMiniActions"
@@ -212,107 +238,69 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Subject Chips -->
-    <HorizontalScrollView
-        android:id="@+id/scrollChips"
+    <!-- Slim Session Time Strip (Expanded card only) -->
+    <LinearLayout
+        android:id="@+id/layoutSessionStrip"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
-        android:overScrollMode="never"
-        android:scrollbars="none">
+        android:background="@drawable/bg_input_box"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="5dp">
 
-        <com.google.android.material.chip.ChipGroup
-            android:id="@+id/chipGroupSubject"
-            android:layout_width="wrap_content"
+        <ImageView
+            android:layout_width="15dp"
+            android:layout_height="15dp"
+            android:contentDescription="Session timer"
+            android:src="@drawable/ic_timer"
+            app:tint="@color/dial_orange" />
+
+        <TextView
+            android:id="@+id/tvSessionStripText"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            app:chipSpacingHorizontal="4dp"
-            app:selectionRequired="false"
-            app:singleLine="true"
-            app:singleSelection="true">
+            android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="@string/no_time_set"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp"
+            android:textStyle="bold" />
 
-            <com.google.android.material.chip.Chip
-                android:id="@+id/chipMath"
-                style="@style/Widget.Material3.Chip.Filter"
-                android:layout_width="wrap_content"
-                android:layout_height="32dp"
-                android:minWidth="0dp"
-                android:text="@string/subject_math"
-                android:textSize="11.5sp"
-                app:chipEndPadding="6dp"
-                app:chipMinHeight="32dp"
-                app:chipMinTouchTargetSize="32dp"
-                app:chipStartPadding="6dp"
-                app:ensureMinTouchTargetSize="false"
-                app:textEndPadding="2dp"
-                app:textStartPadding="2dp" />
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnSessionReset"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="26dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:paddingHorizontal="8dp"
+            android:text="Reset"
+            android:textColor="@color/danger"
+            android:textSize="11.5sp"
+            android:visibility="gone" />
 
-            <com.google.android.material.chip.Chip
-                android:id="@+id/chipScience"
-                style="@style/Widget.Material3.Chip.Filter"
-                android:layout_width="wrap_content"
-                android:layout_height="32dp"
-                android:minWidth="0dp"
-                android:text="@string/subject_science"
-                android:textSize="11.5sp"
-                app:chipEndPadding="6dp"
-                app:chipMinHeight="32dp"
-                app:chipMinTouchTargetSize="32dp"
-                app:chipStartPadding="6dp"
-                app:ensureMinTouchTargetSize="false"
-                app:textEndPadding="2dp"
-                app:textStartPadding="2dp" />
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnSessionEdit"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="26dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:paddingHorizontal="8dp"
+            android:text="+ Set Time"
+            android:textColor="@color/primary"
+            android:textSize="11.5sp" />
+    </LinearLayout>
 
-            <com.google.android.material.chip.Chip
-                android:id="@+id/chipSst"
-                style="@style/Widget.Material3.Chip.Filter"
-                android:layout_width="wrap_content"
-                android:layout_height="32dp"
-                android:minWidth="0dp"
-                android:text="@string/subject_sst"
-                android:textSize="11.5sp"
-                app:chipEndPadding="6dp"
-                app:chipMinHeight="32dp"
-                app:chipMinTouchTargetSize="32dp"
-                app:chipStartPadding="6dp"
-                app:ensureMinTouchTargetSize="false"
-                app:textEndPadding="2dp"
-                app:textStartPadding="2dp" />
-
-            <com.google.android.material.chip.Chip
-                android:id="@+id/chipEnglish"
-                style="@style/Widget.Material3.Chip.Filter"
-                android:layout_width="wrap_content"
-                android:layout_height="32dp"
-                android:minWidth="0dp"
-                android:text="@string/subject_english"
-                android:textSize="11.5sp"
-                app:chipEndPadding="6dp"
-                app:chipMinHeight="32dp"
-                app:chipMinTouchTargetSize="32dp"
-                app:chipStartPadding="6dp"
-                app:ensureMinTouchTargetSize="false"
-                app:textEndPadding="2dp"
-                app:textStartPadding="2dp" />
-
-            <com.google.android.material.chip.Chip
-                android:id="@+id/chipOther"
-                style="@style/Widget.Material3.Chip.Filter"
-                android:layout_width="wrap_content"
-                android:layout_height="32dp"
-                android:minWidth="0dp"
-                android:text="@string/subject_other"
-                android:textSize="11.5sp"
-                app:chipEndPadding="6dp"
-                app:chipMinHeight="32dp"
-                app:chipMinTouchTargetSize="32dp"
-                app:chipStartPadding="6dp"
-                app:ensureMinTouchTargetSize="false"
-                app:textEndPadding="2dp"
-                app:textStartPadding="2dp" />
-        </com.google.android.material.chip.ChipGroup>
-    </HorizontalScrollView>
-
-    <!-- Action Buttons -->
+    <!-- Action Buttons (Expanded card only) -->
     <LinearLayout
         android:id="@+id/layoutFullActions"
         android:layout_width="match_parent"
