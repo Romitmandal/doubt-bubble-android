@@ -67,8 +67,8 @@ class CircularSessionDialView @JvmOverloads constructor(
 
     private val outerArcRect = RectF()
     private val moonPath = Path()
+    private val cutPath = Path()
 
-    // Paints (reused without allocation during draw)
     private val outerTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         color = Color.parseColor("#B80B1120")
@@ -219,7 +219,7 @@ class CircularSessionDialView @JvmOverloads constructor(
             MeasureSpec.AT_MOST -> min(defaultSide, hSize)
             else -> defaultSide
         }
-        val side = min(desiredW, desiredH).coerceAtLeast(dp(220).toInt())
+        val side = min(desiredW, desiredH).coerceAtLeast(dp(220f).toInt())
         setMeasuredDimension(side, side)
     }
 
@@ -282,12 +282,10 @@ class CircularSessionDialView @JvmOverloads constructor(
     }
 
     private fun drawOuterMinuteRing(canvas: Canvas, minute: Int) {
-        // Track & subtle hairlines (transparent inside gap and outside dial)
         canvas.drawCircle(cx, cy, outerR, outerTrackPaint)
         canvas.drawCircle(cx, cy, outerR + outerStroke / 2f, ringHairlinePaint)
         canvas.drawCircle(cx, cy, outerR - outerStroke / 2f, ringHairlinePaint)
 
-        // 12 subtle 5-min markers
         val tickR = dp(1.7f)
         for (i in 0 until 12) {
             val angleRad = Math.toRadians((i * 30.0) - 90.0)
@@ -296,18 +294,15 @@ class CircularSessionDialView @JvmOverloads constructor(
             canvas.drawCircle(tx, ty, tickR, tickPaint)
         }
 
-        // Orange glow & arc
         val sweepDeg = minute * 6f
         if (sweepDeg > 0f) {
             canvas.save()
             canvas.rotate(-90f, cx, cy)
-            val rotatedRect = RectF(cx - outerR, cy - outerR, cx + outerR, cy + outerR)
-            canvas.drawArc(rotatedRect, 0f, sweepDeg, false, outerGlowPaint)
-            canvas.drawArc(rotatedRect, 0f, sweepDeg, false, outerProgressPaint)
+            canvas.drawArc(outerArcRect, 0f, sweepDeg, false, outerGlowPaint)
+            canvas.drawArc(outerArcRect, 0f, sweepDeg, false, outerProgressPaint)
             canvas.restore()
         }
 
-        // Thumb handle
         val thumbAngleRad = Math.toRadians((minute * 6.0) - 90.0)
         val thumbX = cx + outerR * cos(thumbAngleRad).toFloat()
         val thumbY = cy + outerR * sin(thumbAngleRad).toFloat()
@@ -358,7 +353,6 @@ class CircularSessionDialView @JvmOverloads constructor(
         }
         canvas.drawCircle(cx, cy, centerR, centerBorderPaint)
 
-        // Step label
         stepLabelPaint.color = if (currentStep == Step.START) {
             Color.parseColor("#38BDF8")
         } else {
@@ -377,18 +371,15 @@ class CircularSessionDialView @JvmOverloads constructor(
             canvas.drawText("From $startStr", cx, cy - centerR * 0.30f, subTimePaint)
         }
 
-        // Main time string
         val timeText = String.format("%02d:%02d", hour12, minute)
         val mFm = mainTimePaint.fontMetrics
         val mOffset = -(mFm.ascent + mFm.descent) / 2f
         val timeCenterY = if (currentStep == Step.END) cy + centerR * 0.02f else cy - centerR * 0.04f
         canvas.drawText(timeText, cx, timeCenterY + mOffset, mainTimePaint)
 
-        // Subtle helper prompt
         val hint = if (currentStep == Step.START) "Tap → End" else "Tap → Lock"
         canvas.drawText(hint, cx, cy + centerR * 0.25f, hintTextPaint)
 
-        // AM / PM Sun or Moon toggle pill
         drawAmPmToggle(canvas, isPm)
     }
 
@@ -412,18 +403,15 @@ class CircularSessionDialView @JvmOverloads constructor(
         val iconCy = amPmCenterY
 
         if (isPm) {
-            // Crescent Moon icon (Path, completely transparent-safe)
             celestialPaint.color = Color.parseColor("#93C5FD")
             moonPath.reset()
+            cutPath.reset()
             val mr = iconR * 1.15f
             moonPath.addCircle(iconCx, iconCy, mr, Path.Direction.CW)
-            val cutPath = Path().apply {
-                addCircle(iconCx + mr * 0.48f, iconCy - mr * 0.28f, mr * 0.88f, Path.Direction.CW)
-            }
+            cutPath.addCircle(iconCx + mr * 0.48f, iconCy - mr * 0.28f, mr * 0.88f, Path.Direction.CW)
             moonPath.op(cutPath, Path.Op.DIFFERENCE)
             canvas.drawPath(moonPath, celestialPaint)
         } else {
-            // Sun icon
             celestialPaint.color = Color.parseColor("#FBBF24")
             canvas.drawCircle(iconCx, iconCy, iconR * 0.72f, celestialPaint)
             val rayInner = iconR * 0.98f
@@ -486,7 +474,6 @@ class CircularSessionDialView @JvmOverloads constructor(
                     DragZone.MINUTE -> updateMinuteFromPoint(dx, dy)
                     DragZone.CENTER, DragZone.AM_PM, DragZone.OUTSIDE -> {
                         if (hypot((x - downX).toDouble(), (y - downY).toDouble()) > touchSlop) {
-                            // Cancel tap if user dragged away
                             activeZone = DragZone.NONE
                         }
                     }
