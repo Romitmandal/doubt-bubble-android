@@ -21,6 +21,8 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.romit.doubtbubble.R
 import com.romit.doubtbubble.data.DoubtRepository
+import com.romit.doubtbubble.data.DoubtRepository.SessionGroup
+import com.romit.doubtbubble.data.SessionPrefs
 import com.romit.doubtbubble.databinding.ActivityMainBinding
 import com.romit.doubtbubble.databinding.DialogEditDoubtBinding
 import com.romit.doubtbubble.model.DoubtItem
@@ -30,6 +32,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var repository: DoubtRepository
+    private lateinit var sessionPrefs: SessionPrefs
     private lateinit var adapter: DoubtAdapter
 
     private var pendingStartAfterPermissions = false
@@ -50,45 +53,6 @@ class MainActivity : AppCompatActivity() {
                 "Overlay permission is required for the floating bubble",
                 Toast.LENGTH_SHORT
             ).show()
-        }
-    }
-
-    private val audioPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (!granted) {
-            val permanentlyDenied = !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
-            if (permanentlyDenied) {
-                MaterialAlertDialogBuilder(this)
-                    .setTitle("Microphone Permission Disabled")
-                    .setMessage("Voice dictation is disabled because Microphone permission was permanently denied. You can enable it in App Settings.")
-                    .setPositiveButton("Open App Settings") { _, _ ->
-                        val intent = Intent(
-                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            Uri.parse("package:$packageName")
-                        )
-                        startActivity(intent)
-                        if (pendingStartAfterPermissions) {
-                            continueStartOverlayFlowAfterAudio()
-                        }
-                    }
-                    .setNegativeButton("Continue Without Mic") { _, _ ->
-                        if (pendingStartAfterPermissions) {
-                            continueStartOverlayFlowAfterAudio()
-                        }
-                    }
-                    .show()
-                return@registerForActivityResult
-            } else {
-                Toast.makeText(
-                    this,
-                    "Mic permission denied — voice dictation won't work until enabled",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-        }
-        if (pendingStartAfterPermissions) {
-            continueStartOverlayFlowAfterAudio()
         }
     }
 
@@ -113,6 +77,10 @@ class MainActivity : AppCompatActivity() {
         refreshDoubts()
     }
 
+    private val sessionPrefsListener: () -> Unit = {
+        updateActiveSessionUi()
+    }
+
     private val serviceRunningListener: (Boolean) -> Unit = {
         updateBubbleStatusUi()
     }
@@ -123,8 +91,16 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         repository = DoubtRepository.getInstance(this)
+        sessionPrefs = SessionPrefs.getInstance(this)
+
+        val autoDeleteDays = sessionPrefs.autoDeleteMode.days
+        if (autoDeleteDays > 0) {
+            repository.purgeOldDoubts(autoDeleteDays)
+        }
+
         adapter = DoubtAdapter(
-            onCopyDay = { group -> copyText(repository.formatDayForCopy(group), "Copied Day ${group.dayNumber} doubts") },
+            onCopySession = { session -> handleCopySession(session) },
+            onClearSession = { session -> confirmClearSession(session) },
             onItemClick = { item -> showEditDialog(item) },
             onToggleResolved = { item -> repository.toggleResolved(item.id) },
             onDeleteClick = { item -> confirmDelete(item) }
@@ -135,6 +111,49 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnExportAll.setOnClickListener {
             showExportDialog()
+        }
+
+        binding.btnSettings.setOnClickListener {
+            SettingsDialog.show(
+                context = this,
+                sessionPrefs = sessionPrefs,
+                onExportRequested = { showExportDialog() },
+                onBatteryCheckRequested = { promptBatteryOptimization(forcePrompt = true) },
+                onAutoDeleteChanged = { days ->
+                    val removed = repository.purgeOldDoubts(days)
+                    if (removed > 0) {
+                        Toast.makeText(
+                            this,
+                            "Cleaned up $removed old doubt(s)",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            )
+        }
+
+        binding.btnNewSession.setOnClickListener {
+            val active = sessionPrefs.getActiveSession()
+            SessionDialDialog.show(
+                context = this,
+                initialStartMillis = active?.startMillis,
+                initialEndMillis = active?.endMillis,
+                initialLabel = active?.label.orEmpty()
+            ) { startMs, endMs, label ->
+                val created = sessionPrefs.saveOrUpdateActiveSession(startMs, endMs, label)
+                updateActiveSessionUi()
+                Toast.makeText(
+                    this,
+                    "Session locked: ${sessionPrefs.formatStripSummary(created)}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+
+        binding.btnMainResetSession.setOnClickListener {
+            sessionPrefs.resetSession()
+            updateActiveSessionUi()
+            Toast.makeText(this, "Session reset", Toast.LENGTH_SHORT).show()
         }
 
         binding.switchBubble.setOnClickListener {
@@ -152,14 +171,17 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         repository.addListener(repoListener)
+        sessionPrefs.addListener(sessionPrefsListener)
         OverlayService.addRunningListener(serviceRunningListener)
         refreshDoubts()
         updateBubbleStatusUi()
+        updateActiveSessionUi()
     }
 
     override fun onStop() {
         super.onStop()
         repository.removeListener(repoListener)
+        sessionPrefs.removeListener(sessionPrefsListener)
         OverlayService.removeRunningListener(serviceRunningListener)
     }
 
@@ -167,6 +189,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         refreshDoubts()
         updateBubbleStatusUi()
+        updateActiveSessionUi()
     }
 
     private fun refreshDoubts() {
@@ -184,6 +207,54 @@ class MainActivity : AppCompatActivity() {
         } else {
             getString(R.string.bubble_status_inactive)
         }
+    }
+
+    private fun updateActiveSessionUi() {
+        val active = sessionPrefs.getActiveSession()
+        if (active != null) {
+            binding.tvMainActiveSession.text = sessionPrefs.formatStripSummary(active)
+            binding.btnMainResetSession.visibility = View.VISIBLE
+            binding.btnNewSession.text = "Edit Session"
+        } else {
+            binding.tvMainActiveSession.text = getString(R.string.no_time_set)
+            binding.btnMainResetSession.visibility = View.GONE
+            binding.btnNewSession.text = getString(R.string.new_session)
+        }
+    }
+
+    private fun handleCopySession(session: SessionGroup) {
+        val plainDoubts = repository.formatSessionForCopy(session)
+        if (plainDoubts.isBlank()) {
+            Toast.makeText(this, "No doubts in this section", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val count = session.doubts.size
+        copyText(plainDoubts, "Copied $count ${if (count == 1) "doubt" else "doubts"}")
+
+        if (sessionPrefs.askToClearAfterCopyAll) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Clear Copied Session?")
+                .setMessage("Remove all $count doubt(s) from \"${session.title}\"?")
+                .setPositiveButton("Clear") { _, _ ->
+                    repository.deleteSessionDoubts(session.dateIso, session.sessionId)
+                    Toast.makeText(this, "Session cleared", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Keep", null)
+                .show()
+        }
+    }
+
+    private fun confirmClearSession(session: SessionGroup) {
+        val count = session.doubts.size
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Clear Section?")
+            .setMessage("Delete $count doubt(s) in \"${session.title}\"? Other sessions will not be affected.")
+            .setPositiveButton("Clear") { _, _ ->
+                repository.deleteSessionDoubts(session.dateIso, session.sessionId)
+                Toast.makeText(this, "Cleared $count doubt(s)", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun startOverlayFlow() {
@@ -211,19 +282,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun continueStartOverlayFlow() {
-        val hasAudio = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-
-        if (!hasAudio) {
-            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            return
-        }
-        continueStartOverlayFlowAfterAudio()
-    }
-
-    private fun continueStartOverlayFlowAfterAudio() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val hasNotif = ContextCompat.checkSelfPermission(
                 this,
@@ -237,35 +295,52 @@ class MainActivity : AppCompatActivity() {
         continueStartOverlayFlowAfterNotifications()
     }
 
-    @SuppressLint("BatteryLife")
     private fun continueStartOverlayFlowAfterNotifications() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         if (!pm.isIgnoringBatteryOptimizations(packageName) && !hasPromptedBatteryThisSession) {
             hasPromptedBatteryThisSession = true
-            MaterialAlertDialogBuilder(this)
-                .setTitle("Keep Floating Bubble Alive")
-                .setMessage("To prevent your phone (especially Vivo/OEM battery savers) from killing the floating bubble mid-quiz, allow unrestricted background battery usage.")
-                .setPositiveButton("Allow") { _, _ ->
-                    try {
-                        val intent = Intent(
-                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                            Uri.parse("package:$packageName")
-                        )
-                        batteryOptimizationLauncher.launch(intent)
-                    } catch (_: Exception) {
-                        pendingStartAfterPermissions = false
-                        launchOverlayService()
-                    }
-                }
-                .setNegativeButton("Not Now") { _, _ ->
-                    pendingStartAfterPermissions = false
-                    launchOverlayService()
-                }
-                .show()
+            promptBatteryOptimization(forcePrompt = false)
             return
         }
         pendingStartAfterPermissions = false
         launchOverlayService()
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun promptBatteryOptimization(forcePrompt: Boolean) {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (forcePrompt && pm.isIgnoringBatteryOptimizations(packageName)) {
+            Toast.makeText(
+                this,
+                "Battery optimization is already unrestricted for DoubtBubble",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Keep Floating Bubble Alive")
+            .setMessage("To prevent your phone (especially Vivo/OEM battery savers) from killing the floating bubble mid-quiz, allow unrestricted background battery usage.")
+            .setPositiveButton("Allow") { _, _ ->
+                try {
+                    val intent = Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:$packageName")
+                    )
+                    batteryOptimizationLauncher.launch(intent)
+                } catch (_: Exception) {
+                    if (pendingStartAfterPermissions) {
+                        pendingStartAfterPermissions = false
+                        launchOverlayService()
+                    }
+                }
+            }
+            .setNegativeButton("Not Now") { _, _ ->
+                if (pendingStartAfterPermissions) {
+                    pendingStartAfterPermissions = false
+                    launchOverlayService()
+                }
+            }
+            .show()
     }
 
     private fun launchOverlayService() {
