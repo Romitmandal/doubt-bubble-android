@@ -35,6 +35,28 @@ class SessionPrefs private constructor(context: Context) {
         }
     }
 
+    enum class VoiceMode(val key: String) {
+        GEMINI_AUTO_FALLBACK("gemini_auto"),
+        ALWAYS_LOCAL("always_local"),
+        ALWAYS_GEMINI("always_gemini");
+
+        companion object {
+            fun fromKey(key: String?): VoiceMode =
+                entries.firstOrNull { it.key == key } ?: GEMINI_AUTO_FALLBACK
+        }
+    }
+
+    enum class GeminiCooldownDuration(val key: String, val millis: Long) {
+        MANUAL_ONLY("manual", -1L),
+        FIVE_HOURS("5h", 5L * 60L * 60L * 1000L),
+        ONE_HOUR("1h", 1L * 60L * 60L * 1000L);
+
+        companion object {
+            fun fromKey(key: String?): GeminiCooldownDuration =
+                entries.firstOrNull { it.key == key } ?: FIVE_HOURS
+        }
+    }
+
     enum class OpenPromptBehavior {
         NONE,
         AUTO_30M,
@@ -62,7 +84,7 @@ class SessionPrefs private constructor(context: Context) {
         listeners.remove(listener)
     }
 
-    // --- Settings ---
+    // --- Session & App Settings ---
 
     var askForSessionAutomatically: Boolean
         get() = prefs.getBoolean(KEY_ASK_AUTO, true)
@@ -98,6 +120,101 @@ class SessionPrefs private constructor(context: Context) {
             prefs.edit().putBoolean(KEY_SUPPRESSED, value).apply()
         }
 
+    // --- Gemini & Voice Settings ---
+
+    var geminiApiKey: String
+        get() = prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty().trim()
+        set(value) {
+            prefs.edit().putString(KEY_GEMINI_API_KEY, value.trim()).apply()
+            notifyListeners()
+        }
+
+    var voiceMode: VoiceMode
+        get() = VoiceMode.fromKey(prefs.getString(KEY_VOICE_MODE, VoiceMode.GEMINI_AUTO_FALLBACK.key))
+        set(value) {
+            prefs.edit().putString(KEY_VOICE_MODE, value.key).apply()
+            notifyListeners()
+        }
+
+    var geminiCooldownDuration: GeminiCooldownDuration
+        get() = GeminiCooldownDuration.fromKey(
+            prefs.getString(KEY_GEMINI_COOLDOWN_DURATION, GeminiCooldownDuration.FIVE_HOURS.key)
+        )
+        set(value) {
+            prefs.edit().putString(KEY_GEMINI_COOLDOWN_DURATION, value.key).apply()
+            notifyListeners()
+        }
+
+    var isGeminiCooldownActive: Boolean
+        get() = prefs.getBoolean(KEY_GEMINI_COOLDOWN_ACTIVE, false)
+        private set(value) {
+            prefs.edit().putBoolean(KEY_GEMINI_COOLDOWN_ACTIVE, value).apply()
+        }
+
+    var cooldownUntilMillis: Long
+        get() = prefs.getLong(KEY_GEMINI_COOLDOWN_UNTIL, 0L)
+        private set(value) {
+            prefs.edit().putLong(KEY_GEMINI_COOLDOWN_UNTIL, value).apply()
+        }
+
+    var lastCooldownReason: String
+        get() = prefs.getString(KEY_GEMINI_COOLDOWN_REASON, "").orEmpty()
+        private set(value) {
+            prefs.edit().putString(KEY_GEMINI_COOLDOWN_REASON, value).apply()
+        }
+
+    fun isCooldownCurrentlyActive(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        if (!isGeminiCooldownActive) return false
+        val duration = geminiCooldownDuration
+        if (duration == GeminiCooldownDuration.MANUAL_ONLY) return true
+        val until = cooldownUntilMillis
+        if (until <= 0L || nowMillis >= until) {
+            resetGeminiCooldown()
+            return false
+        }
+        return true
+    }
+
+    fun activateGeminiCooldown(reason: String, nowMillis: Long = System.currentTimeMillis()) {
+        val duration = geminiCooldownDuration
+        val until = if (duration.millis > 0L) nowMillis + duration.millis else 0L
+        prefs.edit()
+            .putBoolean(KEY_GEMINI_COOLDOWN_ACTIVE, true)
+            .putLong(KEY_GEMINI_COOLDOWN_UNTIL, until)
+            .putString(KEY_GEMINI_COOLDOWN_REASON, reason)
+            .apply()
+        notifyListeners()
+    }
+
+    fun resetGeminiCooldown() {
+        prefs.edit()
+            .putBoolean(KEY_GEMINI_COOLDOWN_ACTIVE, false)
+            .putLong(KEY_GEMINI_COOLDOWN_UNTIL, 0L)
+            .remove(KEY_GEMINI_COOLDOWN_REASON)
+            .apply()
+        notifyListeners()
+    }
+
+    fun getVoiceEngineStatusSummary(nowMillis: Long = System.currentTimeMillis()): String {
+        return when (voiceMode) {
+            VoiceMode.ALWAYS_LOCAL -> "Active: Local Mic (Offline)"
+            VoiceMode.ALWAYS_GEMINI -> {
+                if (geminiApiKey.isBlank()) "Gemini API Key required"
+                else "Active: Always Gemini AI"
+            }
+            VoiceMode.GEMINI_AUTO_FALLBACK -> {
+                when {
+                    geminiApiKey.isBlank() -> "Fallback: Local Mic (no Gemini key)"
+                    isCooldownCurrentlyActive(nowMillis) -> {
+                        val reason = lastCooldownReason.ifBlank { "limit hit" }
+                        "Fallback: Local Mic ($reason)"
+                    }
+                    else -> "Active: Gemini AI"
+                }
+            }
+        }
+    }
+
     // --- Session State ---
 
     fun getActiveSession(nowMillis: Long = System.currentTimeMillis()): ActiveSession? {
@@ -111,7 +228,6 @@ class SessionPrefs private constructor(context: Context) {
             return null
         }
         if (nowMillis > end) {
-            // Session expired — clear lock & suppression so next capture can prompt once
             clearActiveSessionInternal(clearSuppression = true)
             notifyListeners()
             return null
@@ -235,6 +351,13 @@ class SessionPrefs private constructor(context: Context) {
         private const val KEY_QUICK_DURATION = "setting_quick_duration"
         private const val KEY_ASK_CLEAR_AFTER_COPY = "setting_ask_clear_after_copy"
         private const val KEY_AUTO_DELETE_DAYS = "setting_auto_delete_days"
+
+        private const val KEY_GEMINI_API_KEY = "setting_gemini_api_key"
+        private const val KEY_VOICE_MODE = "setting_voice_mode"
+        private const val KEY_GEMINI_COOLDOWN_DURATION = "setting_gemini_cooldown_duration"
+        private const val KEY_GEMINI_COOLDOWN_ACTIVE = "gemini_cooldown_active"
+        private const val KEY_GEMINI_COOLDOWN_UNTIL = "gemini_cooldown_until_millis"
+        private const val KEY_GEMINI_COOLDOWN_REASON = "gemini_cooldown_reason"
 
         private val timeFormatter = DateTimeFormatter.ofPattern("hh:mm a", Locale.getDefault())
 
