@@ -11,36 +11,26 @@ android {
         applicationId = "com.romit.doubtbubble"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "1.6"
+        versionCode = 8
+        versionName = "1.7"
     }
 
     signingConfigs {
-        val ksPath = System.getenv("KEYSTORE_FILE")
-        val ksPass = System.getenv("KEYSTORE_PASSWORD")
-        val keyAliasEnv = System.getenv("KEY_ALIAS")
-        val keyPass = System.getenv("KEY_PASSWORD")
-        if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && !keyAliasEnv.isNullOrBlank() && !keyPass.isNullOrBlank()) {
-            create("custom") {
-                storeFile = file(ksPath)
-                storePassword = ksPass
-                keyAlias = keyAliasEnv
-                keyPassword = keyPass
-            }
+        getByName("debug") {
+            storeFile = file("fixed-debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
         }
     }
 
     buildTypes {
         getByName("debug") {
-            signingConfigs.findByName("custom")?.let {
-                signingConfig = it
-            }
+            signingConfig = signingConfigs.getByName("debug")
         }
         release {
             isMinifyEnabled = false
-            signingConfigs.findByName("custom")?.let {
-                signingConfig = it
-            }
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
