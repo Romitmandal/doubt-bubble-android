@@ -10,8 +10,10 @@ import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.romit.doubtbubble.R
 import com.romit.doubtbubble.data.DoubtRepository.DayGroup
+import com.romit.doubtbubble.data.DoubtRepository.SessionGroup
 import com.romit.doubtbubble.databinding.ItemDayHeaderBinding
 import com.romit.doubtbubble.databinding.ItemDoubtBinding
+import com.romit.doubtbubble.databinding.ItemSessionHeaderBinding
 import com.romit.doubtbubble.model.DoubtItem
 import java.time.Instant
 import java.time.ZoneId
@@ -19,25 +21,66 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 class DoubtAdapter(
-    private val onCopyDay: (DayGroup) -> Unit,
+    private val onCopySession: (SessionGroup) -> Unit,
+    private val onClearSession: (SessionGroup) -> Unit,
     private val onItemClick: (DoubtItem) -> Unit,
     private val onToggleResolved: (DoubtItem) -> Unit,
     private val onDeleteClick: (DoubtItem) -> Unit
 ) : ListAdapter<DoubtAdapter.Row, RecyclerView.ViewHolder>(DIFF_CALLBACK) {
 
     sealed class Row {
-        data class Header(val group: DayGroup) : Row()
-        data class Item(val doubt: DoubtItem) : Row()
+        data class DayHeader(
+            val dayNumber: Int,
+            val dateIso: String,
+            val displayDate: String,
+            val totalDoubtCount: Int,
+            val resolvedCount: Int
+        ) : Row()
+
+        data class SessionHeader(
+            val session: SessionGroup,
+            val isExpanded: Boolean
+        ) : Row()
+
+        data class DoubtRow(val doubt: DoubtItem) : Row()
     }
 
     private val timeFormatter = DateTimeFormatter.ofPattern("hh:mm a", Locale.getDefault())
+    private var latestGroups: List<DayGroup> = emptyList()
+    private val collapsedSectionKeys = mutableSetOf<String>()
 
     fun submitGroups(groups: List<DayGroup>) {
+        latestGroups = groups
+        rebuildRows()
+    }
+
+    private fun toggleSection(sectionKey: String) {
+        if (!collapsedSectionKeys.add(sectionKey)) {
+            collapsedSectionKeys.remove(sectionKey)
+        }
+        rebuildRows()
+    }
+
+    private fun rebuildRows() {
         val newRows = buildList {
-            for (group in groups) {
-                add(Row.Header(group))
-                for (doubt in group.doubts) {
-                    add(Row.Item(doubt))
+            for (day in latestGroups) {
+                add(
+                    Row.DayHeader(
+                        dayNumber = day.dayNumber,
+                        dateIso = day.dateIso,
+                        displayDate = day.displayDate,
+                        totalDoubtCount = day.totalDoubtCount,
+                        resolvedCount = day.resolvedCount
+                    )
+                )
+                for (session in day.sessions) {
+                    val expanded = !collapsedSectionKeys.contains(session.sectionKey)
+                    add(Row.SessionHeader(session = session, isExpanded = expanded))
+                    if (expanded) {
+                        for (doubt in session.doubts) {
+                            add(Row.DoubtRow(doubt))
+                        }
+                    }
                 }
             }
         }
@@ -45,45 +88,83 @@ class DoubtAdapter(
     }
 
     override fun getItemViewType(position: Int): Int = when (getItem(position)) {
-        is Row.Header -> VIEW_TYPE_HEADER
-        is Row.Item -> VIEW_TYPE_ITEM
+        is Row.DayHeader -> VIEW_TYPE_DAY_HEADER
+        is Row.SessionHeader -> VIEW_TYPE_SESSION_HEADER
+        is Row.DoubtRow -> VIEW_TYPE_DOUBT
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
         val inflater = LayoutInflater.from(parent.context)
-        return if (viewType == VIEW_TYPE_HEADER) {
-            HeaderViewHolder(ItemDayHeaderBinding.inflate(inflater, parent, false))
-        } else {
-            ItemViewHolder(ItemDoubtBinding.inflate(inflater, parent, false))
+        return when (viewType) {
+            VIEW_TYPE_DAY_HEADER -> DayHeaderViewHolder(
+                ItemDayHeaderBinding.inflate(inflater, parent, false)
+            )
+            VIEW_TYPE_SESSION_HEADER -> SessionHeaderViewHolder(
+                ItemSessionHeaderBinding.inflate(inflater, parent, false)
+            )
+            else -> DoubtViewHolder(
+                ItemDoubtBinding.inflate(inflater, parent, false)
+            )
         }
     }
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         when (val row = getItem(position)) {
-            is Row.Header -> (holder as HeaderViewHolder).bind(row.group)
-            is Row.Item -> (holder as ItemViewHolder).bind(row.doubt)
+            is Row.DayHeader -> (holder as DayHeaderViewHolder).bind(row)
+            is Row.SessionHeader -> (holder as SessionHeaderViewHolder).bind(row)
+            is Row.DoubtRow -> (holder as DoubtViewHolder).bind(row.doubt)
         }
     }
 
-    inner class HeaderViewHolder(
+    inner class DayHeaderViewHolder(
         private val binding: ItemDayHeaderBinding
     ) : RecyclerView.ViewHolder(binding.root) {
 
-        fun bind(group: DayGroup) {
-            binding.tvDayTitle.text = "Day ${group.dayNumber} • ${group.displayDate}"
-            val total = group.doubts.size
-            val resolvedCount = group.doubts.count { it.resolved }
-            val countLabel = if (total == 1) "1 doubt" else "$total doubts"
-            binding.tvDayCount.text = if (resolvedCount > 0) {
-                "$countLabel • $resolvedCount resolved"
+        fun bind(row: Row.DayHeader) {
+            binding.tvDayTitle.text = "Day ${row.dayNumber} • ${row.displayDate}"
+            val countLabel = if (row.totalDoubtCount == 1) "1 doubt" else "${row.totalDoubtCount} doubts"
+            binding.tvDayCount.text = if (row.resolvedCount > 0) {
+                "$countLabel • ${row.resolvedCount} resolved"
             } else {
                 countLabel
             }
-            binding.btnCopyAll.setOnClickListener { onCopyDay(group) }
         }
     }
 
-    inner class ItemViewHolder(
+    inner class SessionHeaderViewHolder(
+        private val binding: ItemSessionHeaderBinding
+    ) : RecyclerView.ViewHolder(binding.root) {
+
+        fun bind(row: Row.SessionHeader) {
+            val session = row.session
+            val count = session.doubts.size
+            val resolved = session.doubts.count { it.resolved }
+            val countLabel = if (count == 1) "1 doubt" else "$count doubts"
+
+            binding.tvSessionEmoji.text = if (session.isGeneral) "📂" else "⏱"
+            binding.tvSessionTitle.text = "${session.title} ($countLabel)"
+            binding.tvSessionMeta.text = if (resolved > 0) {
+                "$resolved resolved • Tap to ${if (row.isExpanded) "collapse" else "expand"}"
+            } else {
+                "Tap to ${if (row.isExpanded) "collapse" else "expand"}"
+            }
+
+            binding.ivSessionChevron.animate().cancel()
+            binding.ivSessionChevron.rotation = if (row.isExpanded) 180f else 0f
+
+            binding.cardSessionHeader.setOnClickListener {
+                toggleSection(session.sectionKey)
+            }
+            binding.btnCopySession.setOnClickListener {
+                onCopySession(session)
+            }
+            binding.btnClearSession.setOnClickListener {
+                onClearSession(session)
+            }
+        }
+    }
+
+    inner class DoubtViewHolder(
         private val binding: ItemDoubtBinding
     ) : RecyclerView.ViewHolder(binding.root) {
 
@@ -131,15 +212,18 @@ class DoubtAdapter(
     }
 
     companion object {
-        private const val VIEW_TYPE_HEADER = 0
-        private const val VIEW_TYPE_ITEM = 1
+        private const val VIEW_TYPE_DAY_HEADER = 0
+        private const val VIEW_TYPE_SESSION_HEADER = 1
+        private const val VIEW_TYPE_DOUBT = 2
 
         private val DIFF_CALLBACK = object : DiffUtil.ItemCallback<Row>() {
             override fun areItemsTheSame(oldItem: Row, newItem: Row): Boolean {
                 return when {
-                    oldItem is Row.Header && newItem is Row.Header ->
-                        oldItem.group.dateIso == newItem.group.dateIso
-                    oldItem is Row.Item && newItem is Row.Item ->
+                    oldItem is Row.DayHeader && newItem is Row.DayHeader ->
+                        oldItem.dateIso == newItem.dateIso
+                    oldItem is Row.SessionHeader && newItem is Row.SessionHeader ->
+                        oldItem.session.sectionKey == newItem.session.sectionKey
+                    oldItem is Row.DoubtRow && newItem is Row.DoubtRow ->
                         oldItem.doubt.id == newItem.doubt.id
                     else -> false
                 }
