@@ -14,17 +14,11 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
-import android.graphics.Color
 import android.graphics.PixelFormat
-import android.media.MediaRecorder
 import android.os.Build
-import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.ContextThemeWrapper
@@ -49,48 +43,38 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.romit.doubtbubble.R
 import com.romit.doubtbubble.data.DoubtRepository
-import com.romit.doubtbubble.data.GeminiTranscriber
 import com.romit.doubtbubble.data.SessionPrefs
 import com.romit.doubtbubble.databinding.OverlayBubbleBinding
 import com.romit.doubtbubble.databinding.OverlayCardBinding
 import com.romit.doubtbubble.databinding.OverlayCloseTargetBinding
-import com.romit.doubtbubble.databinding.OverlayMicTargetBinding
 import com.romit.doubtbubble.databinding.OverlaySessionDialBinding
 import com.romit.doubtbubble.ui.MainActivity
-import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.abs
 import kotlin.math.hypot
 
 class OverlayService : Service() {
 
-    private enum class ActiveVoiceEngine { NONE, GEMINI, LOCAL_MIC }
-
     private lateinit var windowManager: WindowManager
     private lateinit var repository: DoubtRepository
     private lateinit var sessionPrefs: SessionPrefs
     private lateinit var imm: InputMethodManager
     private lateinit var draftPrefs: SharedPreferences
-    private val serviceHandler = Handler(Looper.getMainLooper())
 
     private lateinit var bubbleBinding: OverlayBubbleBinding
     private lateinit var closeTargetBinding: OverlayCloseTargetBinding
-    private lateinit var micTargetBinding: OverlayMicTargetBinding
     private lateinit var cardBinding: OverlayCardBinding
     private lateinit var dialBinding: OverlaySessionDialBinding
 
     private lateinit var bubbleParams: WindowManager.LayoutParams
     private lateinit var closeTargetParams: WindowManager.LayoutParams
-    private lateinit var micTargetParams: WindowManager.LayoutParams
     private lateinit var cardParams: WindowManager.LayoutParams
     private lateinit var dialParams: WindowManager.LayoutParams
 
     private var isBubbleAttached = false
     private var isCloseTargetAttached = false
-    private var isMicTargetAttached = false
     private var isCardAttached = false
     private var isDialAttached = false
-    private var startedWithMicFgs = false
 
     private var isExpanded = false
     private var isMiniBarMode = true
@@ -105,23 +89,6 @@ class OverlayService : Service() {
 
     private var pendingDialReturnToMiniBar = true
     private var currentDialLabel = ""
-
-    // Hold & Swipe-Up Red Mic Voice Capture State
-    private var activeVoiceEngine = ActiveVoiceEngine.NONE
-    private var isVoiceRecording = false
-    private var mediaRecorder: MediaRecorder? = null
-    private var pendingAudioFile: File? = null
-    private var bubblePulseAnimator: ValueAnimator? = null
-
-    private var speechRecognizer: SpeechRecognizer? = null
-    private var localCommittedText = ""
-    private var localLatestPartial = ""
-    private var localSilentTimeouts = 0
-    private val restartLocalSpeechRunnable = Runnable {
-        if (isVoiceRecording && activeVoiceEngine == ActiveVoiceEngine.LOCAL_MIC) {
-            startLocalSpeechCycle()
-        }
-    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -148,7 +115,7 @@ class OverlayService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_OPEN_CARD -> {
-                if (!isCardAttached && !isDialAttached && !isVoiceRecording) {
+                if (!isCardAttached && !isDialAttached) {
                     showCard()
                 }
             }
@@ -178,19 +145,11 @@ class OverlayService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         snapAnimator?.cancel()
-        bubblePulseAnimator?.cancel()
         clearPendingFocusListener()
-        cancelVoiceCaptureWithoutSaving()
-        try {
-            speechRecognizer?.destroy()
-        } catch (_: Exception) {
-        }
-        speechRecognizer = null
-        serviceHandler.removeCallbacksAndMessages(null)
+        mainHandler.removeCallbacksAndMessages(null)
 
         removeViewImmediateSafe(bubbleBinding.root, isBubbleAttached).also { isBubbleAttached = false }
         removeViewImmediateSafe(closeTargetBinding.root, isCloseTargetAttached).also { isCloseTargetAttached = false }
-        removeViewImmediateSafe(micTargetBinding.root, isMicTargetAttached).also { isMicTargetAttached = false }
         removeViewImmediateSafe(cardBinding.root, isCardAttached).also { isCardAttached = false }
         removeViewImmediateSafe(dialBinding.root, isDialAttached).also { isDialAttached = false }
 
@@ -245,7 +204,6 @@ class OverlayService : Service() {
             this,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
-        startedWithMicFgs = hasAudio
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val fgsType = if (hasAudio) {
@@ -255,8 +213,6 @@ class OverlayService : Service() {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             }
             startForeground(NOTIFICATION_ID, notification, fgsType)
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasAudio) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
@@ -269,7 +225,6 @@ class OverlayService : Service() {
 
         bubbleBinding = OverlayBubbleBinding.inflate(inflater)
         closeTargetBinding = OverlayCloseTargetBinding.inflate(inflater)
-        micTargetBinding = OverlayMicTargetBinding.inflate(inflater)
         cardBinding = OverlayCardBinding.inflate(inflater)
         dialBinding = OverlaySessionDialBinding.inflate(inflater)
 
@@ -303,22 +258,6 @@ class OverlayService : Service() {
         closeTargetBinding.root.visibility = View.GONE
         windowManager.addView(closeTargetBinding.root, closeTargetParams)
         isCloseTargetAttached = true
-
-        micTargetParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = bubbleParams.x
-            y = (bubbleParams.y - dp(82)).coerceAtLeast(dp(16))
-        }
-
-        micTargetBinding.root.visibility = View.GONE
-        windowManager.addView(micTargetBinding.root, micTargetParams)
-        isMicTargetAttached = true
 
         val initialWidth = fullCardWidth(screenW)
         cardParams = WindowManager.LayoutParams(
@@ -361,18 +300,7 @@ class OverlayService : Service() {
         var touchStartY = 0f
         var dragging = false
         var overCloseTarget = false
-        var isMicGestureArmed = false
-        var overMicTarget = false
         val targetLoc = IntArray(2)
-
-        val longPressRunnable = Runnable {
-            if (!dragging && !isVoiceRecording && isBubbleAttached) {
-                isMicGestureArmed = true
-                overMicTarget = false
-                bubbleBinding.root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                showMicTargetAboveBubble()
-            }
-        }
 
         bubbleBinding.root.setOnTouchListener { _, event ->
             val metrics = resources.displayMetrics
@@ -382,18 +310,12 @@ class OverlayService : Service() {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     snapAnimator?.cancel()
-                    serviceHandler.removeCallbacks(longPressRunnable)
                     startX = bubbleParams.x
                     startY = bubbleParams.y
                     touchStartX = event.rawX
                     touchStartY = event.rawY
                     dragging = false
                     overCloseTarget = false
-                    isMicGestureArmed = false
-                    overMicTarget = false
-                    if (!isVoiceRecording) {
-                        serviceHandler.postDelayed(longPressRunnable, HOLD_FOR_MIC_MS)
-                    }
                     true
                 }
 
@@ -401,59 +323,30 @@ class OverlayService : Service() {
                     val dx = (event.rawX - touchStartX).toInt()
                     val dy = (event.rawY - touchStartY).toInt()
                     if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
-                        serviceHandler.removeCallbacks(longPressRunnable)
                         dragging = true
-                        if (!isMicGestureArmed) {
-                            showCloseTarget()
-                        }
+                        showCloseTarget()
                     }
-                    if (dragging && isBubbleAttached) {
+                    if (dragging) {
                         bubbleParams.x = (startX + dx).coerceIn(0, (screenW - dp(50)).coerceAtLeast(0))
                         bubbleParams.y = (startY + dy).coerceIn(0, (screenH - dp(68)).coerceAtLeast(0))
-                        windowManager.updateViewLayout(bubbleBinding.root, bubbleParams)
-
-                        if (isMicGestureArmed) {
-                            if (dy > dp(48)) {
-                                isMicGestureArmed = false
-                                overMicTarget = false
-                                hideMicTarget()
-                                showCloseTarget()
-                            } else {
-                                micTargetBinding.ivMicTarget.getLocationOnScreen(targetLoc)
-                                val tW = micTargetBinding.ivMicTarget.width.takeIf { it > 0 } ?: dp(50)
-                                val tH = micTargetBinding.ivMicTarget.height.takeIf { it > 0 } ?: dp(50)
-                                val centerX = targetLoc[0] + tW / 2f
-                                val centerY = targetLoc[1] + tH / 2f
-                                val dist = hypot(
-                                    (event.rawX - centerX).toDouble(),
-                                    (event.rawY - centerY).toDouble()
-                                )
-                                val isOver = dist <= dp(58) || (dy <= -dp(48) && abs(dx) <= dp(76))
-                                if (isOver != overMicTarget) {
-                                    overMicTarget = isOver
-                                    updateMicTargetHighlight(isOver)
-                                    if (isOver) {
-                                        bubbleBinding.root.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                    }
-                                }
-                            }
-                        } else {
-                            closeTargetBinding.ivCloseTarget.getLocationOnScreen(targetLoc)
-                            val targetW = closeTargetBinding.ivCloseTarget.width.takeIf { it > 0 } ?: dp(60)
-                            val targetH = closeTargetBinding.ivCloseTarget.height.takeIf { it > 0 } ?: dp(60)
-                            val targetCenterX = targetLoc[0] + targetW / 2f
-                            val targetCenterY = targetLoc[1] + targetH / 2f
-                            val dist = hypot(
-                                (event.rawX - targetCenterX).toDouble(),
-                                (event.rawY - targetCenterY).toDouble()
-                            )
-                            val isOver = dist <= dp(68)
-                            if (isOver != overCloseTarget) {
-                                overCloseTarget = isOver
-                                updateCloseTargetHighlight(isOver)
-                                if (isOver) {
-                                    bubbleBinding.root.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                }
+                        if (isBubbleAttached) {
+                            windowManager.updateViewLayout(bubbleBinding.root, bubbleParams)
+                        }
+                        closeTargetBinding.ivCloseTarget.getLocationOnScreen(targetLoc)
+                        val targetW = closeTargetBinding.ivCloseTarget.width.takeIf { it > 0 } ?: dp(60)
+                        val targetH = closeTargetBinding.ivCloseTarget.height.takeIf { it > 0 } ?: dp(60)
+                        val targetCenterX = targetLoc[0] + targetW / 2f
+                        val targetCenterY = targetLoc[1] + targetH / 2f
+                        val dist = hypot(
+                            (event.rawX - targetCenterX).toDouble(),
+                            (event.rawY - targetCenterY).toDouble()
+                        )
+                        val isOver = dist <= dp(68)
+                        if (isOver != overCloseTarget) {
+                            overCloseTarget = isOver
+                            updateCloseTargetHighlight(isOver)
+                            if (isOver) {
+                                bubbleBinding.root.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                             }
                         }
                     }
@@ -461,43 +354,19 @@ class OverlayService : Service() {
                 }
 
                 MotionEvent.ACTION_UP -> {
-                    serviceHandler.removeCallbacks(longPressRunnable)
                     hideCloseTarget()
-                    hideMicTarget()
-                    when {
-                        isMicGestureArmed && overMicTarget -> {
-                            snapBubbleToEdge()
-                            startRedBubbleVoiceCapture()
-                        }
-                        isMicGestureArmed -> {
-                            snapBubbleToEdge()
-                        }
-                        !dragging -> {
-                            if (isVoiceRecording) {
-                                stopRedBubbleVoiceCaptureAndSave()
-                            } else {
-                                showCard()
-                            }
-                        }
-                        overCloseTarget -> {
-                            cancelVoiceCaptureWithoutSaving()
-                            stopSelf()
-                        }
-                        else -> {
-                            snapBubbleToEdge()
-                        }
+                    if (!dragging) {
+                        showCard()
+                    } else if (overCloseTarget) {
+                        stopSelf()
+                    } else {
+                        snapBubbleToEdge()
                     }
-                    isMicGestureArmed = false
-                    overMicTarget = false
                     true
                 }
 
                 MotionEvent.ACTION_CANCEL -> {
-                    serviceHandler.removeCallbacks(longPressRunnable)
                     hideCloseTarget()
-                    hideMicTarget()
-                    isMicGestureArmed = false
-                    overMicTarget = false
                     if (dragging) {
                         snapBubbleToEdge()
                     }
@@ -506,504 +375,6 @@ class OverlayService : Service() {
 
                 else -> false
             }
-        }
-    }
-
-    private fun showMicTargetAboveBubble() {
-        val metrics = resources.displayMetrics
-        val screenW = metrics.widthPixels
-        micTargetParams.x = (bubbleParams.x - dp(5)).coerceIn(dp(8), (screenW - dp(66)).coerceAtLeast(dp(8)))
-        micTargetParams.y = (bubbleParams.y - dp(82)).coerceAtLeast(dp(16))
-        if (isMicTargetAttached) {
-            windowManager.updateViewLayout(micTargetBinding.root, micTargetParams)
-        }
-        updateMicTargetHighlight(false)
-        micTargetBinding.root.visibility = View.VISIBLE
-    }
-
-    private fun hideMicTarget() {
-        micTargetBinding.root.visibility = View.GONE
-    }
-
-    private fun updateMicTargetHighlight(active: Boolean) {
-        micTargetBinding.ivMicTarget.setBackgroundResource(
-            if (active) R.drawable.bg_mic_target_active else R.drawable.bg_mic_target
-        )
-        val scale = if (active) 1.22f else 1.0f
-        micTargetBinding.ivMicTarget.scaleX = scale
-        micTargetBinding.ivMicTarget.scaleY = scale
-    }
-
-    // --- Hold & Swipe-Up Voice Capture (Multi-Key Gemini Rotation + Local Mic Auto-Fallback) ---
-
-    private fun startRedBubbleVoiceCapture() {
-        if (isVoiceRecording) return
-
-        val hasAudio = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!hasAudio) {
-            Toast.makeText(
-                this,
-                "Grant Microphone permission in DoubtBubble app",
-                Toast.LENGTH_SHORT
-            ).show()
-            return
-        }
-
-        if (!startedWithMicFgs) {
-            startForegroundCompat()
-        }
-
-        when (sessionPrefs.voiceMode) {
-            SessionPrefs.VoiceMode.ALWAYS_LOCAL -> {
-                startLocalSpeechRecording()
-            }
-            SessionPrefs.VoiceMode.GEMINI_AUTO_FALLBACK -> {
-                val configured = sessionPrefs.getConfiguredKeys()
-                val available = sessionPrefs.getAvailableKeys()
-                when {
-                    configured.isEmpty() -> {
-                        Toast.makeText(
-                            this,
-                            "No Gemini key saved → Using Local Mic",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        startLocalSpeechRecording()
-                    }
-                    available.isEmpty() -> {
-                        // All configured keys are in cooldown — silently use Local Mic
-                        startLocalSpeechRecording()
-                    }
-                    else -> {
-                        startGeminiAudioRecording()
-                    }
-                }
-            }
-            SessionPrefs.VoiceMode.ALWAYS_GEMINI -> {
-                val configured = sessionPrefs.getConfiguredKeys()
-                val available = sessionPrefs.getAvailableKeys()
-                when {
-                    configured.isEmpty() -> {
-                        Toast.makeText(
-                            this,
-                            "Add Gemini API Key in Settings first",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                    available.isEmpty() -> {
-                        Toast.makeText(
-                            this,
-                            "All Gemini keys are in cooldown — tap Reset All Keys Now in Settings",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                    else -> {
-                        startGeminiAudioRecording()
-                    }
-                }
-            }
-        }
-    }
-
-    private fun startGeminiAudioRecording() {
-        val file = File(cacheDir, "doubt_audio.m4a")
-        try {
-            if (file.exists()) file.delete()
-        } catch (_: Exception) {
-        }
-
-        val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            MediaRecorder(this)
-        } else {
-            @Suppress("DEPRECATION")
-            MediaRecorder()
-        }
-
-        try {
-            recorder.apply {
-                setAudioSource(MediaRecorder.AudioSource.MIC)
-                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setAudioSamplingRate(16000)
-                setAudioEncodingBitRate(32000)
-                setOutputFile(file.absolutePath)
-                prepare()
-                start()
-            }
-            mediaRecorder = recorder
-            pendingAudioFile = file
-            activeVoiceEngine = ActiveVoiceEngine.GEMINI
-            isVoiceRecording = true
-            setBubbleRecordingVisual(true)
-        } catch (e: Exception) {
-            try {
-                recorder.release()
-            } catch (_: Exception) {
-            }
-            try {
-                if (file.exists()) file.delete()
-            } catch (_: Exception) {
-            }
-            mediaRecorder = null
-            pendingAudioFile = null
-            activeVoiceEngine = ActiveVoiceEngine.NONE
-            isVoiceRecording = false
-            setBubbleRecordingVisual(false)
-            Toast.makeText(
-                this,
-                "Could not start mic: ${e.message ?: "error"}",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
-    }
-
-    private fun startLocalSpeechRecording() {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            Toast.makeText(
-                this,
-                "Speech recognition is not available on this device",
-                Toast.LENGTH_SHORT
-            ).show()
-            return
-        }
-
-        localCommittedText = ""
-        localLatestPartial = ""
-        localSilentTimeouts = 0
-        activeVoiceEngine = ActiveVoiceEngine.LOCAL_MIC
-        isVoiceRecording = true
-        setBubbleRecordingVisual(true)
-        startLocalSpeechCycle()
-    }
-
-    private fun ensureSpeechRecognizer(): SpeechRecognizer {
-        val existing = speechRecognizer
-        if (existing != null) return existing
-
-        return SpeechRecognizer.createSpeechRecognizer(this).apply {
-            setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) = Unit
-                override fun onBeginningOfSpeech() {
-                    localSilentTimeouts = 0
-                }
-                override fun onRmsChanged(rmsdB: Float) = Unit
-                override fun onBufferReceived(buffer: ByteArray?) = Unit
-                override fun onEndOfSpeech() = Unit
-                override fun onEvent(eventType: Int, params: Bundle?) = Unit
-
-                override fun onPartialResults(partialResults: Bundle?) {
-                    if (!isVoiceRecording || activeVoiceEngine != ActiveVoiceEngine.LOCAL_MIC) return
-                    val partial = partialResults
-                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()
-                        .orEmpty()
-                    if (partial.isNotBlank()) {
-                        localSilentTimeouts = 0
-                        localLatestPartial = partial
-                    }
-                }
-
-                override fun onResults(results: Bundle?) {
-                    if (!isVoiceRecording || activeVoiceEngine != ActiveVoiceEngine.LOCAL_MIC) return
-                    val spoken = results
-                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()
-                        .orEmpty()
-                    val toCommit = spoken.ifBlank { localLatestPartial }
-                    localLatestPartial = ""
-                    if (toCommit.isNotBlank()) {
-                        localSilentTimeouts = 0
-                        localCommittedText = joinSpeechText(localCommittedText, toCommit)
-                    }
-                    serviceHandler.removeCallbacks(restartLocalSpeechRunnable)
-                    serviceHandler.postDelayed(restartLocalSpeechRunnable, 150L)
-                }
-
-                override fun onError(error: Int) {
-                    if (!isVoiceRecording || activeVoiceEngine != ActiveVoiceEngine.LOCAL_MIC) return
-                    when (error) {
-                        SpeechRecognizer.ERROR_NO_MATCH,
-                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                            if (localLatestPartial.isNotBlank()) {
-                                localCommittedText = joinSpeechText(localCommittedText, localLatestPartial)
-                                localLatestPartial = ""
-                                localSilentTimeouts = 0
-                            } else {
-                                localSilentTimeouts++
-                            }
-
-                            if (localSilentTimeouts >= MAX_LOCAL_SILENT_TIMEOUTS) {
-                                stopRedBubbleVoiceCaptureAndSave()
-                            } else {
-                                serviceHandler.removeCallbacks(restartLocalSpeechRunnable)
-                                serviceHandler.postDelayed(restartLocalSpeechRunnable, 250L)
-                            }
-                        }
-                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
-                            serviceHandler.removeCallbacks(restartLocalSpeechRunnable)
-                            serviceHandler.postDelayed(restartLocalSpeechRunnable, 250L)
-                        }
-                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                            cancelVoiceCaptureWithoutSaving()
-                            Toast.makeText(
-                                this@OverlayService,
-                                "Microphone permission required",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                        else -> {
-                            try {
-                                speechRecognizer?.destroy()
-                            } catch (_: Exception) {
-                            }
-                            speechRecognizer = null
-                            serviceHandler.removeCallbacks(restartLocalSpeechRunnable)
-                            serviceHandler.postDelayed(restartLocalSpeechRunnable, 400L)
-                        }
-                    }
-                }
-            })
-            speechRecognizer = this
-        }
-    }
-
-    private fun startLocalSpeechCycle() {
-        if (!isVoiceRecording || activeVoiceEngine != ActiveVoiceEngine.LOCAL_MIC) return
-        try {
-            val recognizer = ensureSpeechRecognizer()
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
-            }
-            recognizer.startListening(intent)
-        } catch (_: Exception) {
-            cancelVoiceCaptureWithoutSaving()
-        }
-    }
-
-    private fun stopRedBubbleVoiceCaptureAndSave() {
-        if (!isVoiceRecording) return
-        val engine = activeVoiceEngine
-        isVoiceRecording = false
-        activeVoiceEngine = ActiveVoiceEngine.NONE
-        setBubbleRecordingVisual(false)
-
-        when (engine) {
-            ActiveVoiceEngine.GEMINI -> stopAndTranscribeGeminiAudio()
-            ActiveVoiceEngine.LOCAL_MIC -> stopAndSaveLocalSpeech()
-            ActiveVoiceEngine.NONE -> Unit
-        }
-    }
-
-    private fun stopAndTranscribeGeminiAudio() {
-        var stoppedOk = false
-        try {
-            mediaRecorder?.stop()
-            stoppedOk = true
-        } catch (_: RuntimeException) {
-            stoppedOk = false
-        } finally {
-            try {
-                mediaRecorder?.reset()
-            } catch (_: Exception) {
-            }
-            try {
-                mediaRecorder?.release()
-            } catch (_: Exception) {
-            }
-            mediaRecorder = null
-        }
-
-        val audioFile = pendingAudioFile
-        pendingAudioFile = null
-
-        if (!stoppedOk || audioFile == null || !audioFile.exists() || audioFile.length() < 512L) {
-            try {
-                audioFile?.delete()
-            } catch (_: Exception) {
-            }
-            Toast.makeText(this, "Recording too short", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        val availableKeys = sessionPrefs.getAvailableKeys()
-        val modeAtStop = sessionPrefs.voiceMode
-        if (availableKeys.isEmpty()) {
-            try {
-                audioFile.delete()
-            } catch (_: Exception) {
-            }
-            val msg = if (modeAtStop == SessionPrefs.VoiceMode.GEMINI_AUTO_FALLBACK) {
-                "All Gemini keys hit limit → Switched to Local Mic"
-            } else {
-                "No available Gemini keys"
-            }
-            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        Toast.makeText(this, "Saving doubt...", Toast.LENGTH_SHORT).show()
-        val activeSession = sessionPrefs.getActiveSession()
-
-        GeminiTranscriber.transcribeWithRotation(
-            audioFile = audioFile,
-            keys = availableKeys,
-            onKeyCooldown = { slotIndex, reason ->
-                sessionPrefs.activateKeyCooldown(slotIndex, reason)
-            },
-            onKeySwitched = { fromNum, toNum ->
-                Toast.makeText(
-                    this,
-                    "Key $fromNum limit hit → Using Key $toNum",
-                    Toast.LENGTH_SHORT
-                ).show()
-            },
-            onComplete = { result ->
-                when (result) {
-                    is GeminiTranscriber.RotationResult.Success -> {
-                        repository.addDoubt(
-                            rawTitle = "",
-                            content = result.text,
-                            subject = "",
-                            session = activeSession
-                        )
-                        Toast.makeText(this, "Doubt saved ✓", Toast.LENGTH_SHORT).show()
-                    }
-                    is GeminiTranscriber.RotationResult.AllKeysExhausted -> {
-                        if (modeAtStop == SessionPrefs.VoiceMode.GEMINI_AUTO_FALLBACK) {
-                            Toast.makeText(
-                                this,
-                                "All Gemini keys hit limit → Switched to Local Mic",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        } else {
-                            Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    is GeminiTranscriber.RotationResult.NetworkFailure -> {
-                        if (modeAtStop == SessionPrefs.VoiceMode.GEMINI_AUTO_FALLBACK) {
-                            Toast.makeText(
-                                this,
-                                "All Gemini keys hit limit → Switched to Local Mic",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        } else {
-                            Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    is GeminiTranscriber.RotationResult.OtherError -> {
-                        Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-        )
-    }
-
-    private fun stopAndSaveLocalSpeech() {
-        serviceHandler.removeCallbacks(restartLocalSpeechRunnable)
-        val captured = joinSpeechText(localCommittedText, localLatestPartial).trim()
-        localCommittedText = ""
-        localLatestPartial = ""
-        localSilentTimeouts = 0
-        try {
-            speechRecognizer?.cancel()
-        } catch (_: Exception) {
-        }
-
-        if (captured.isNotBlank()) {
-            val activeSession = sessionPrefs.getActiveSession()
-            repository.addDoubt(
-                rawTitle = "",
-                content = captured,
-                subject = "",
-                session = activeSession
-            )
-            Toast.makeText(this, "Doubt saved ✓", Toast.LENGTH_SHORT).show()
-        } else {
-            Toast.makeText(this, "No speech detected", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun cancelVoiceCaptureWithoutSaving() {
-        isVoiceRecording = false
-        activeVoiceEngine = ActiveVoiceEngine.NONE
-        serviceHandler.removeCallbacks(restartLocalSpeechRunnable)
-
-        try {
-            mediaRecorder?.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            mediaRecorder?.reset()
-        } catch (_: Exception) {
-        }
-        try {
-            mediaRecorder?.release()
-        } catch (_: Exception) {
-        }
-        mediaRecorder = null
-
-        try {
-            pendingAudioFile?.delete()
-        } catch (_: Exception) {
-        }
-        pendingAudioFile = null
-
-        localCommittedText = ""
-        localLatestPartial = ""
-        localSilentTimeouts = 0
-        try {
-            speechRecognizer?.cancel()
-        } catch (_: Exception) {
-        }
-
-        if (::bubbleBinding.isInitialized) {
-            setBubbleRecordingVisual(false)
-        }
-    }
-
-    private fun setBubbleRecordingVisual(recording: Boolean) {
-        bubblePulseAnimator?.cancel()
-        bubblePulseAnimator = null
-
-        if (recording) {
-            bubbleBinding.ivBubble.setBackgroundResource(R.drawable.bg_bubble_recording)
-            bubbleBinding.ivBubble.setImageResource(R.drawable.ic_mic)
-            bubbleBinding.ivBubble.setColorFilter(Color.WHITE)
-            bubblePulseAnimator = ValueAnimator.ofFloat(1.0f, 1.15f).apply {
-                duration = 650L
-                repeatMode = ValueAnimator.REVERSE
-                repeatCount = ValueAnimator.INFINITE
-                addUpdateListener { anim ->
-                    val s = anim.animatedValue as Float
-                    bubbleBinding.ivBubble.scaleX = s
-                    bubbleBinding.ivBubble.scaleY = s
-                }
-                start()
-            }
-        } else {
-            bubbleBinding.ivBubble.scaleX = 1f
-            bubbleBinding.ivBubble.scaleY = 1f
-            bubbleBinding.ivBubble.setBackgroundResource(R.drawable.bg_bubble)
-            bubbleBinding.ivBubble.setImageResource(R.drawable.ic_bubble)
-            bubbleBinding.ivBubble.setColorFilter(Color.parseColor("#F8FAFC"))
-        }
-    }
-
-    private fun joinSpeechText(base: String, addition: String): String {
-        val cleanAdd = addition.trim()
-        if (cleanAdd.isEmpty()) return base
-        if (base.isBlank()) return cleanAdd
-        return if (base.endsWith(" ") || base.endsWith("\n")) {
-            "$base$cleanAdd"
-        } else {
-            "$base $cleanAdd"
         }
     }
 
@@ -1422,7 +793,6 @@ class OverlayService : Service() {
             removeViewImmediateSafe(dialBinding.root, true)
         }
         hideCloseTarget()
-        hideMicTarget()
 
         if (!isBubbleAttached) {
             val metrics = resources.displayMetrics
@@ -1440,11 +810,11 @@ class OverlayService : Service() {
             removeViewImmediateSafe(bubbleBinding.root, true)
         }
         hideCloseTarget()
-        hideMicTarget()
 
         val nextNum = repository.peekNextDoubtNumberForToday()
         cardBinding.etTitle.hint = "Title (optional, auto Doubt $nextNum)"
 
+        // Handle non-nagging session prompt logic
         when (sessionPrefs.resolvePromptOnFloatingOpen()) {
             SessionPrefs.OpenPromptBehavior.AUTO_30M -> {
                 val s = sessionPrefs.startQuickSession(30)
@@ -1465,6 +835,7 @@ class OverlayService : Service() {
         }
         renderSessionStrip()
 
+        // Always open in slim Mini-Bar mode above keyboard with etDoubt focused
         isMiniBarMode = true
         isExpanded = false
         userDraggedMiniBar = false
@@ -1805,8 +1176,6 @@ class OverlayService : Service() {
         private const val DRAFT_PREFS = "doubt_bubble_draft"
         private const val KEY_DRAFT_TITLE = "draft_title"
         private const val KEY_DRAFT_CONTENT = "draft_content"
-        private const val HOLD_FOR_MIC_MS = 375L
-        private const val MAX_LOCAL_SILENT_TIMEOUTS = 6
 
         @Volatile
         var isRunning: Boolean = false
