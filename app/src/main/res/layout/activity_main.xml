@@ -507,6 +507,17 @@
                     android:src="@drawable/ic_copy"
                     android:visibility="gone"
                     app:tint="@color/primary" />
+
+                <ImageButton
+                    android:id="@+id/btnVaultMore"
+                    android:layout_width="@dimen/touch_target_min"
+                    android:layout_height="@dimen/touch_target_min"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="More chapter actions"
+                    android:padding="12dp"
+                    android:src="@drawable/ic_more_vert"
+                    android:visibility="gone"
+                    app:tint="@color/text_secondary" />
             </LinearLayout>
 
             <!-- Chapter Filter Chips (shown only at Chapter Detail level) -->
@@ -625,7 +636,7 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Extended FAB for Vault (New Subject / New Chapter / Add Note) -->
+    <!-- Extended FAB for Vault (New Subject / New Chapter / Add Note or Image) -->
     <com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
         android:id="@+id/fabVaultAdd"
         android:layout_width="wrap_content"
@@ -639,5 +650,178 @@
         app:backgroundTint="@color/primary"
         app:icon="@drawable/ic_add"
         app:iconTint="@color/on_primary" />
+
+    <!-- Spring-Animated Multi-Select Bulk Action Bar -->
+    <LinearLayout
+        android:id="@+id/layoutSelectionBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:layout_marginHorizontal="10dp"
+        android:layout_marginBottom="10dp"
+        android:background="@drawable/bg_selection_bar"
+        android:elevation="8dp"
+        android:orientation="vertical"
+        android:paddingHorizontal="6dp"
+        android:paddingTop="2dp"
+        android:paddingBottom="4dp"
+        android:visibility="gone">
+
+        <!-- Top row: count + Select All + Cancel -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:minHeight="48dp"
+            android:orientation="horizontal"
+            android:paddingStart="10dp">
+
+            <TextView
+                android:id="@+id/tvSelectionCount"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="0 selected"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnSelectionAll"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
+                android:paddingHorizontal="10dp"
+                android:text="Select All"
+                android:textColor="@color/primary"
+                android:textSize="12.5sp" />
+
+            <ImageButton
+                android:id="@+id/btnSelectionCancel"
+                android:layout_width="@dimen/touch_target_min"
+                android:layout_height="@dimen/touch_target_min"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Exit selection mode"
+                android:padding="13dp"
+                android:src="@drawable/ic_close"
+                app:tint="@color/text_secondary" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginHorizontal="8dp"
+            android:background="@color/divider_subtle" />
+
+        <!-- Scrollable 48dp Bulk Actions -->
+        <HorizontalScrollView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:overScrollMode="never"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="2dp">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnBulkMove"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:minWidth="48dp"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="10dp"
+                    android:text="Move"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp"
+                    app:icon="@drawable/ic_move"
+                    app:iconSize="16dp"
+                    app:iconTint="@color/text_primary" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnBulkVault"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:minWidth="48dp"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="10dp"
+                    android:text="Vault"
+                    android:textColor="@color/vault_accent"
+                    android:textSize="12sp"
+                    app:icon="@drawable/ic_bookmark"
+                    app:iconSize="16dp"
+                    app:iconTint="@color/vault_accent" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnBulkTag"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:minWidth="48dp"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="10dp"
+                    android:text="Tag"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp"
+                    app:icon="@drawable/ic_tag"
+                    app:iconSize="16dp"
+                    app:iconTint="@color/text_primary" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnBulkSolved"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:minWidth="48dp"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="10dp"
+                    android:text="Solved"
+                    android:textColor="@color/success"
+                    android:textSize="12sp"
+                    app:icon="@drawable/ic_check"
+                    app:iconSize="16dp"
+                    app:iconTint="@color/success" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnBulkShare"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:minWidth="48dp"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="10dp"
+                    android:text="Share"
+                    android:textColor="@color/primary"
+                    android:textSize="12sp"
+                    app:icon="@drawable/ic_share"
+                    app:iconSize="16dp"
+                    app:iconTint="@color/primary" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnBulkDelete"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:minWidth="48dp"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="10dp"
+                    android:text="Delete"
+                    android:textColor="@color/danger"
+                    android:textSize="12sp"
+                    app:icon="@drawable/ic_delete"
+                    app:iconSize="16dp"
+                    app:iconTint="@color/danger" />
+            </LinearLayout>
+        </HorizontalScrollView>
+    </LinearLayout>
 
 </FrameLayout>
