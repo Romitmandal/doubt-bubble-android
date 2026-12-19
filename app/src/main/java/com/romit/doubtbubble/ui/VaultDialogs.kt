@@ -66,7 +66,7 @@ object VaultDialogs {
             }
         }
 
-        // Accent color dots inside 48dp touch wrappers
+        // Accent color dots
         binding.layoutAccentColors.visibility = View.VISIBLE
         val dotViews = mutableListOf<Pair<String, View>>()
         val renderDots = {
@@ -309,7 +309,7 @@ object VaultDialogs {
     }
 
     /**
-     * Reusable 1-tap bottom sheet to file a DoubtItem into Subject -> Chapter.
+     * Reusable 1-tap bottom sheet to file one or more DoubtItems into Subject -> Chapter.
      * Supports inline + Subject and + Chapter creation and remembers the last-used target.
      */
     fun showSaveToVaultPicker(
@@ -320,6 +320,30 @@ object VaultDialogs {
         onFiled: ((VaultSubject, VaultChapter) -> Unit)? = null,
         onDismissed: (() -> Unit)? = null
     ) {
+        showSaveToVaultPickerForItems(
+            context = context,
+            vaultRepo = vaultRepo,
+            doubtRepo = doubtRepo,
+            items = listOf(item),
+            pickerTitle = null,
+            onFiled = onFiled,
+            onDismissed = onDismissed
+        )
+    }
+
+    fun showSaveToVaultPickerForItems(
+        context: Context,
+        vaultRepo: VaultRepository,
+        doubtRepo: DoubtRepository,
+        items: List<DoubtItem>,
+        pickerTitle: String? = null,
+        onFiled: ((VaultSubject, VaultChapter) -> Unit)? = null,
+        onDismissed: (() -> Unit)? = null
+    ) {
+        if (items.isEmpty()) {
+            onDismissed?.invoke()
+            return
+        }
         val dialog = BottomSheetDialog(context)
         val binding = DialogSaveToVaultBinding.inflate(LayoutInflater.from(context))
         dialog.setContentView(binding.root)
@@ -327,8 +351,14 @@ object VaultDialogs {
             dialog.setOnDismissListener { onDismissed() }
         }
 
-        val itemLabel = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
-        binding.tvPickerSubtitle.text = "Filing \"$itemLabel\" • immune to auto-delete"
+        if (items.size == 1) {
+            val item = items.first()
+            val itemLabel = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
+            binding.tvPickerSubtitle.text = "Filing \"$itemLabel\" • immune to auto-delete"
+        } else {
+            val label = pickerTitle?.takeIf { it.isNotBlank() } ?: "${items.size} items"
+            binding.tvPickerSubtitle.text = "Filing $label (${items.size}) • immune to auto-delete"
+        }
 
         // Cap RecyclerView height cleanly to ~55% of screen height
         val maxListHeight = (context.resources.displayMetrics.heightPixels * 0.55f).toInt()
@@ -345,15 +375,17 @@ object VaultDialogs {
             }
         }
 
+        val itemIds = items.map { it.id }.toSet()
         val rows = mutableListOf<PickerRow>()
         val fileInto: (VaultSubject, VaultChapter) -> Unit = { subject, chapter ->
-            doubtRepo.assignToVault(item.id, subject.id, chapter.id)
+            doubtRepo.bulkAssignToVault(itemIds, subject.id, chapter.id)
             vaultRepo.recordLastUsed(subject.id, chapter.id)
-            Toast.makeText(
-                context,
-                "Saved to ${subject.name} → ${chapter.name}",
-                Toast.LENGTH_SHORT
-            ).show()
+            val toastMsg = if (items.size == 1) {
+                "Saved to ${subject.name} → ${chapter.name}"
+            } else {
+                "Saved ${items.size} items to ${subject.name} → ${chapter.name}"
+            }
+            Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
             dialog.dismiss()
             onFiled?.invoke(subject, chapter)
         }
