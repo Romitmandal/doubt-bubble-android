@@ -5,99 +5,121 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_marginTop="4dp"
-    android:layout_marginBottom="6dp"
+    android:layout_marginBottom="8dp"
     android:clickable="true"
     android:focusable="true"
-    app:cardBackgroundColor="@color/card_surface"
-    app:cardCornerRadius="12dp"
+    app:cardBackgroundColor="@color/surface_container_low"
+    app:cardCornerRadius="@dimen/radius_lg"
     app:cardElevation="0dp"
+    app:rippleColor="@color/ripple_subtle"
     app:strokeColor="@color/card_stroke"
-    app:strokeWidth="1dp">
+    app:strokeWidth="@dimen/stroke_hairline">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:paddingHorizontal="12dp"
-        android:paddingTop="10dp"
-        android:paddingBottom="6dp">
+        android:paddingTop="@dimen/space_3"
+        android:paddingBottom="2dp">
 
+        <!-- Row 1: Icon + Session Title + Chevron (Full width so labels never clip) -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:paddingHorizontal="14dp"
+            android:paddingBottom="8dp">
 
-            <TextView
-                android:id="@+id/tvSessionEmoji"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="⏱"
-                android:textSize="14sp" />
+            <FrameLayout
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:background="@drawable/bg_session_icon_tile">
+
+                <TextView
+                    android:id="@+id/tvSessionEmoji"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center"
+                    android:text="⏱"
+                    android:textSize="13sp" />
+            </FrameLayout>
 
             <TextView
                 android:id="@+id/tvSessionTitle"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
+                android:layout_marginStart="10dp"
                 android:layout_weight="1"
                 android:ellipsize="end"
                 android:maxLines="2"
                 android:textColor="@color/text_primary"
-                android:textSize="13.5sp"
+                android:textSize="14sp"
                 android:textStyle="bold" />
 
             <ImageView
                 android:id="@+id/ivSessionChevron"
-                android:layout_width="22dp"
-                android:layout_height="22dp"
-                android:layout_marginStart="6dp"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:layout_marginStart="8dp"
                 android:contentDescription="Expand or collapse section"
                 android:src="@drawable/ic_chevron_down"
                 app:tint="@color/text_secondary" />
         </LinearLayout>
 
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginHorizontal="14dp"
+            android:background="@color/divider_subtle" />
+
+        <!-- Row 2: Meta + 48dp touch-target Actions -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
             android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:paddingStart="14dp"
+            android:paddingEnd="6dp">
 
             <TextView
                 android:id="@+id/tvSessionMeta"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_marginEnd="@dimen/space_1"
                 android:layout_weight="1"
-                android:textColor="@color/text_secondary"
-                android:textSize="11.5sp" />
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/text_tertiary"
+                android:textSize="12sp" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnCopySession"
                 style="@style/Widget.Material3.Button.TextButton"
                 android:layout_width="wrap_content"
-                android:layout_height="28dp"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
+                android:layout_height="48dp"
+                android:insetTop="8dp"
+                android:insetBottom="8dp"
                 android:minWidth="0dp"
-                android:minHeight="0dp"
-                android:paddingHorizontal="8dp"
+                android:minHeight="48dp"
+                android:paddingHorizontal="10dp"
                 android:text="@string/copy_all"
+                android:textColor="@color/primary"
                 android:textSize="12sp"
                 app:icon="@drawable/ic_copy"
-                app:iconSize="14dp" />
+                app:iconSize="14dp"
+                app:iconTint="@color/primary" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnClearSession"
                 style="@style/Widget.Material3.Button.TextButton"
                 android:layout_width="wrap_content"
-                android:layout_height="28dp"
-                android:layout_marginStart="4dp"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
+                android:layout_height="48dp"
+                android:insetTop="8dp"
+                android:insetBottom="8dp"
                 android:minWidth="0dp"
-                android:minHeight="0dp"
-                android:paddingHorizontal="8dp"
+                android:minHeight="48dp"
+                android:paddingHorizontal="10dp"
                 android:text="@string/clear_section"
                 android:textColor="@color/danger"
                 android:textSize="12sp" />
