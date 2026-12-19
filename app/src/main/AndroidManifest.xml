@@ -34,6 +34,11 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ui.ReviseActivity"
+            android:exported="false"
+            android:theme="@style/Theme.DoubtBubble" />
+
         <service
             android:name=".service.OverlayService"
             android:exported="false"
