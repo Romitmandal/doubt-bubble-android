@@ -90,6 +90,7 @@ class OverlayService : Service() {
     private var isDialAttached = false
     private var isArcMenuAttached = false
     private var isArcMenuActive = false
+    private var pendingVaultAfterProjection = false
 
     private var isExpanded = false
     private var isMiniBarMode = true
@@ -177,12 +178,22 @@ class OverlayService : Service() {
                     hasActiveProjection = ok
                     notifyRunningChanged(isRunning)
                     if (ok) {
+                        val captureForVault = pendingVaultAfterProjection
+                        pendingVaultAfterProjection = false
                         Toast.makeText(
                             this,
-                            "Private screenshot capture ready",
+                            if (captureForVault) "Capture ready — capturing to Vault…" else "Private screenshot capture ready",
                             Toast.LENGTH_SHORT
                         ).show()
+                        if (captureForVault) {
+                            uiHandler.postDelayed({
+                                if (isRunning && screenCaptureHelper.isReady) {
+                                    triggerScreenshotCapture(DoubtItem.CATEGORY_DOUBT, openVaultPickerAfter = true)
+                                }
+                            }, 650L)
+                        }
                     } else {
+                        pendingVaultAfterProjection = false
                         startForegroundCompat(includeMediaProjection = false)
                         Toast.makeText(
                             this,
@@ -430,7 +441,11 @@ class OverlayService : Service() {
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
-        )
+        ).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
 
         setupBubbleTouch()
         setupActionPillControls()
@@ -477,11 +492,12 @@ class OverlayService : Service() {
                             hideActionPill()
                             dismissCaptureBar()
                             bubbleBinding.root.getLocationOnScreen(bubbleLoc)
+                            val liveScreenW = resources.displayMetrics.widthPixels
                             val bw = bubbleBinding.root.width.takeIf { it > 0 } ?: dp(52)
                             val bh = bubbleBinding.root.height.takeIf { it > 0 } ?: dp(52)
                             val centerX = bubbleLoc[0] + bw / 2f
                             val centerY = bubbleLoc[1] + bh / 2f
-                            val fanRight = centerX < screenW / 2f
+                            val fanRight = centerX < liveScreenW / 2f
                             isArcMenuActive = true
                             val haptic = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                 HapticFeedbackConstants.LONG_PRESS
@@ -624,11 +640,11 @@ class OverlayService : Service() {
         }
         radialArcMenuView.visibility = View.VISIBLE
         if (radialArcMenuView.isLaidOut) {
-            radialArcMenuView.showAt(centerX, centerY, fanRight)
+            radialArcMenuView.showAt(centerX, centerY, fanRight, preservePointer = false)
         } else {
             radialArcMenuView.post {
                 if (isArcMenuActive && isArcMenuAttached) {
-                    radialArcMenuView.showAt(centerX, centerY, fanRight)
+                    radialArcMenuView.showAt(centerX, centerY, fanRight, preservePointer = true)
                 }
             }
         }
@@ -684,16 +700,30 @@ class OverlayService : Service() {
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         )
         val pillW = actionPillBinding.root.measuredWidth.coerceAtLeast(dp(180))
-        val pillH = actionPillBinding.root.measuredHeight.coerceAtLeast(dp(44))
+        val pillH = actionPillBinding.root.measuredHeight.coerceAtLeast(dp(48))
         val gap = dp(8)
 
-        val onRightHalf = bubbleParams.x + bubbleW / 2 > screenW / 2
-        val targetX = if (onRightHalf) {
-            bubbleParams.x - pillW - gap
+        val fitsBesideBubble = pillW + bubbleW + dp(24) <= screenW
+        val targetX: Int
+        val targetY: Int
+        if (fitsBesideBubble) {
+            val onRightHalf = bubbleParams.x + bubbleW / 2 > screenW / 2
+            targetX = if (onRightHalf) {
+                bubbleParams.x - pillW - gap
+            } else {
+                bubbleParams.x + bubbleW + gap
+            }
+            targetY = bubbleParams.y + (bubbleH - pillH) / 2
         } else {
-            bubbleParams.x + bubbleW + gap
+            // Narrow screen: place centered above (or below near top edge) so pill never overlaps bubble.
+            targetX = bubbleParams.x + (bubbleW - pillW) / 2
+            val aboveY = bubbleParams.y - pillH - gap
+            targetY = if (aboveY >= dp(36)) {
+                aboveY
+            } else {
+                bubbleParams.y + bubbleH + gap
+            }
         }
-        val targetY = bubbleParams.y + (bubbleH - pillH) / 2
 
         actionPillParams.x = targetX.coerceIn(dp(8), (screenW - pillW - dp(8)).coerceAtLeast(dp(8)))
         actionPillParams.y = targetY.coerceIn(dp(24), (screenH - pillH - dp(24)).coerceAtLeast(dp(24)))
@@ -986,9 +1016,14 @@ class OverlayService : Service() {
 
     private fun triggerScreenshotCapture(category: String, openVaultPickerAfter: Boolean = false) {
         if (!screenCaptureHelper.isReady) {
+            pendingVaultAfterProjection = openVaultPickerAfter
             Toast.makeText(
                 this,
-                "Grant screenshot permission to capture silently",
+                if (openVaultPickerAfter) {
+                    "Grant screenshot permission to capture into Vault"
+                } else {
+                    "Grant screenshot permission to capture silently"
+                },
                 Toast.LENGTH_SHORT
             ).show()
             launchProjectionPermissionActivity()
