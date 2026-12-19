@@ -73,6 +73,7 @@ object MotionTokens {
             DynamicAnimation.TRANSLATION_X -> R.id.tag_spring_translation_x
             DynamicAnimation.TRANSLATION_Y -> R.id.tag_spring_translation_y
             DynamicAnimation.ROTATION -> R.id.tag_spring_rotation
+            DynamicAnimation.ROTATION_Y -> R.id.tag_spring_rotation_y
             DynamicAnimation.ALPHA -> R.id.tag_spring_alpha
             else -> 0
         }
@@ -149,6 +150,41 @@ object MotionTokens {
                 }
             }
             false
+        }
+    }
+
+    fun cancelScaleSprings(view: View) {
+        (view.getTag(R.id.tag_spring_scale_x) as? SpringAnimation)?.cancel()
+        (view.getTag(R.id.tag_spring_scale_y) as? SpringAnimation)?.cancel()
+    }
+
+    fun runStaggerCascade(recyclerView: androidx.recyclerview.widget.RecyclerView) {
+        if (isReducedMotion(recyclerView.context)) return
+        val density = recyclerView.resources.displayMetrics.density
+        val startOffsetY = 18f * density
+        recyclerView.post {
+            val count = minOf(recyclerView.childCount, 8)
+            for (i in 0 until count) {
+                val child = recyclerView.getChildAt(i) ?: continue
+                child.translationY = startOffsetY
+                child.alpha = 0f
+                val delayMs = i * 35L
+                child.postDelayed({
+                    if (!child.isAttachedToWindow) {
+                        child.translationY = 0f
+                        child.alpha = 1f
+                        return@postDelayed
+                    }
+                    springTo(
+                        view = child,
+                        property = DynamicAnimation.TRANSLATION_Y,
+                        finalValue = 0f,
+                        stiffness = SPATIAL_STIFFNESS,
+                        dampingRatio = SPATIAL_DAMPING
+                    )
+                    springFade(child, 1f)
+                }, delayMs)
+            }
         }
     }
 
