@@ -61,6 +61,7 @@ class ProgressRingView @JvmOverloads constructor(
     private var totalCount = 0
     private var animatedFraction = 0f
     private var successBlend = 0f
+    var onCompleted100: ((View) -> Unit)? = null
 
     private var progressSpring: SpringAnimation? = null
     private var colorSpring: SpringAnimation? = null
@@ -95,12 +96,18 @@ class ProgressRingView @JvmOverloads constructor(
         val safeTotal = total.coerceAtLeast(0)
         val safeSolved = solved.coerceIn(0, safeTotal)
         val isSameItem = animateKey != null && animateKey == boundKey
+        val wasComplete = totalCount > 0 && solvedCount >= totalCount
+        val willBeComplete = safeTotal > 0 && safeSolved >= safeTotal
         val shouldAnimate = animate && (animateKey == null || isSameItem) &&
             !MotionTokens.isReducedMotion(context)
         boundKey = animateKey
 
         solvedCount = safeSolved
         totalCount = safeTotal
+
+        if (isSameItem && !wasComplete && willBeComplete) {
+            onCompleted100?.invoke(this)
+        }
 
         val targetFraction = if (safeTotal > 0) safeSolved.toFloat() / safeTotal.toFloat() else 0f
         val targetBlend = if (safeTotal > 0 && safeSolved >= safeTotal) 1f else 0f
