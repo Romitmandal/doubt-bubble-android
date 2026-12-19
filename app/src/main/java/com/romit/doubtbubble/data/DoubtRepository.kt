@@ -32,7 +32,11 @@ class DoubtRepository private constructor(context: Context) {
         val title: String,
         val sortTimestamp: Long,
         val doubts: List<DoubtItem>,
-        val isQuickFallback: Boolean = false
+        val isQuickFallback: Boolean = false,
+        val isCustom: Boolean = false,
+        val rawLabel: String = "",
+        val startMillis: Long? = null,
+        val endMillis: Long? = null
     )
 
     data class DayGroup(
@@ -84,6 +88,13 @@ class DoubtRepository private constructor(context: Context) {
         }
     }
 
+    fun capturesDir(): File {
+        if (!capturesDir.exists()) {
+            capturesDir.mkdirs()
+        }
+        return capturesDir
+    }
+
     fun getDayGroups(
         filter: DoubtFilter = DoubtFilter.ALL,
         extraPredicate: ((DoubtItem) -> Boolean)? = null
@@ -114,10 +125,10 @@ class DoubtRepository private constructor(context: Context) {
             return filteredDatesAsc.reversed().map { dateIso ->
                 val dayItems = byDate[dateIso].orEmpty().sortedBy { it.createdAtMillis }
                 // Legacy items with a sessionId but no timed window stay in General per migration contract.
-                // Quick Captures buckets have a synthetic id and no timed window; they keep their own section.
+                // Quick Captures and renamed Custom sections keep their own synthetic IDs with no timed window.
                 val bySession = dayItems.groupBy { item ->
                     val sid = item.sessionId?.takeIf { it.isNotBlank() }
-                    if (sid == null || sid.startsWith(SessionPrefs.QUICK_SECTION_ID_PREFIX)) {
+                    if (sid == null || isSyntheticSectionId(sid)) {
                         sid
                     } else {
                         val start = item.sessionStartMillis
@@ -133,11 +144,13 @@ class DoubtRepository private constructor(context: Context) {
                         start != null && end != null && start > 0L && end > 0L
                     }
                     val isQuick = sid != null && sid.startsWith(SessionPrefs.QUICK_SECTION_ID_PREFIX)
-                    val isGeneral = sid == null || (!isQuick && firstTimed == null)
+                    val isCustom = sid != null && sid.startsWith(SessionPrefs.CUSTOM_SECTION_ID_PREFIX)
+                    val isGeneral = sid == null || (!isQuick && !isCustom && firstTimed == null)
                     val label = items.firstOrNull { it.sessionLabel.isNotBlank() }?.sessionLabel.orEmpty()
                     val title = when {
                         isGeneral -> "General / No Time Set"
                         isQuick -> label.ifBlank { "Quick Captures" }
+                        isCustom -> label.ifBlank { "Custom Section" }
                         firstTimed != null -> {
                             val range = SessionPrefs.formatTimeRange(
                                 firstTimed.sessionStartMillis ?: 0L,
@@ -149,7 +162,7 @@ class DoubtRepository private constructor(context: Context) {
                         else -> "Session"
                     }
                     val sectionKey = if (isGeneral) "$dateIso::GENERAL" else "$dateIso::$sid"
-                    val sortTs = if (isGeneral || isQuick || firstTimed == null) {
+                    val sortTs = if (isGeneral || isQuick || isCustom || firstTimed == null) {
                         items.maxOfOrNull { it.createdAtMillis } ?: 0L
                     } else {
                         firstTimed.sessionStartMillis ?: 0L
@@ -163,7 +176,11 @@ class DoubtRepository private constructor(context: Context) {
                         title = title,
                         sortTimestamp = sortTs,
                         doubts = items.sortedBy { it.createdAtMillis },
-                        isQuickFallback = isQuick
+                        isQuickFallback = isQuick,
+                        isCustom = isCustom,
+                        rawLabel = if (isGeneral) "" else label,
+                        startMillis = if (isQuick || isCustom || isGeneral) null else firstTimed?.sessionStartMillis,
+                        endMillis = if (isQuick || isCustom || isGeneral) null else firstTimed?.sessionEndMillis
                     )
                 }.sortedWith(
                     compareBy<SessionGroup> { it.isGeneral }
@@ -668,18 +685,460 @@ class DoubtRepository private constructor(context: Context) {
         return result
     }
 
+    fun addItemToSpecificSession(
+        rawTitle: String,
+        content: String,
+        subject: String,
+        category: String,
+        tags: List<String>,
+        imagePath: String?,
+        targetDateIso: String,
+        targetSessionId: String?,
+        targetSessionLabel: String,
+        targetStartMillis: Long?,
+        targetEndMillis: Long?,
+        isSolved: Boolean = false,
+        questionLabel: String? = null
+    ): AddResult {
+        val cleanDateIso = targetDateIso.takeIf { it.isNotBlank() } ?: LocalDate.now().toString()
+        val trimmedTitle = rawTitle.trim()
+        val trimmedContent = content.trim()
+        val cleanTags = DoubtItem.normalizeTags(tags)
+        val isQuickOrCustom = isSyntheticSectionId(targetSessionId)
+        val cleanStart = if (isQuickOrCustom) null else targetStartMillis?.takeIf { it > 0L }
+        val cleanEnd = if (isQuickOrCustom) null else targetEndMillis?.takeIf { it > 0L }
+        val cleanSid = targetSessionId?.takeIf { it.isNotBlank() }
+        val cleanImage = imagePath?.takeIf { it.isNotBlank() }
+        val result: AddResult
+
+        synchronized(lock) {
+            val nextNum = if (cleanImage != null) {
+                computeNextCaptureNumberForDateLocked(cleanDateIso)
+            } else {
+                computeNextNumberForDateLocked(cleanDateIso)
+            }
+            val wasAutoNamed = trimmedTitle.isEmpty()
+            val finalTitle = if (wasAutoNamed) {
+                if (cleanImage != null) {
+                    val padded = nextNum.toString().padStart(2, '0')
+                    when (category) {
+                        DoubtItem.CATEGORY_SKIPPED_OR -> "#$padded • OR"
+                        DoubtItem.CATEGORY_DOUBT -> "#$padded • DOUBT"
+                        else -> "#$padded"
+                    }
+                } else {
+                    "Doubt $nextNum"
+                }
+            } else {
+                trimmedTitle
+            }
+            val finalQuestionLabel = questionLabel?.takeIf { it.isNotBlank() }
+                ?: if (cleanImage != null) finalTitle else null
+            val item = DoubtItem(
+                id = UUID.randomUUID().toString(),
+                title = finalTitle,
+                content = trimmedContent,
+                subject = subject.trim(),
+                dateIso = cleanDateIso,
+                createdAtMillis = System.currentTimeMillis(),
+                resolved = isSolved,
+                sessionId = cleanSid,
+                sessionLabel = targetSessionLabel.trim(),
+                sessionStartMillis = cleanStart,
+                sessionEndMillis = cleanEnd,
+                imagePath = cleanImage,
+                category = category,
+                questionLabel = finalQuestionLabel,
+                isSolved = isSolved,
+                tags = cleanTags
+            )
+            doubts.add(item)
+            saveToDiskLocked()
+            result = AddResult(item = item, wasAutoNamed = wasAutoNamed, dayDoubtNumber = nextNum)
+        }
+
+        notifyListeners()
+        return result
+    }
+
+    fun addVaultImage(
+        rawTitle: String,
+        content: String,
+        imagePath: String,
+        subjectId: String,
+        chapterId: String,
+        subjectName: String = "",
+        category: String = DoubtItem.CATEGORY_DOUBT,
+        tags: List<String> = emptyList()
+    ): AddResult {
+        val today = LocalDate.now().toString()
+        val trimmedTitle = rawTitle.trim()
+        val trimmedContent = content.trim()
+        val cleanTags = DoubtItem.normalizeTags(tags)
+        val result: AddResult
+        synchronized(lock) {
+            val nextNum = computeNextCaptureNumberForDateLocked(today)
+            val wasAutoNamed = trimmedTitle.isEmpty()
+            val finalTitle = if (wasAutoNamed) {
+                val padded = nextNum.toString().padStart(2, '0')
+                when (category) {
+                    DoubtItem.CATEGORY_SKIPPED_OR -> "#$padded • OR"
+                    DoubtItem.CATEGORY_DOUBT -> "#$padded • DOUBT"
+                    else -> "#$padded"
+                }
+            } else {
+                trimmedTitle
+            }
+            val item = DoubtItem(
+                id = UUID.randomUUID().toString(),
+                title = finalTitle,
+                content = trimmedContent,
+                subject = subjectName.trim(),
+                dateIso = today,
+                createdAtMillis = System.currentTimeMillis(),
+                resolved = false,
+                sessionId = null,
+                sessionLabel = "",
+                sessionStartMillis = null,
+                sessionEndMillis = null,
+                imagePath = imagePath,
+                category = category,
+                questionLabel = finalTitle,
+                isSolved = false,
+                vaultSubjectId = subjectId,
+                vaultChapterId = chapterId,
+                isVaulted = true,
+                isDirectVaultNote = true,
+                tags = cleanTags
+            )
+            doubts.add(item)
+            saveToDiskLocked()
+            result = AddResult(item = item, wasAutoNamed = wasAutoNamed, dayDoubtNumber = nextNum)
+        }
+        notifyListeners()
+        return result
+    }
+
+    fun getDoubtsBySession(dateIso: String, sessionId: String?): List<DoubtItem> {
+        synchronized(lock) {
+            return doubts
+                .filter {
+                    !(it.isDirectVaultNote && it.isVaulted) &&
+                        effectiveDateIso(it) == dateIso &&
+                        matchesSessionLocked(it, sessionId)
+                }
+                .sortedBy { it.createdAtMillis }
+        }
+    }
+
+    fun renameSession(dateIso: String, sessionId: String?, newLabel: String): Int {
+        val cleanLabel = SessionPrefs.sanitizeRenameLabel(newLabel)
+        if (cleanLabel.isEmpty()) return 0
+        var count = 0
+        synchronized(lock) {
+            val promotedCustomId = if (sessionId == null) {
+                "${SessionPrefs.CUSTOM_SECTION_ID_PREFIX}${UUID.randomUUID()}"
+            } else {
+                null
+            }
+            for (i in doubts.indices) {
+                val cur = doubts[i]
+                if (cur.isDirectVaultNote && cur.isVaulted) continue
+                if (effectiveDateIso(cur) != dateIso || !matchesSessionLocked(cur, sessionId)) continue
+                val next = if (promotedCustomId != null) {
+                    cur.copy(
+                        sessionId = promotedCustomId,
+                        sessionLabel = cleanLabel,
+                        sessionStartMillis = null,
+                        sessionEndMillis = null
+                    )
+                } else {
+                    cur.copy(sessionLabel = cleanLabel)
+                }
+                if (next != cur) {
+                    doubts[i] = next
+                    count++
+                }
+            }
+            if (count > 0) {
+                saveToDiskLocked()
+            }
+        }
+        if (sessionId != null) {
+            SessionPrefs.getInstance(appContext).updateActiveSessionLabelIfMatching(sessionId, cleanLabel)
+        }
+        if (count > 0) {
+            notifyListeners()
+        }
+        return count
+    }
+
+    fun moveItemsToSession(
+        ids: Set<String>,
+        targetSessionId: String?,
+        targetSessionLabel: String,
+        targetStartMillis: Long?,
+        targetEndMillis: Long?,
+        targetDateIso: String?
+    ): Int {
+        if (ids.isEmpty()) return 0
+        var count = 0
+        synchronized(lock) {
+            count = moveItemsToSessionLocked(
+                ids = ids,
+                targetSessionId = targetSessionId,
+                targetSessionLabel = targetSessionLabel,
+                targetStartMillis = targetStartMillis,
+                targetEndMillis = targetEndMillis,
+                targetDateIso = targetDateIso
+            )
+            if (count > 0) {
+                saveToDiskLocked()
+            }
+        }
+        if (count > 0) {
+            notifyListeners()
+        }
+        return count
+    }
+
+    fun moveSessionToSession(
+        sourceDateIso: String,
+        sourceSessionId: String?,
+        targetSessionId: String?,
+        targetSessionLabel: String,
+        targetStartMillis: Long?,
+        targetEndMillis: Long?,
+        targetDateIso: String?
+    ): Int {
+        if (sourceSessionId == targetSessionId &&
+            (targetDateIso == null || targetDateIso == sourceDateIso)
+        ) {
+            return 0
+        }
+        var count = 0
+        synchronized(lock) {
+            val ids = doubts
+                .filter {
+                    !(it.isDirectVaultNote && it.isVaulted) &&
+                        effectiveDateIso(it) == sourceDateIso &&
+                        matchesSessionLocked(it, sourceSessionId)
+                }
+                .map { it.id }
+                .toSet()
+            if (ids.isEmpty()) return 0
+            count = moveItemsToSessionLocked(
+                ids = ids,
+                targetSessionId = targetSessionId,
+                targetSessionLabel = targetSessionLabel,
+                targetStartMillis = targetStartMillis,
+                targetEndMillis = targetEndMillis,
+                targetDateIso = targetDateIso
+            )
+            if (count > 0) {
+                saveToDiskLocked()
+            }
+        }
+        if (count > 0) {
+            notifyListeners()
+        }
+        return count
+    }
+
+    private fun moveItemsToSessionLocked(
+        ids: Set<String>,
+        targetSessionId: String?,
+        targetSessionLabel: String,
+        targetStartMillis: Long?,
+        targetEndMillis: Long?,
+        targetDateIso: String?
+    ): Int {
+        var count = 0
+        val cleanSid = targetSessionId?.takeIf { it.isNotBlank() }
+        val isSynthetic = isSyntheticSectionId(cleanSid)
+        val cleanStart = if (isSynthetic) null else targetStartMillis?.takeIf { it > 0L }
+        val cleanEnd = if (isSynthetic) null else targetEndMillis?.takeIf { it > 0L }
+        val cleanLabel = targetSessionLabel.trim()
+        val cleanDate = targetDateIso?.takeIf { it.isNotBlank() }
+        for (i in doubts.indices) {
+            val cur = doubts[i]
+            if (!ids.contains(cur.id)) continue
+            val next = cur.copy(
+                dateIso = cleanDate ?: cur.dateIso,
+                sessionId = cleanSid,
+                sessionLabel = cleanLabel,
+                sessionStartMillis = cleanStart,
+                sessionEndMillis = cleanEnd,
+                isDirectVaultNote = false
+            )
+            if (next != cur) {
+                doubts[i] = next
+                count++
+            }
+        }
+        return count
+    }
+
+    fun bulkAssignToVault(ids: Set<String>, subjectId: String, chapterId: String): Int {
+        if (ids.isEmpty()) return 0
+        var count = 0
+        synchronized(lock) {
+            for (i in doubts.indices) {
+                val cur = doubts[i]
+                if (!ids.contains(cur.id)) continue
+                val next = cur.copy(
+                    vaultSubjectId = subjectId,
+                    vaultChapterId = chapterId,
+                    isVaulted = true
+                )
+                if (next != cur) {
+                    doubts[i] = next
+                    count++
+                }
+            }
+            if (count > 0) {
+                saveToDiskLocked()
+            }
+        }
+        if (count > 0) notifyListeners()
+        return count
+    }
+
+    fun bulkRemoveFromVault(ids: Set<String>): Int {
+        if (ids.isEmpty()) return 0
+        var count = 0
+        synchronized(lock) {
+            for (i in doubts.indices) {
+                val cur = doubts[i]
+                if (!ids.contains(cur.id)) continue
+                if (cur.isVaulted || cur.vaultSubjectId != null || cur.vaultChapterId != null || cur.isDirectVaultNote) {
+                    doubts[i] = cur.copy(
+                        vaultSubjectId = null,
+                        vaultChapterId = null,
+                        isVaulted = false,
+                        isDirectVaultNote = false
+                    )
+                    count++
+                }
+            }
+            if (count > 0) {
+                saveToDiskLocked()
+            }
+        }
+        if (count > 0) notifyListeners()
+        return count
+    }
+
+    fun bulkUpdateMeta(
+        ids: Set<String>,
+        category: String? = null,
+        subject: String? = null,
+        addTags: List<String> = emptyList(),
+        removeTags: List<String> = emptyList()
+    ): Int {
+        if (ids.isEmpty()) return 0
+        val cleanAdd = DoubtItem.normalizeTags(addTags)
+        val removeKeys = removeTags.map { DoubtItem.normalizeTag(it).lowercase() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        var count = 0
+        synchronized(lock) {
+            for (i in doubts.indices) {
+                val cur = doubts[i]
+                if (!ids.contains(cur.id)) continue
+                val nextCat = category ?: cur.category
+                val nextTitle = if (category != null) {
+                    DoubtItem.syncCategorySuffix(cur.title, nextCat)
+                } else {
+                    cur.title
+                }
+                val nextQLabel = if (category != null && cur.questionLabel != null) {
+                    DoubtItem.syncCategorySuffix(cur.questionLabel, nextCat)
+                } else {
+                    cur.questionLabel
+                }
+                val nextSubject = if (subject != null) subject.trim() else cur.subject
+                val filteredTags = if (removeKeys.isEmpty()) {
+                    cur.tags
+                } else {
+                    cur.tags.filterNot { removeKeys.contains(it.lowercase()) }
+                }
+                val nextTags = if (cleanAdd.isEmpty()) {
+                    DoubtItem.normalizeTags(filteredTags)
+                } else {
+                    DoubtItem.normalizeTags(filteredTags + cleanAdd)
+                }
+                val next = cur.copy(
+                    category = nextCat,
+                    title = nextTitle,
+                    questionLabel = nextQLabel,
+                    subject = nextSubject,
+                    tags = nextTags
+                )
+                if (next != cur) {
+                    doubts[i] = next
+                    count++
+                }
+            }
+            if (count > 0) {
+                saveToDiskLocked()
+            }
+        }
+        if (count > 0) notifyListeners()
+        return count
+    }
+
+    fun bulkSetSolved(ids: Set<String>, solved: Boolean): Int {
+        if (ids.isEmpty()) return 0
+        var count = 0
+        synchronized(lock) {
+            for (i in doubts.indices) {
+                val cur = doubts[i]
+                if (!ids.contains(cur.id)) continue
+                if (cur.resolved != solved || cur.isSolved != solved) {
+                    doubts[i] = cur.copy(resolved = solved, isSolved = solved)
+                    count++
+                }
+            }
+            if (count > 0) {
+                saveToDiskLocked()
+            }
+        }
+        if (count > 0) notifyListeners()
+        return count
+    }
+
+    fun bulkDeleteDoubts(ids: Set<String>): Int {
+        if (ids.isEmpty()) return 0
+        var count = 0
+        val pathsToDelete = mutableListOf<String>()
+        synchronized(lock) {
+            val iterator = doubts.iterator()
+            while (iterator.hasNext()) {
+                val item = iterator.next()
+                if (ids.contains(item.id)) {
+                    item.imagePath?.let { pathsToDelete.add(it) }
+                    iterator.remove()
+                    count++
+                }
+            }
+            if (count > 0) {
+                saveToDiskLocked()
+            }
+        }
+        if (pathsToDelete.isNotEmpty()) {
+            deleteCaptureFiles(pathsToDelete)
+        }
+        if (count > 0) notifyListeners()
+        return count
+    }
+
     fun countVaultedInSession(dateIso: String, sessionId: String?): Int {
         synchronized(lock) {
             var count = 0
             for (item in doubts) {
-                val itemSid = item.sessionId?.takeIf { it.isNotBlank() }
-                val itemIsGeneral = isGeneralItem(item)
-                val matches = if (sessionId == null) {
-                    itemIsGeneral
-                } else {
-                    !itemIsGeneral && itemSid == sessionId
-                }
-                if (effectiveDateIso(item) == dateIso && matches && item.isVaulted) {
+                if (item.isDirectVaultNote && item.isVaulted) continue
+                if (effectiveDateIso(item) == dateIso && matchesSessionLocked(item, sessionId) && item.isVaulted) {
                     count++
                 }
             }
@@ -694,14 +1153,8 @@ class DoubtRepository private constructor(context: Context) {
             val iterator = doubts.iterator()
             while (iterator.hasNext()) {
                 val item = iterator.next()
-                val itemSid = item.sessionId?.takeIf { it.isNotBlank() }
-                val itemIsGeneral = isGeneralItem(item)
-                val matches = if (sessionId == null) {
-                    itemIsGeneral
-                } else {
-                    !itemIsGeneral && itemSid == sessionId
-                }
-                if (effectiveDateIso(item) == dateIso && matches) {
+                if (item.isDirectVaultNote && item.isVaulted) continue
+                if (effectiveDateIso(item) == dateIso && matchesSessionLocked(item, sessionId)) {
                     if (skipVaulted && item.isVaulted) {
                         continue
                     }
@@ -780,13 +1233,29 @@ class DoubtRepository private constructor(context: Context) {
         }
     }
 
+    private fun isSyntheticSectionId(sid: String?): Boolean {
+        if (sid.isNullOrBlank()) return false
+        return sid.startsWith(SessionPrefs.QUICK_SECTION_ID_PREFIX) ||
+            sid.startsWith(SessionPrefs.CUSTOM_SECTION_ID_PREFIX)
+    }
+
     private fun isGeneralItem(item: DoubtItem): Boolean {
         val itemSid = item.sessionId?.takeIf { it.isNotBlank() } ?: return true
-        if (itemSid.startsWith(SessionPrefs.QUICK_SECTION_ID_PREFIX)) return false
+        if (isSyntheticSectionId(itemSid)) return false
         val start = item.sessionStartMillis
         val end = item.sessionEndMillis
         val hasTimedWindow = start != null && end != null && start > 0L && end > 0L
         return !hasTimedWindow
+    }
+
+    private fun matchesSessionLocked(item: DoubtItem, sessionId: String?): Boolean {
+        val itemSid = item.sessionId?.takeIf { it.isNotBlank() }
+        val itemIsGeneral = isGeneralItem(item)
+        return if (sessionId == null) {
+            itemIsGeneral
+        } else {
+            !itemIsGeneral && itemSid == sessionId
+        }
     }
 
     private fun effectiveDateIso(item: DoubtItem): String {
@@ -795,7 +1264,7 @@ class DoubtRepository private constructor(context: Context) {
         val end = item.sessionEndMillis
         if (
             sid != null &&
-            !sid.startsWith(SessionPrefs.QUICK_SECTION_ID_PREFIX) &&
+            !isSyntheticSectionId(sid) &&
             start != null && end != null && start > 0L && end > 0L
         ) {
             return try {
@@ -935,6 +1404,17 @@ class DoubtRepository private constructor(context: Context) {
                         !vaultSubjectId.isNullOrBlank() &&
                         !vaultChapterId.isNullOrBlank()
                     val isDirectVaultNote = isVaulted && obj.optBoolean("isDirectVaultNote", false)
+                    val tagsArr = obj.optJSONArray("tags")
+                    val loadedTags = if (tagsArr != null) {
+                        val rawList = mutableListOf<String>()
+                        for (t in 0 until tagsArr.length()) {
+                            val tag = tagsArr.optString(t)
+                            if (tag.isNotBlank()) rawList.add(tag)
+                        }
+                        DoubtItem.normalizeTags(rawList)
+                    } else {
+                        emptyList()
+                    }
 
                     doubts.add(
                         DoubtItem(
@@ -956,7 +1436,8 @@ class DoubtRepository private constructor(context: Context) {
                             vaultSubjectId = if (isVaulted) vaultSubjectId else null,
                             vaultChapterId = if (isVaulted) vaultChapterId else null,
                             isVaulted = isVaulted,
-                            isDirectVaultNote = isDirectVaultNote
+                            isDirectVaultNote = isDirectVaultNote,
+                            tags = loadedTags
                         )
                     )
                 }
@@ -993,6 +1474,13 @@ class DoubtRepository private constructor(context: Context) {
                 } else {
                     put("isVaulted", false)
                     put("isDirectVaultNote", false)
+                }
+                if (item.tags.isNotEmpty()) {
+                    val tagsArr = JSONArray()
+                    for (tag in DoubtItem.normalizeTags(item.tags)) {
+                        tagsArr.put(tag)
+                    }
+                    put("tags", tagsArr)
                 }
             }
             arr.put(obj)
