@@ -313,7 +313,7 @@
                     android:inputType="textCapWords"
                     android:maxLength="32"
                     android:paddingStart="40dp"
-                    android:paddingEnd="14dp"
+                    android:paddingEnd="48dp"
                     android:singleLine="true"
                     android:textColor="@color/text_primary"
                     android:textColorHint="@color/text_tertiary"
@@ -326,6 +326,18 @@
                     android:layout_marginStart="12dp"
                     android:contentDescription="Session prefix"
                     android:src="@drawable/ic_camera"
+                    app:tint="@color/text_tertiary" />
+
+                <ImageButton
+                    android:id="@+id/btnClearSessionPrefix"
+                    android:layout_width="@dimen/touch_target_min"
+                    android:layout_height="@dimen/touch_target_min"
+                    android:layout_gravity="center_vertical|end"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Clear session prefix"
+                    android:padding="14dp"
+                    android:src="@drawable/ic_close"
+                    android:visibility="gone"
                     app:tint="@color/text_tertiary" />
             </FrameLayout>
         </LinearLayout>
