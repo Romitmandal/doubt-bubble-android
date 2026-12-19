@@ -4,17 +4,22 @@ import android.app.Dialog
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Rect
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.widget.Toast
+import androidx.dynamicanimation.animation.DynamicAnimation
 import com.romit.doubtbubble.databinding.DialogImageViewerBinding
 import com.romit.doubtbubble.model.DoubtItem
 import java.io.File
+import kotlin.math.max
 
 object ImageViewerDialog {
 
     fun show(
         context: Context,
         item: DoubtItem,
+        sourceRect: Rect? = null,
         onShareClick: (DoubtItem) -> Unit
     ) {
         val path = item.imagePath ?: return
@@ -32,23 +37,156 @@ object ImageViewerDialog {
         }
 
         val binding = DialogImageViewerBinding.inflate(LayoutInflater.from(context))
-        val dialog = Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val dialog = Dialog(context, android.R.style.Theme_Translucent_NoTitleBar)
         dialog.setContentView(binding.root)
+
+        val density = context.resources.displayMetrics.density
+        val dismissThresholdPx = 120f * density
+        var isClosing = false
 
         binding.tvViewerTitle.text = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
         binding.ivFullImage.setImageBitmap(bitmap)
 
-        binding.btnViewerClose.setOnClickListener {
-            dialog.dismiss()
+        val closeWithAnimation: () -> Unit = {
+            if (!isClosing) {
+                isClosing = true
+                if (MotionTokens.isReducedMotion(context)) {
+                    dialog.dismiss()
+                } else {
+                    MotionTokens.springFade(binding.vViewerScrim, 0f)
+                    MotionTokens.springFade(binding.viewerChromeTop, 0f)
+                    MotionTokens.springFade(binding.viewerChromeBottom, 0f)
+                    if (sourceRect != null && !sourceRect.isEmpty && binding.ivFullImage.width > 0) {
+                        val vw = binding.ivFullImage.width.toFloat()
+                        val vh = binding.ivFullImage.height.toFloat()
+                        val destCenterX = vw / 2f
+                        val destCenterY = vh / 2f
+                        val targetScale = max(
+                            sourceRect.width().toFloat() / vw,
+                            sourceRect.height().toFloat() / vh
+                        ).coerceIn(0.12f, 0.9f)
+                        val loc = IntArray(2)
+                        binding.ivFullImage.getLocationOnScreen(loc)
+                        val tx = sourceRect.exactCenterX() - (loc[0] + destCenterX)
+                        val ty = sourceRect.exactCenterY() - (loc[1] + destCenterY)
+                        MotionTokens.springTo(
+                            binding.ivFullImage, DynamicAnimation.TRANSLATION_X, tx,
+                            MotionTokens.SNAPPY_STIFFNESS, 0.85f
+                        )
+                        MotionTokens.springTo(
+                            binding.ivFullImage, DynamicAnimation.TRANSLATION_Y, ty,
+                            MotionTokens.SNAPPY_STIFFNESS, 0.85f
+                        )
+                        MotionTokens.springTo(
+                            binding.ivFullImage, DynamicAnimation.SCALE_X, targetScale,
+                            MotionTokens.SNAPPY_STIFFNESS, 0.85f
+                        )
+                        MotionTokens.springTo(
+                            binding.ivFullImage, DynamicAnimation.SCALE_Y, targetScale,
+                            MotionTokens.SNAPPY_STIFFNESS, 0.85f
+                        ) {
+                            dialog.dismiss()
+                        }
+                    } else {
+                        val exitY = binding.ivFullImage.translationY + 180f * density
+                        MotionTokens.springFade(binding.ivFullImage, 0f)
+                        MotionTokens.springTo(
+                            binding.ivFullImage, DynamicAnimation.TRANSLATION_Y, exitY,
+                            MotionTokens.SNAPPY_STIFFNESS, 0.9f
+                        ) {
+                            dialog.dismiss()
+                        }
+                    }
+                }
+            }
         }
-        binding.btnViewerShare.setOnClickListener {
-            onShareClick(item)
+
+        // Swipe-down-to-dismiss when zoom is at 1.0x
+        binding.ivFullImage.swipeDownListener = object : ZoomableImageView.SwipeDownListener {
+            override fun onSwipeDrag(deltaY: Float) {
+                if (isClosing) return
+                val progress = (deltaY / (360f * density)).coerceIn(0f, 1f)
+                binding.ivFullImage.translationY = deltaY
+                val scale = (1f - progress * 0.22f).coerceIn(0.76f, 1f)
+                binding.ivFullImage.scaleX = scale
+                binding.ivFullImage.scaleY = scale
+                binding.vViewerScrim.alpha = (1f - progress * 0.72f).coerceIn(0.2f, 1f)
+                binding.viewerChromeTop.alpha = (1f - progress * 1.4f).coerceIn(0f, 1f)
+                binding.viewerChromeBottom.alpha = (1f - progress * 1.4f).coerceIn(0f, 1f)
+            }
+
+            override fun onSwipeRelease(deltaY: Float, velocityY: Float) {
+                if (isClosing) return
+                if (deltaY > dismissThresholdPx || velocityY > 1100f * density) {
+                    closeWithAnimation()
+                } else {
+                    MotionTokens.springTo(binding.ivFullImage, DynamicAnimation.TRANSLATION_Y, 0f)
+                    MotionTokens.springTo(binding.ivFullImage, DynamicAnimation.SCALE_X, 1f)
+                    MotionTokens.springTo(binding.ivFullImage, DynamicAnimation.SCALE_Y, 1f)
+                    MotionTokens.springFade(binding.vViewerScrim, 1f)
+                    MotionTokens.springFade(binding.viewerChromeTop, 1f)
+                    MotionTokens.springFade(binding.viewerChromeBottom, 1f)
+                }
+            }
+        }
+
+        binding.btnViewerClose.setOnClickListener { closeWithAnimation() }
+        binding.btnViewerShare.setOnClickListener { onShareClick(item) }
+
+        dialog.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                closeWithAnimation()
+                true
+            } else {
+                false
+            }
         }
 
         dialog.setOnDismissListener {
+            binding.ivFullImage.swipeDownListener = null
             binding.ivFullImage.setImageDrawable(null)
             if (!bitmap.isRecycled) {
                 bitmap.recycle()
+            }
+        }
+
+        // Hero entrance morph from tapped thumbnail Rect
+        if (!MotionTokens.isReducedMotion(context)) {
+            binding.vViewerScrim.alpha = 0f
+            binding.viewerChromeTop.alpha = 0f
+            binding.viewerChromeBottom.alpha = 0f
+            binding.ivFullImage.post {
+                if (isClosing) return@post
+                MotionTokens.springFade(binding.vViewerScrim, 1f)
+                MotionTokens.springFade(binding.viewerChromeTop, 1f)
+                MotionTokens.springFade(binding.viewerChromeBottom, 1f)
+                if (sourceRect != null && !sourceRect.isEmpty && binding.ivFullImage.width > 0) {
+                    val vw = binding.ivFullImage.width.toFloat()
+                    val vh = binding.ivFullImage.height.toFloat()
+                    val startScale = max(
+                        sourceRect.width().toFloat() / vw,
+                        sourceRect.height().toFloat() / vh
+                    ).coerceIn(0.18f, 0.92f)
+                    val loc = IntArray(2)
+                    binding.ivFullImage.getLocationOnScreen(loc)
+                    val startTx = sourceRect.exactCenterX() - (loc[0] + vw / 2f)
+                    val startTy = sourceRect.exactCenterY() - (loc[1] + vh / 2f)
+                    binding.ivFullImage.scaleX = startScale
+                    binding.ivFullImage.scaleY = startScale
+                    binding.ivFullImage.translationX = startTx
+                    binding.ivFullImage.translationY = startTy
+                    MotionTokens.springTo(binding.ivFullImage, DynamicAnimation.SCALE_X, 1f)
+                    MotionTokens.springTo(binding.ivFullImage, DynamicAnimation.SCALE_Y, 1f)
+                    MotionTokens.springTo(binding.ivFullImage, DynamicAnimation.TRANSLATION_X, 0f)
+                    MotionTokens.springTo(binding.ivFullImage, DynamicAnimation.TRANSLATION_Y, 0f)
+                } else {
+                    binding.ivFullImage.scaleX = 0.9f
+                    binding.ivFullImage.scaleY = 0.9f
+                    binding.ivFullImage.alpha = 0f
+                    MotionTokens.springFade(binding.ivFullImage, 1f)
+                    MotionTokens.springTo(binding.ivFullImage, DynamicAnimation.SCALE_X, 1f)
+                    MotionTokens.springTo(binding.ivFullImage, DynamicAnimation.SCALE_Y, 1f)
+                }
             }
         }
 
