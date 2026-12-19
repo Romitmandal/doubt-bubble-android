@@ -2,6 +2,7 @@ package com.romit.doubtbubble.ui
 
 import android.graphics.Color
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
 import android.widget.PopupMenu
 import androidx.core.content.ContextCompat
@@ -20,7 +21,9 @@ class VaultAdapter(
     private val onSubjectDelete: (VaultSubject) -> Unit,
     private val onChapterClick: (VaultChapter) -> Unit,
     private val onChapterRename: (VaultChapter) -> Unit,
-    private val onChapterDelete: (VaultChapter) -> Unit
+    private val onChapterDelete: (VaultChapter) -> Unit,
+    private val onSubjectRevise: (VaultSubject) -> Unit = {},
+    private val onRingCompleted100: (View) -> Unit = {}
 ) : ListAdapter<VaultAdapter.VaultRow, RecyclerView.ViewHolder>(DIFF_CALLBACK) {
 
     sealed class VaultRow {
@@ -74,6 +77,7 @@ class VaultAdapter(
         }
 
         fun bind(row: VaultRow.SubjectRow) {
+            MotionTokens.cancelScaleSprings(binding.root)
             binding.root.scaleX = 1f
             binding.root.scaleY = 1f
             val subject = row.subject
@@ -87,6 +91,7 @@ class VaultAdapter(
             val itemLabel = if (row.totalCount == 1) "1 item" else "${row.totalCount} items"
             binding.tvSubjectMeta.text = "$chLabel • $itemLabel"
 
+            binding.ringSubjectProgress.onCompleted100 = onRingCompleted100
             binding.ringSubjectProgress.setAccentColor(accentColor)
             binding.ringSubjectProgress.setProgress(
                 solved = row.solvedCount,
@@ -98,10 +103,14 @@ class VaultAdapter(
             binding.root.setOnClickListener { onSubjectClick(subject) }
             binding.btnSubjectMore.setOnClickListener { anchor ->
                 val popup = PopupMenu(anchor.context, anchor)
-                popup.menu.add(0, MENU_RENAME, 0, "Rename / Color")
-                popup.menu.add(0, MENU_DELETE, 1, "Delete")
+                if (row.totalCount > row.solvedCount) {
+                    popup.menu.add(0, MENU_REVISE, 0, "Revise Unsolved (${row.totalCount - row.solvedCount})")
+                }
+                popup.menu.add(0, MENU_RENAME, 1, "Rename / Color")
+                popup.menu.add(0, MENU_DELETE, 2, "Delete")
                 popup.setOnMenuItemClickListener { item ->
                     when (item.itemId) {
+                        MENU_REVISE -> onSubjectRevise(subject)
                         MENU_RENAME -> onSubjectRename(subject)
                         MENU_DELETE -> onSubjectDelete(subject)
                     }
@@ -121,6 +130,7 @@ class VaultAdapter(
         }
 
         fun bind(row: VaultRow.ChapterRow) {
+            MotionTokens.cancelScaleSprings(binding.root)
             binding.root.scaleX = 1f
             binding.root.scaleY = 1f
             val chapter = row.chapter
@@ -139,6 +149,7 @@ class VaultAdapter(
             }
             binding.tvChapterMeta.text = parts.joinToString(" • ")
 
+            binding.ringChapterProgress.onCompleted100 = onRingCompleted100
             binding.ringChapterProgress.setAccentColor(accentColor)
             binding.ringChapterProgress.setProgress(
                 solved = row.solvedCount,
@@ -175,8 +186,9 @@ class VaultAdapter(
     companion object {
         private const val VIEW_TYPE_SUBJECT = 0
         private const val VIEW_TYPE_CHAPTER = 1
-        private const val MENU_RENAME = 1
-        private const val MENU_DELETE = 2
+        private const val MENU_REVISE = 1
+        private const val MENU_RENAME = 2
+        private const val MENU_DELETE = 3
 
         private val DIFF_CALLBACK = object : DiffUtil.ItemCallback<VaultRow>() {
             override fun areItemsTheSame(oldItem: VaultRow, newItem: VaultRow): Boolean = when {
