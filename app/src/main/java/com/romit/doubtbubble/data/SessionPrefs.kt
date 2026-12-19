@@ -226,6 +226,16 @@ class SessionPrefs private constructor(context: Context) {
         notifyListeners()
     }
 
+    fun updateActiveSessionLabelIfMatching(sessionId: String, newLabel: String): Boolean {
+        val active = getActiveSession() ?: return false
+        if (active.id != sessionId) return false
+        val cleanLabel = sanitizeRenameLabel(newLabel)
+        if (active.label == cleanLabel) return false
+        prefs.edit().putString(KEY_ACTIVE_LABEL, cleanLabel).apply()
+        notifyListeners()
+        return true
+    }
+
     fun resolvePromptOnFloatingOpen(nowMillis: Long = System.currentTimeMillis()): OpenPromptBehavior {
         if (getActiveSession(nowMillis) != null) return OpenPromptBehavior.NONE
         if (isSuppressedForCurrentRun) return OpenPromptBehavior.NONE
@@ -282,6 +292,7 @@ class SessionPrefs private constructor(context: Context) {
         private const val KEY_ACTIVE_LABEL = "active_session_label"
         private const val KEY_SUPPRESSED = "suppressed_for_current_run"
         const val QUICK_SECTION_ID_PREFIX = "quick:"
+        const val CUSTOM_SECTION_ID_PREFIX = "custom:"
 
         private const val KEY_ASK_AUTO = "setting_ask_session_auto"
         private const val KEY_QUICK_DURATION = "setting_quick_duration"
@@ -312,6 +323,12 @@ class SessionPrefs private constructor(context: Context) {
             return raw.trim()
                 .replace(Regex("\\s+"), " ")
                 .take(20)
+        }
+
+        fun sanitizeRenameLabel(raw: String): String {
+            return raw.trim()
+                .replace(Regex("\\s+"), " ")
+                .take(36)
         }
     }
 }
