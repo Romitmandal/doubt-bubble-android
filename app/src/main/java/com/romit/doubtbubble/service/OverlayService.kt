@@ -72,6 +72,7 @@ class OverlayService : Service() {
     private lateinit var closeTargetBinding: OverlayCloseTargetBinding
     private lateinit var cardBinding: OverlayCardBinding
     private lateinit var dialBinding: OverlaySessionDialBinding
+    private lateinit var radialArcMenuView: RadialArcMenuView
 
     private lateinit var bubbleParams: WindowManager.LayoutParams
     private lateinit var actionPillParams: WindowManager.LayoutParams
@@ -79,6 +80,7 @@ class OverlayService : Service() {
     private lateinit var closeTargetParams: WindowManager.LayoutParams
     private lateinit var cardParams: WindowManager.LayoutParams
     private lateinit var dialParams: WindowManager.LayoutParams
+    private lateinit var radialArcMenuParams: WindowManager.LayoutParams
 
     private var isBubbleAttached = false
     private var isActionPillAttached = false
@@ -86,6 +88,8 @@ class OverlayService : Service() {
     private var isCloseTargetAttached = false
     private var isCardAttached = false
     private var isDialAttached = false
+    private var isArcMenuAttached = false
+    private var isArcMenuActive = false
 
     private var isExpanded = false
     private var isMiniBarMode = true
@@ -103,6 +107,7 @@ class OverlayService : Service() {
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private var pendingSingleTapRunnable: Runnable? = null
+    private var pendingArcHoldRunnable: Runnable? = null
     private val actionPillAutoDismissRunnable = Runnable { hideActionPill() }
     private val captureBarAutoDismissRunnable = Runnable { dismissCaptureBar() }
 
@@ -199,6 +204,7 @@ class OverlayService : Service() {
         lastKnownImeTopCardY = null
 
         hideActionPill()
+        dismissRadialArcMenu()
         screenCaptureHelper.updateDisplaySize()
 
         if (isBubbleAttached) {
@@ -220,10 +226,15 @@ class OverlayService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         snapAnimator?.cancel()
+        cancelPendingArcHold()
         clearPendingFocusListener()
         uiHandler.removeCallbacksAndMessages(null)
         mainHandler.removeCallbacksAndMessages(null)
         screenCaptureHelper.shutdown()
+        if (::radialArcMenuView.isInitialized) {
+            radialArcMenuView.cancelAnimations()
+            removeViewImmediateSafe(radialArcMenuView, isArcMenuAttached).also { isArcMenuAttached = false }
+        }
 
         removeViewImmediateSafe(bubbleBinding.root, isBubbleAttached).also { isBubbleAttached = false }
         removeViewImmediateSafe(actionPillBinding.root, isActionPillAttached).also { isActionPillAttached = false }
@@ -326,6 +337,9 @@ class OverlayService : Service() {
         closeTargetBinding = OverlayCloseTargetBinding.inflate(inflater)
         cardBinding = OverlayCardBinding.inflate(inflater)
         dialBinding = OverlaySessionDialBinding.inflate(inflater)
+        radialArcMenuView = RadialArcMenuView(this).apply {
+            visibility = View.GONE
+        }
 
         val metrics = resources.displayMetrics
         val screenW = metrics.widthPixels
@@ -408,6 +422,16 @@ class OverlayService : Service() {
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
         }
 
+        radialArcMenuParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+
         setupBubbleTouch()
         setupActionPillControls()
         setupCaptureBarControls()
@@ -420,6 +444,7 @@ class OverlayService : Service() {
     @SuppressLint("ClickableViewAccessibility")
     private fun setupBubbleTouch() {
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        val bubbleLoc = IntArray(2)
         var startX = 0
         var startY = 0
         var touchStartX = 0f
@@ -436,20 +461,52 @@ class OverlayService : Service() {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     snapAnimator?.cancel()
+                    cancelPendingArcHold()
                     startX = bubbleParams.x
                     startY = bubbleParams.y
                     touchStartX = event.rawX
                     touchStartY = event.rawY
                     dragging = false
                     overCloseTarget = false
+                    isArcMenuActive = false
+
+                    val holdRunnable = Runnable {
+                        pendingArcHoldRunnable = null
+                        if (!dragging && isBubbleAttached && !isCardAttached && !isDialAttached) {
+                            cancelPendingSingleTap()
+                            hideActionPill()
+                            dismissCaptureBar()
+                            bubbleBinding.root.getLocationOnScreen(bubbleLoc)
+                            val bw = bubbleBinding.root.width.takeIf { it > 0 } ?: dp(52)
+                            val bh = bubbleBinding.root.height.takeIf { it > 0 } ?: dp(52)
+                            val centerX = bubbleLoc[0] + bw / 2f
+                            val centerY = bubbleLoc[1] + bh / 2f
+                            val fanRight = centerX < screenW / 2f
+                            isArcMenuActive = true
+                            val haptic = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                HapticFeedbackConstants.LONG_PRESS
+                            } else {
+                                HapticFeedbackConstants.VIRTUAL_KEY
+                            }
+                            bubbleBinding.root.performHapticFeedback(haptic)
+                            showRadialArcMenu(centerX, centerY, fanRight)
+                        }
+                    }
+                    pendingArcHoldRunnable = holdRunnable
+                    uiHandler.postDelayed(holdRunnable, ARC_HOLD_TIMEOUT_MS)
                     true
                 }
 
                 MotionEvent.ACTION_MOVE -> {
+                    if (isArcMenuActive) {
+                        radialArcMenuView.updatePointer(event.rawX, event.rawY)
+                        return@setOnTouchListener true
+                    }
                     val dx = (event.rawX - touchStartX).toInt()
                     val dy = (event.rawY - touchStartY).toInt()
                     if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                         dragging = true
+                        cancelPendingArcHold()
                         cancelPendingSingleTap()
                         hideActionPill()
                         showCloseTarget()
@@ -482,6 +539,24 @@ class OverlayService : Service() {
                 }
 
                 MotionEvent.ACTION_UP -> {
+                    cancelPendingArcHold()
+                    if (isArcMenuActive) {
+                        val selected = radialArcMenuView.finishDrag()
+                        dismissRadialArcMenu()
+                        when (selected) {
+                            RadialArcMenuView.ArcAction.SKIPPED_OR ->
+                                triggerScreenshotCapture(DoubtItem.CATEGORY_SKIPPED_OR)
+                            RadialArcMenuView.ArcAction.DOUBT ->
+                                triggerScreenshotCapture(DoubtItem.CATEGORY_DOUBT)
+                            RadialArcMenuView.ArcAction.NOTE ->
+                                showCard()
+                            RadialArcMenuView.ArcAction.VAULT ->
+                                triggerScreenshotCapture(DoubtItem.CATEGORY_DOUBT, openVaultPickerAfter = true)
+                            null -> Unit
+                        }
+                        return@setOnTouchListener true
+                    }
+
                     hideCloseTarget()
                     if (!dragging) {
                         val pending = pendingSingleTapRunnable
@@ -511,6 +586,10 @@ class OverlayService : Service() {
                 }
 
                 MotionEvent.ACTION_CANCEL -> {
+                    cancelPendingArcHold()
+                    if (isArcMenuActive) {
+                        dismissRadialArcMenu()
+                    }
                     hideCloseTarget()
                     if (dragging) {
                         snapBubbleToEdge()
@@ -526,6 +605,44 @@ class OverlayService : Service() {
     private fun cancelPendingSingleTap() {
         pendingSingleTapRunnable?.let { uiHandler.removeCallbacks(it) }
         pendingSingleTapRunnable = null
+    }
+
+    private fun cancelPendingArcHold() {
+        pendingArcHoldRunnable?.let { uiHandler.removeCallbacks(it) }
+        pendingArcHoldRunnable = null
+    }
+
+    private fun showRadialArcMenu(centerX: Float, centerY: Float, fanRight: Boolean) {
+        if (!isArcMenuAttached) {
+            try {
+                windowManager.addView(radialArcMenuView, radialArcMenuParams)
+                isArcMenuAttached = true
+            } catch (_: Exception) {
+                isArcMenuActive = false
+                return
+            }
+        }
+        radialArcMenuView.visibility = View.VISIBLE
+        if (radialArcMenuView.isLaidOut) {
+            radialArcMenuView.showAt(centerX, centerY, fanRight)
+        } else {
+            radialArcMenuView.post {
+                if (isArcMenuActive && isArcMenuAttached) {
+                    radialArcMenuView.showAt(centerX, centerY, fanRight)
+                }
+            }
+        }
+    }
+
+    private fun dismissRadialArcMenu() {
+        isArcMenuActive = false
+        if (::radialArcMenuView.isInitialized) {
+            radialArcMenuView.collapseImmediately()
+            if (isArcMenuAttached) {
+                isArcMenuAttached = false
+                removeViewImmediateSafe(radialArcMenuView, true)
+            }
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -547,6 +664,10 @@ class OverlayService : Service() {
         actionPillBinding.btnPillNote.setOnClickListener {
             hideActionPill()
             showCard()
+        }
+        actionPillBinding.btnPillVault.setOnClickListener {
+            hideActionPill()
+            triggerScreenshotCapture(DoubtItem.CATEGORY_DOUBT, openVaultPickerAfter = true)
         }
     }
 
@@ -863,7 +984,7 @@ class OverlayService : Service() {
         }
     }
 
-    private fun triggerScreenshotCapture(category: String) {
+    private fun triggerScreenshotCapture(category: String, openVaultPickerAfter: Boolean = false) {
         if (!screenCaptureHelper.isReady) {
             Toast.makeText(
                 this,
@@ -876,9 +997,10 @@ class OverlayService : Service() {
 
         hideActionPill()
         dismissCaptureBar()
+        dismissRadialArcMenu()
 
         // Snapshot one strict group before capture: active session always wins,
-        // otherwise a dated/prefixed Quick Captures bucket is used.
+        // otherwise an hourly Quick Captures bucket is used.
         val captureGroup = sessionPrefs.resolveCaptureGroup()
         val prefix = captureGroup.itemPrefix
         val seqNum = repository.peekNextCaptureNumberForToday()
@@ -891,6 +1013,7 @@ class OverlayService : Service() {
                 bubbleBinding.root.visibility = View.INVISIBLE
                 if (isActionPillAttached) actionPillBinding.root.visibility = View.INVISIBLE
                 if (isCaptureBarAttached) captureBarBinding.root.visibility = View.INVISIBLE
+                if (isArcMenuAttached) radialArcMenuView.visibility = View.INVISIBLE
             },
             onAfterHideComplete = {
                 bubbleBinding.root.visibility = View.VISIBLE
@@ -911,12 +1034,16 @@ class OverlayService : Service() {
                             sessionNamePrefix = prefix,
                             captureGroup = captureGroup
                         )
-                        showCaptureBar(
-                            item = addResult.item,
-                            captureNumber = addResult.dayDoubtNumber,
-                            category = category,
-                            prefix = prefix
-                        )
+                        if (openVaultPickerAfter) {
+                            launchVaultPickerActivity(addResult.item.id)
+                        } else {
+                            showCaptureBar(
+                                item = addResult.item,
+                                captureNumber = addResult.dayDoubtNumber,
+                                category = category,
+                                prefix = prefix
+                            )
+                        }
                     }
                     is ScreenCaptureHelper.CaptureResult.Error -> {
                         val failHaptic = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -945,6 +1072,18 @@ class OverlayService : Service() {
             }
             startActivity(intent)
         } catch (_: Exception) {
+        }
+    }
+
+    private fun launchVaultPickerActivity(itemId: String) {
+        try {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra(MainActivity.EXTRA_VAULT_ITEM_ID, itemId)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            Toast.makeText(this, "Screenshot saved — open DoubtBubble to file in Vault", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -1380,8 +1519,10 @@ class OverlayService : Service() {
     private fun showCard() {
         clearPendingFocusListener()
         cancelPendingSingleTap()
+        cancelPendingArcHold()
         hideActionPill()
         dismissCaptureBar()
+        dismissRadialArcMenu()
         if (isBubbleAttached) {
             isBubbleAttached = false
             removeViewImmediateSafe(bubbleBinding.root, true)
@@ -1767,6 +1908,7 @@ class OverlayService : Service() {
         private const val KEY_DRAFT_CONTENT = "draft_content"
 
         private const val DOUBLE_TAP_TIMEOUT_MS = 260L
+        private const val ARC_HOLD_TIMEOUT_MS = 240L
         private const val ACTION_PILL_AUTO_DISMISS_MS = 4500L
         private const val CAPTURE_BAR_AUTO_DISMISS_MS = 2500L
         private const val CAPTURE_BAR_INTERACTION_DISMISS_MS = 3500L
