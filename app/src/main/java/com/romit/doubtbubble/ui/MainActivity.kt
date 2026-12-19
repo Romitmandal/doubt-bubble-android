@@ -23,10 +23,13 @@ import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.ImageView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.romit.doubtbubble.R
@@ -34,6 +37,7 @@ import com.romit.doubtbubble.data.DoubtRepository
 import com.romit.doubtbubble.data.DoubtRepository.DoubtFilter
 import com.romit.doubtbubble.data.DoubtRepository.SessionGroup
 import com.romit.doubtbubble.data.SessionPrefs
+import com.romit.doubtbubble.data.VaultRepository
 import com.romit.doubtbubble.databinding.ActivityMainBinding
 import com.romit.doubtbubble.databinding.DialogEditDoubtBinding
 import com.romit.doubtbubble.model.DoubtItem
@@ -47,18 +51,34 @@ import java.util.concurrent.RejectedExecutionException
 
 class MainActivity : AppCompatActivity() {
 
+    private enum class MainTab {
+        RECENT,
+        VAULT
+    }
+
     private lateinit var binding: ActivityMainBinding
     private lateinit var repository: DoubtRepository
+    private lateinit var vaultRepo: VaultRepository
     private lateinit var sessionPrefs: SessionPrefs
-    private lateinit var adapter: DoubtAdapter
+    private lateinit var recentAdapter: DoubtAdapter
+    private lateinit var vaultFolderAdapter: VaultAdapter
+    private lateinit var vaultItemsAdapter: DoubtAdapter
+    private lateinit var vaultItemsSwipeHelper: ItemTouchHelper
     private val dialogThumbExecutor: ExecutorService = Executors.newSingleThreadExecutor()
 
+    private var currentTab: MainTab = MainTab.RECENT
     private var currentFilter: DoubtFilter = DoubtFilter.ALL
+    private var currentVaultFilter: DoubtFilter = DoubtFilter.ALL
+    private var searchQuery: String = ""
+    private var isSearchExpanded = false
+
+    private var selectedVaultSubjectId: String? = null
+    private var selectedVaultChapterId: String? = null
+
     private var pendingStartAfterPermissions = false
     private var pendingProjectionOnly = false
     private var openedForProjectionOnly = false
     private var hasPromptedBatteryThisSession = false
-    private var isUpdatingPrefixUi = false
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -129,7 +149,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val repoListener: () -> Unit = {
-        refreshDoubts()
+        refreshAllViews()
+    }
+
+    private val vaultListener: () -> Unit = {
+        refreshAllViews()
     }
 
     private val sessionPrefsListener: () -> Unit = {
@@ -146,6 +170,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         repository = DoubtRepository.getInstance(this)
+        vaultRepo = VaultRepository.getInstance(this)
         sessionPrefs = SessionPrefs.getInstance(this)
 
         val autoDeleteDays = sessionPrefs.autoDeleteMode.days
@@ -153,7 +178,51 @@ class MainActivity : AppCompatActivity() {
             repository.purgeOldDoubts(autoDeleteDays)
         }
 
-        adapter = DoubtAdapter(
+        setupAdaptersAndLists()
+        setupTopBarAndSearch()
+        setupSegmentedSwitch()
+        setupFilterChips()
+        setupVaultChrome()
+        setupBubbleAndSessionControls()
+        setupBackHandler()
+
+        handleIncomingIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_REQUEST_PROJECTION, false) == true) {
+            intent.removeExtra(EXTRA_REQUEST_PROJECTION)
+            if (OverlayService.isRunning) {
+                openedForProjectionOnly = true
+                requestMediaProjection(projectionOnly = true)
+            } else {
+                openedForProjectionOnly = false
+                startOverlayFlow()
+            }
+        }
+
+        val vaultItemId = intent?.getStringExtra(EXTRA_VAULT_ITEM_ID)
+        if (!vaultItemId.isNullOrBlank()) {
+            intent.removeExtra(EXTRA_VAULT_ITEM_ID)
+            val item = repository.getDoubtById(vaultItemId)
+            if (item != null) {
+                binding.root.post {
+                    if (!isFinishing && !isDestroyed) {
+                        VaultDialogs.showSaveToVaultPicker(this, vaultRepo, repository, item)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun setupAdaptersAndLists() {
+        recentAdapter = DoubtAdapter(
             onCopySession = { session -> handleCopySession(session) },
             onShareAllSession = { session -> showShareSessionFilterDialog(session) },
             onClearSession = { session -> confirmClearSession(session) },
@@ -165,41 +234,150 @@ class MainActivity : AppCompatActivity() {
             onSetSolved = { item, solved -> repository.setSolved(item.id, solved) },
             onMoveClick = { item -> showMoveToSessionDialog(item) },
             onDeleteClick = { item -> confirmDelete(item) },
-            onDoubtNoteClick = { item -> showEditDialog(item, focusDoubtNote = true) }
+            onDoubtNoteClick = { item -> showEditDialog(item, focusDoubtNote = true) },
+            onSaveToVaultClick = { item ->
+                VaultDialogs.showSaveToVaultPicker(this, vaultRepo, repository, item)
+            },
+            onRemoveFromVaultClick = { item ->
+                repository.removeFromVault(item.id)
+                Toast.makeText(this, "Removed from Vault (kept in Recent)", Toast.LENGTH_SHORT).show()
+            },
+            showVaultBadge = true
         )
 
         binding.rvDoubts.layoutManager = LinearLayoutManager(this)
-        binding.rvDoubts.adapter = adapter
+        binding.rvDoubts.adapter = recentAdapter
+        binding.rvDoubts.edgeEffectFactory = BounceEdgeEffectFactory()
 
-        // Restore persisted session prefix (may be blank if user explicitly cleared it).
-        val restoredPrefix = sessionPrefs.sessionNamePrefix
-        syncPrefixInputUi(restoredPrefix)
-        binding.etSessionPrefix.addTextChangedListener(object : TextWatcher {
+        val recentSwipeCallback = DoubtSwipeCallback(
+            context = this,
+            getRowAt = { pos ->
+                if (pos in 0 until recentAdapter.itemCount) recentAdapter.currentList[pos] else null
+            },
+            onToggleSolved = { item ->
+                repository.setSolved(item.id, !item.isEffectivelySolved)
+            },
+            onSaveToVault = { item ->
+                VaultDialogs.showSaveToVaultPicker(this, vaultRepo, repository, item)
+            }
+        )
+        ItemTouchHelper(recentSwipeCallback).attachToRecyclerView(binding.rvDoubts)
+
+        vaultFolderAdapter = VaultAdapter(
+            onSubjectClick = { subject ->
+                selectedVaultSubjectId = subject.id
+                selectedVaultChapterId = null
+                refreshVaultView()
+            },
+            onSubjectRename = { subject ->
+                VaultDialogs.showCreateOrRenameSubjectDialog(this, vaultRepo, existing = subject) {
+                    refreshVaultView()
+                }
+            },
+            onSubjectDelete = { subject ->
+                VaultDialogs.showDeleteSubjectDialog(this, vaultRepo, repository, subject) {
+                    if (selectedVaultSubjectId == subject.id) {
+                        selectedVaultSubjectId = null
+                        selectedVaultChapterId = null
+                    }
+                    refreshAllViews()
+                }
+            },
+            onChapterClick = { chapter ->
+                selectedVaultChapterId = chapter.id
+                currentVaultFilter = DoubtFilter.ALL
+                binding.chipGroupVaultFilter.check(R.id.chipVaultAll)
+                refreshVaultView()
+            },
+            onChapterRename = { chapter ->
+                VaultDialogs.showCreateOrRenameChapterDialog(
+                    this,
+                    vaultRepo,
+                    chapter.subjectId,
+                    existing = chapter
+                ) {
+                    refreshVaultView()
+                }
+            },
+            onChapterDelete = { chapter ->
+                VaultDialogs.showDeleteChapterDialog(this, vaultRepo, repository, chapter) {
+                    if (selectedVaultChapterId == chapter.id) {
+                        selectedVaultChapterId = null
+                    }
+                    refreshAllViews()
+                }
+            }
+        )
+
+        vaultItemsAdapter = DoubtAdapter(
+            onCopySession = {},
+            onShareAllSession = {},
+            onClearSession = {},
+            onItemClick = { item -> showEditDialog(item) },
+            onThumbnailClick = { item ->
+                ImageViewerDialog.show(this, item) { shareDoubt(it) }
+            },
+            onShareClick = { item -> shareDoubt(item) },
+            onSetSolved = { item, solved -> repository.setSolved(item.id, solved) },
+            onMoveClick = { item -> showMoveToSessionDialog(item) },
+            onDeleteClick = { item -> confirmDelete(item) },
+            onDoubtNoteClick = { item -> showEditDialog(item, focusDoubtNote = true) },
+            onSaveToVaultClick = { item ->
+                VaultDialogs.showSaveToVaultPicker(this, vaultRepo, repository, item)
+            },
+            onRemoveFromVaultClick = { item ->
+                repository.removeFromVault(item.id)
+                Toast.makeText(this, "Removed from Vault (kept in Recent)", Toast.LENGTH_SHORT).show()
+            },
+            showVaultBadge = false
+        )
+
+        val vaultSwipeCallback = DoubtSwipeCallback(
+            context = this,
+            getRowAt = { pos ->
+                if (binding.rvVault.adapter === vaultItemsAdapter && pos in 0 until vaultItemsAdapter.itemCount) {
+                    vaultItemsAdapter.currentList[pos]
+                } else {
+                    null
+                }
+            },
+            onToggleSolved = { item ->
+                repository.setSolved(item.id, !item.isEffectivelySolved)
+            },
+            onSaveToVault = { item ->
+                VaultDialogs.showSaveToVaultPicker(this, vaultRepo, repository, item)
+            }
+        )
+        vaultItemsSwipeHelper = ItemTouchHelper(vaultSwipeCallback)
+        vaultItemsSwipeHelper.attachToRecyclerView(binding.rvVault)
+
+        binding.rvVault.layoutManager = LinearLayoutManager(this)
+        binding.rvVault.adapter = vaultFolderAdapter
+        binding.rvVault.edgeEffectFactory = BounceEdgeEffectFactory()
+    }
+
+    private fun setupTopBarAndSearch() {
+        binding.btnSearchToggle.setOnClickListener {
+            expandSearchBar()
+        }
+
+        binding.btnSearchClear.setOnClickListener {
+            val currentText = binding.etSearch.text?.toString().orEmpty()
+            if (currentText.isNotEmpty()) {
+                binding.etSearch.setText("")
+            } else {
+                collapseSearchBar()
+            }
+        }
+
+        binding.etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) {
-                val raw = s?.toString().orEmpty()
-                binding.btnClearSessionPrefix.visibility = if (raw.isBlank()) View.GONE else View.VISIBLE
-                if (!isUpdatingPrefixUi) {
-                    sessionPrefs.sessionNamePrefix = raw
-                }
+                searchQuery = s?.toString()?.trim().orEmpty()
+                refreshAllViews()
             }
         })
-        binding.btnClearSessionPrefix.setOnClickListener {
-            sessionPrefs.clearSessionNamePrefix()
-            syncPrefixInputUi("")
-        }
-
-        binding.chipGroupFilter.setOnCheckedStateChangeListener { _, checkedIds ->
-            val checkedId = checkedIds.firstOrNull() ?: R.id.chipFilterAll
-            currentFilter = when (checkedId) {
-                R.id.chipFilterSkipped -> DoubtFilter.SKIPPED_OR
-                R.id.chipFilterDoubts -> DoubtFilter.DOUBTS
-                R.id.chipFilterSolved -> DoubtFilter.SOLVED
-                else -> DoubtFilter.ALL
-            }
-            refreshDoubts()
-        }
 
         binding.btnExportAll.setOnClickListener {
             showExportDialog()
@@ -216,15 +394,254 @@ class MainActivity : AppCompatActivity() {
                     if (removed > 0) {
                         Toast.makeText(
                             this,
-                            "Cleaned up $removed old doubt(s)",
+                            "Cleaned up $removed old doubt(s) (Vaulted items kept safe)",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
                 }
             )
         }
+    }
 
-        binding.btnNewSession.setOnClickListener {
+    private fun expandSearchBar() {
+        if (isSearchExpanded) return
+        isSearchExpanded = true
+        val searchView = binding.layoutSearchExpanded
+        val defaultBar = binding.layoutTopBarDefault
+
+        searchView.visibility = View.VISIBLE
+        if (MotionTokens.isReducedMotion(this)) {
+            defaultBar.visibility = View.INVISIBLE
+            searchView.alpha = 1f
+            searchView.scaleX = 1f
+            focusSearchInput()
+            return
+        }
+
+        searchView.pivotX = searchView.width.toFloat().takeIf { it > 0f } ?: 1000f
+        searchView.scaleX = 0.25f
+        searchView.alpha = 0f
+        MotionTokens.springFade(defaultBar, 0f) {
+            if (isSearchExpanded) defaultBar.visibility = View.INVISIBLE
+        }
+        MotionTokens.springFade(searchView, 1f)
+        MotionTokens.springTo(
+            view = searchView,
+            property = DynamicAnimation.SCALE_X,
+            finalValue = 1f,
+            stiffness = MotionTokens.SPATIAL_STIFFNESS,
+            dampingRatio = MotionTokens.SPATIAL_DAMPING
+        )
+        focusSearchInput()
+    }
+
+    private fun collapseSearchBar() {
+        if (!isSearchExpanded) return
+        isSearchExpanded = false
+        val searchView = binding.layoutSearchExpanded
+        val defaultBar = binding.layoutTopBarDefault
+
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.hideSoftInputFromWindow(binding.etSearch.windowToken, 0)
+        binding.etSearch.clearFocus()
+        if (binding.etSearch.text?.isNotEmpty() == true) {
+            binding.etSearch.setText("")
+        }
+        searchQuery = ""
+        refreshAllViews()
+
+        defaultBar.visibility = View.VISIBLE
+        if (MotionTokens.isReducedMotion(this)) {
+            defaultBar.alpha = 1f
+            searchView.visibility = View.GONE
+            return
+        }
+
+        MotionTokens.springFade(defaultBar, 1f)
+        MotionTokens.springFade(searchView, 0f) {
+            if (!isSearchExpanded) searchView.visibility = View.GONE
+        }
+        MotionTokens.springTo(
+            view = searchView,
+            property = DynamicAnimation.SCALE_X,
+            finalValue = 0.35f,
+            stiffness = MotionTokens.SNAPPY_STIFFNESS,
+            dampingRatio = MotionTokens.SNAPPY_DAMPING
+        )
+    }
+
+    private fun focusSearchInput() {
+        binding.etSearch.requestFocus()
+        binding.etSearch.post {
+            if (isSearchExpanded) {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                imm.showSoftInput(binding.etSearch, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
+    }
+
+    private fun setupSegmentedSwitch() {
+        binding.layoutSegmentedSwitch.post {
+            positionSegmentIndicator(animate = false)
+        }
+        binding.layoutSegmentedSwitch.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            positionSegmentIndicator(animate = false)
+        }
+
+        binding.tabRecent.setOnClickListener {
+            switchTab(MainTab.RECENT)
+        }
+        binding.tabVault.setOnClickListener {
+            switchTab(MainTab.VAULT)
+        }
+    }
+
+    private fun switchTab(tab: MainTab) {
+        if (currentTab == tab) return
+        currentTab = tab
+        positionSegmentIndicator(animate = true)
+
+        val primaryText = ContextCompat.getColor(this, R.color.on_primary_container)
+        val secondaryText = ContextCompat.getColor(this, R.color.text_secondary)
+        if (tab == MainTab.RECENT) {
+            binding.tabRecent.setTextColor(primaryText)
+            binding.tabVault.setTextColor(secondaryText)
+            binding.layoutRecentContainer.visibility = View.VISIBLE
+            binding.layoutVaultContainer.visibility = View.GONE
+            binding.fabVaultAdd.visibility = View.GONE
+            MotionTokens.popView(binding.tabRecent, 0.94f)
+        } else {
+            binding.tabRecent.setTextColor(secondaryText)
+            binding.tabVault.setTextColor(primaryText)
+            binding.layoutRecentContainer.visibility = View.GONE
+            binding.layoutVaultContainer.visibility = View.VISIBLE
+            binding.fabVaultAdd.visibility = View.VISIBLE
+            MotionTokens.popView(binding.tabVault, 0.94f)
+            MotionTokens.popView(binding.fabVaultAdd, 0.85f)
+            refreshVaultView()
+        }
+    }
+
+    private fun positionSegmentIndicator(animate: Boolean) {
+        val track = binding.layoutSegmentedSwitch
+        val indicator = binding.vSegmentIndicator
+        val innerWidth = track.width - track.paddingStart - track.paddingEnd
+        if (innerWidth <= 0) return
+        val half = innerWidth / 2
+        val lp = indicator.layoutParams
+        if (lp.width != half) {
+            lp.width = half
+            indicator.layoutParams = lp
+        }
+        val targetX = if (currentTab == MainTab.RECENT) 0f else half.toFloat()
+        if (animate) {
+            MotionTokens.springTo(
+                view = indicator,
+                property = DynamicAnimation.TRANSLATION_X,
+                finalValue = targetX,
+                stiffness = MotionTokens.SPATIAL_STIFFNESS,
+                dampingRatio = MotionTokens.SPATIAL_DAMPING
+            )
+        } else {
+            indicator.translationX = targetX
+        }
+    }
+
+    private fun setupFilterChips() {
+        binding.chipGroupFilter.setOnCheckedStateChangeListener { group, checkedIds ->
+            val checkedId = checkedIds.firstOrNull() ?: R.id.chipFilterAll
+            group.findViewById<View>(checkedId)?.let { MotionTokens.popView(it, 0.91f) }
+            currentFilter = when (checkedId) {
+                R.id.chipFilterSkipped -> DoubtFilter.SKIPPED_OR
+                R.id.chipFilterDoubts -> DoubtFilter.DOUBTS
+                R.id.chipFilterSolved -> DoubtFilter.SOLVED
+                else -> DoubtFilter.ALL
+            }
+            refreshDoubts()
+        }
+
+        binding.chipGroupVaultFilter.setOnCheckedStateChangeListener { group, checkedIds ->
+            val checkedId = checkedIds.firstOrNull() ?: R.id.chipVaultAll
+            group.findViewById<View>(checkedId)?.let { MotionTokens.popView(it, 0.91f) }
+            currentVaultFilter = when (checkedId) {
+                R.id.chipVaultSkipped -> DoubtFilter.SKIPPED_OR
+                R.id.chipVaultDoubts -> DoubtFilter.DOUBTS
+                R.id.chipVaultSolved -> DoubtFilter.SOLVED
+                else -> DoubtFilter.ALL
+            }
+            refreshVaultView()
+        }
+    }
+
+    private fun setupVaultChrome() {
+        binding.btnVaultBack.setOnClickListener {
+            navigateVaultUp()
+        }
+
+        binding.btnVaultShareChapter.setOnClickListener {
+            val chapter = vaultRepo.getChapterById(selectedVaultChapterId) ?: return@setOnClickListener
+            val subject = vaultRepo.getSubjectById(selectedVaultSubjectId)
+            val title = if (subject != null) "${subject.name} • ${chapter.name}" else chapter.name
+            val allItems = repository.getDoubtsForVaultChapter(chapter.id, DoubtFilter.ALL)
+            showShareCategoryDialog(allItems, title)
+        }
+
+        binding.btnVaultCopyChapter.setOnClickListener {
+            val chapter = vaultRepo.getChapterById(selectedVaultChapterId) ?: return@setOnClickListener
+            val items = repository.getDoubtsForVaultChapter(chapter.id, currentVaultFilter)
+            if (items.isEmpty()) {
+                Toast.makeText(this, "No items to copy in this chapter", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val text = items.mapIndexed { idx, item ->
+                val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
+                val note = item.content.trim()
+                if (note.isNotBlank()) "${idx + 1}. $label\n$note" else "${idx + 1}. $label"
+            }.joinToString("\n\n")
+            copyText(text, "Copied ${items.size} item(s)")
+        }
+
+        binding.fabVaultAdd.setOnClickListener {
+            MotionTokens.popView(binding.fabVaultAdd, 0.9f)
+            val subject = vaultRepo.getSubjectById(selectedVaultSubjectId)
+            val chapter = vaultRepo.getChapterById(selectedVaultChapterId)
+            when {
+                subject == null -> {
+                    VaultDialogs.showCreateOrRenameSubjectDialog(this, vaultRepo) {
+                        refreshVaultView()
+                    }
+                }
+                chapter == null -> {
+                    VaultDialogs.showCreateOrRenameChapterDialog(this, vaultRepo, subject.id) {
+                        refreshVaultView()
+                    }
+                }
+                else -> {
+                    VaultDialogs.showAddVaultNoteDialog(this, repository, subject, chapter)
+                }
+            }
+        }
+    }
+
+    private fun navigateVaultUp(): Boolean {
+        return when {
+            selectedVaultChapterId != null -> {
+                selectedVaultChapterId = null
+                refreshVaultView()
+                true
+            }
+            selectedVaultSubjectId != null -> {
+                selectedVaultSubjectId = null
+                refreshVaultView()
+                true
+            }
+            else -> false
+        }
+    }
+
+    private fun setupBubbleAndSessionControls() {
+        binding.layoutActiveSessionChip.setOnClickListener {
+            MotionTokens.popView(it, 0.96f)
             val active = sessionPrefs.getActiveSession()
             SessionDialDialog.show(
                 context = this,
@@ -233,10 +650,6 @@ class MainActivity : AppCompatActivity() {
                 initialLabel = active?.label.orEmpty()
             ) { startMs, endMs, label ->
                 val created = sessionPrefs.saveOrUpdateActiveSession(startMs, endMs, label)
-                if (created.label.isNotBlank()) {
-                    sessionPrefs.sessionNamePrefix = created.label
-                    syncPrefixInputUi(created.label)
-                }
                 updateActiveSessionUi()
                 Toast.makeText(
                     this,
@@ -267,35 +680,32 @@ class MainActivity : AppCompatActivity() {
                 updateBubbleStatusUi()
             }
         }
-
-        handleProjectionRequestIntent(intent)
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleProjectionRequestIntent(intent)
-    }
-
-    private fun handleProjectionRequestIntent(intent: Intent?) {
-        if (intent?.getBooleanExtra(EXTRA_REQUEST_PROJECTION, false) == true) {
-            intent.removeExtra(EXTRA_REQUEST_PROJECTION)
-            if (OverlayService.isRunning) {
-                openedForProjectionOnly = true
-                requestMediaProjection(projectionOnly = true)
-            } else {
-                openedForProjectionOnly = false
-                startOverlayFlow()
+    private fun setupBackHandler() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (isSearchExpanded) {
+                    collapseSearchBar()
+                } else if (currentTab == MainTab.VAULT && navigateVaultUp()) {
+                    // Navigated up inside Vault hierarchy
+                } else if (currentTab == MainTab.VAULT) {
+                    switchTab(MainTab.RECENT)
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
             }
-        }
+        })
     }
 
     override fun onStart() {
         super.onStart()
         repository.addListener(repoListener)
+        vaultRepo.addListener(vaultListener)
         sessionPrefs.addListener(sessionPrefsListener)
         OverlayService.addRunningListener(serviceRunningListener)
-        refreshDoubts()
+        refreshAllViews()
         updateBubbleStatusUi()
         updateActiveSessionUi()
     }
@@ -303,59 +713,212 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         repository.removeListener(repoListener)
+        vaultRepo.removeListener(vaultListener)
         sessionPrefs.removeListener(sessionPrefsListener)
         OverlayService.removeRunningListener(serviceRunningListener)
     }
 
     override fun onResume() {
         super.onResume()
-        refreshDoubts()
+        refreshAllViews()
         updateBubbleStatusUi()
         updateActiveSessionUi()
     }
 
     override fun onDestroy() {
         dialogThumbExecutor.shutdownNow()
-        adapter.shutdown()
+        recentAdapter.shutdown()
+        vaultItemsAdapter.shutdown()
         super.onDestroy()
     }
 
-    private fun syncPrefixInputUi(value: String) {
-        val current = binding.etSessionPrefix.text?.toString().orEmpty()
-        if (current != value) {
-            isUpdatingPrefixUi = true
-            binding.etSessionPrefix.setText(value)
-            binding.etSessionPrefix.setSelection(value.length)
-            isUpdatingPrefixUi = false
+    private fun refreshAllViews() {
+        refreshDoubts()
+        if (currentTab == MainTab.VAULT) {
+            refreshVaultView()
         }
-        binding.btnClearSessionPrefix.visibility = if (value.isBlank()) View.GONE else View.VISIBLE
+    }
+
+    private fun matchesSearch(item: DoubtItem, rawQuery: String): Boolean {
+        if (rawQuery.isBlank()) return true
+        val q = rawQuery.lowercase()
+        val vaultSubName = vaultRepo.getSubjectById(item.vaultSubjectId)?.name.orEmpty()
+        val vaultChName = vaultRepo.getChapterById(item.vaultChapterId)?.name.orEmpty()
+        return item.title.lowercase().contains(q) ||
+            item.questionLabel.orEmpty().lowercase().contains(q) ||
+            item.content.lowercase().contains(q) ||
+            item.subject.lowercase().contains(q) ||
+            item.sessionLabel.lowercase().contains(q) ||
+            vaultSubName.lowercase().contains(q) ||
+            vaultChName.lowercase().contains(q)
     }
 
     private fun refreshDoubts() {
-        val groups = repository.getDayGroups(currentFilter)
-        adapter.submitGroups(groups)
+        val query = searchQuery
+        val groups = repository.getDayGroups(
+            filter = currentFilter,
+            extraPredicate = if (query.isNotBlank()) { item -> matchesSearch(item, query) } else null
+        )
+        recentAdapter.submitGroups(groups)
         binding.layoutEmpty.visibility = if (groups.isEmpty()) View.VISIBLE else View.GONE
         if (groups.isEmpty()) {
-            when (currentFilter) {
-                DoubtFilter.ALL -> {
+            when {
+                query.isNotBlank() -> {
+                    binding.tvEmptyTitle.text = "No matches for \"$query\""
+                    binding.tvEmptySubtitle.text = "Try searching another doubt note, title, subject, or chapter."
+                }
+                currentFilter == DoubtFilter.ALL -> {
                     binding.tvEmptyTitle.text = getString(R.string.empty_title)
                     binding.tvEmptySubtitle.text = getString(R.string.empty_subtitle)
                 }
-                DoubtFilter.SKIPPED_OR -> {
+                currentFilter == DoubtFilter.SKIPPED_OR -> {
                     binding.tvEmptyTitle.text = "No skipped (OR) questions"
                     binding.tvEmptySubtitle.text = "Double-tap the floating bubble to silently capture an OR question."
                 }
-                DoubtFilter.DOUBTS -> {
+                currentFilter == DoubtFilter.DOUBTS -> {
                     binding.tvEmptyTitle.text = "No doubts in this filter"
-                    binding.tvEmptySubtitle.text = "Single-tap the bubble and pick Doubt or Note to log one."
+                    binding.tvEmptySubtitle.text = "Single-tap the bubble or hold for the arc wheel to capture one."
                 }
-                DoubtFilter.SOLVED -> {
+                else -> {
                     binding.tvEmptyTitle.text = "Nothing marked solved yet"
-                    binding.tvEmptySubtitle.text = "Check off questions as you review them to track progress."
+                    binding.tvEmptySubtitle.text = "Swipe right on any card to mark it solved."
                 }
             }
         }
         binding.btnExportAll.isEnabled = repository.getDayGroups(DoubtFilter.ALL).isNotEmpty()
+    }
+
+    private fun refreshVaultView() {
+        val query = searchQuery.lowercase()
+        val subject = vaultRepo.getSubjectById(selectedVaultSubjectId)
+        val chapter = vaultRepo.getChapterById(selectedVaultChapterId)
+
+        if (subject == null) {
+            selectedVaultSubjectId = null
+            selectedVaultChapterId = null
+        } else if (chapter == null) {
+            selectedVaultChapterId = null
+        }
+
+        when {
+            subject == null -> {
+                // Level 1: Subjects List
+                binding.layoutVaultHeader.visibility = View.GONE
+                binding.scrollVaultFilters.visibility = View.GONE
+                binding.fabVaultAdd.text = "New Subject"
+                if (binding.rvVault.adapter !== vaultFolderAdapter) {
+                    binding.rvVault.adapter = vaultFolderAdapter
+                }
+                val allSubjects = vaultRepo.getSubjects()
+                val rows = allSubjects.mapNotNull { s ->
+                    val chapters = vaultRepo.getChapters(s.id)
+                    val (solved, total) = repository.getSubjectStats(s.id)
+                    if (query.isNotBlank()) {
+                        val nameHit = s.name.lowercase().contains(query)
+                        val chHit = chapters.any { it.name.lowercase().contains(query) }
+                        val itemHit = repository.getAllDoubts().any {
+                            it.isVaulted && it.vaultSubjectId == s.id && matchesSearch(it, searchQuery)
+                        }
+                        if (!nameHit && !chHit && !itemHit) return@mapNotNull null
+                    }
+                    VaultAdapter.VaultRow.SubjectRow(
+                        subject = s,
+                        chapterCount = chapters.size,
+                        solvedCount = solved,
+                        totalCount = total
+                    )
+                }
+                vaultFolderAdapter.submitList(rows)
+                binding.layoutVaultEmpty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+                binding.tvVaultEmptyTitle.text = if (query.isNotBlank()) {
+                    "No Vault matches for \"$searchQuery\""
+                } else {
+                    getString(R.string.vault_empty_subjects_title)
+                }
+                binding.tvVaultEmptySubtitle.text = if (query.isNotBlank()) {
+                    "Try another keyword or clear search."
+                } else {
+                    getString(R.string.vault_empty_subjects_subtitle)
+                }
+            }
+            chapter == null -> {
+                // Level 2: Chapters inside Subject
+                binding.layoutVaultHeader.visibility = View.VISIBLE
+                binding.tvVaultHeaderTitle.text = subject.name
+                val (subSolved, subTotal) = repository.getSubjectStats(subject.id)
+                binding.tvVaultHeaderSubtitle.visibility = View.VISIBLE
+                binding.tvVaultHeaderSubtitle.text = "$subSolved/$subTotal solved"
+                binding.btnVaultShareChapter.visibility = View.GONE
+                binding.btnVaultCopyChapter.visibility = View.GONE
+                binding.scrollVaultFilters.visibility = View.GONE
+                binding.fabVaultAdd.text = "New Chapter"
+                if (binding.rvVault.adapter !== vaultFolderAdapter) {
+                    binding.rvVault.adapter = vaultFolderAdapter
+                }
+
+                val chapters = vaultRepo.getChapters(subject.id)
+                val rows = chapters.mapNotNull { ch ->
+                    val chItems = repository.getDoubtsForVaultChapter(ch.id, DoubtFilter.ALL)
+                    if (query.isNotBlank()) {
+                        val nameHit = ch.name.lowercase().contains(query)
+                        val itemHit = chItems.any { matchesSearch(it, searchQuery) }
+                        if (!nameHit && !itemHit) return@mapNotNull null
+                    }
+                    VaultAdapter.VaultRow.ChapterRow(
+                        chapter = ch,
+                        accentColorHex = subject.colorHex,
+                        solvedCount = chItems.count { it.isEffectivelySolved },
+                        totalCount = chItems.size,
+                        orCount = chItems.count { it.category == DoubtItem.CATEGORY_SKIPPED_OR },
+                        doubtCount = chItems.count { it.category == DoubtItem.CATEGORY_DOUBT }
+                    )
+                }
+                vaultFolderAdapter.submitList(rows)
+                binding.layoutVaultEmpty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+                binding.tvVaultEmptyTitle.text = if (query.isNotBlank()) {
+                    "No chapters matching \"$searchQuery\""
+                } else {
+                    getString(R.string.vault_empty_chapters_title)
+                }
+                binding.tvVaultEmptySubtitle.text = if (query.isNotBlank()) {
+                    "Try another keyword or clear search."
+                } else {
+                    getString(R.string.vault_empty_chapters_subtitle)
+                }
+            }
+            else -> {
+                // Level 3: Items inside Chapter
+                binding.layoutVaultHeader.visibility = View.VISIBLE
+                binding.tvVaultHeaderTitle.text = chapter.name
+                binding.tvVaultHeaderSubtitle.visibility = View.VISIBLE
+                binding.tvVaultHeaderSubtitle.text = subject.name
+                binding.btnVaultShareChapter.visibility = View.VISIBLE
+                binding.btnVaultCopyChapter.visibility = View.VISIBLE
+                binding.scrollVaultFilters.visibility = View.VISIBLE
+                binding.fabVaultAdd.text = "Add Note"
+                if (binding.rvVault.adapter !== vaultItemsAdapter) {
+                    binding.rvVault.adapter = vaultItemsAdapter
+                }
+
+                val items = repository.getDoubtsForVaultChapter(
+                    chapterId = chapter.id,
+                    filter = currentVaultFilter,
+                    extraPredicate = if (searchQuery.isNotBlank()) { item -> matchesSearch(item, searchQuery) } else null
+                )
+                vaultItemsAdapter.submitFlatItems(items)
+                binding.layoutVaultEmpty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+                binding.tvVaultEmptyTitle.text = if (searchQuery.isNotBlank()) {
+                    "No matches for \"$searchQuery\""
+                } else {
+                    getString(R.string.vault_empty_items_title)
+                }
+                binding.tvVaultEmptySubtitle.text = if (searchQuery.isNotBlank()) {
+                    "Clear search or switch filter chips."
+                } else {
+                    getString(R.string.vault_empty_items_subtitle)
+                }
+            }
+        }
     }
 
     private fun updateBubbleStatusUi() {
@@ -363,8 +926,8 @@ class MainActivity : AppCompatActivity() {
         val hasProjection = OverlayService.hasActiveProjection
         binding.switchBubble.isChecked = running
         binding.tvBubbleStatus.text = when {
-            running && hasProjection -> "Active • Private capture ready"
-            running -> "Active • Capture off (notes only)"
+            running && hasProjection -> "Active • Capture ready"
+            running -> "Active • Notes only"
             else -> getString(R.string.bubble_status_inactive)
         }
         val dotColorRes = when {
@@ -382,11 +945,9 @@ class MainActivity : AppCompatActivity() {
         if (active != null) {
             binding.tvMainActiveSession.text = sessionPrefs.formatStripSummary(active)
             binding.btnMainResetSession.visibility = View.VISIBLE
-            binding.btnNewSession.text = "Edit Session"
         } else {
             binding.tvMainActiveSession.text = getString(R.string.no_time_set)
             binding.btnMainResetSession.visibility = View.GONE
-            binding.btnNewSession.text = getString(R.string.new_session)
         }
     }
 
@@ -400,29 +961,73 @@ class MainActivity : AppCompatActivity() {
         copyText(plainDoubts, "Copied $count ${if (count == 1) "item" else "items"}")
 
         if (sessionPrefs.askToClearAfterCopyAll) {
-            MaterialAlertDialogBuilder(this)
-                .setTitle("Clear Copied Session?")
-                .setMessage("Remove all $count item(s) from \"${session.title}\"?")
-                .setPositiveButton("Clear") { _, _ ->
-                    repository.deleteSessionDoubts(session.dateIso, session.sessionId)
-                    Toast.makeText(this, "Session cleared", Toast.LENGTH_SHORT).show()
-                }
-                .setNegativeButton("Keep", null)
-                .show()
+            val vaultedCount = repository.countVaultedInSession(session.dateIso, session.sessionId)
+            if (vaultedCount > 0) {
+                val nonVaulted = (count - vaultedCount).coerceAtLeast(0)
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Clear Copied Session?")
+                    .setMessage("$vaultedCount item(s) are saved in your Vault. Clear only non-vaulted items ($nonVaulted) or delete everything?")
+                    .setPositiveButton("Keep Vaulted") { _, _ ->
+                        repository.deleteSessionDoubts(session.dateIso, session.sessionId, skipVaulted = true)
+                        Toast.makeText(this, "Cleared $nonVaulted item(s) • Vaulted kept safe", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNeutralButton("Delete All") { _, _ ->
+                        repository.deleteSessionDoubts(session.dateIso, session.sessionId, skipVaulted = false)
+                        Toast.makeText(this, "Session cleared", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("Keep", null)
+                    .show()
+            } else {
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Clear Copied Session?")
+                    .setMessage("Remove all $count item(s) from \"${session.title}\"?")
+                    .setPositiveButton("Clear") { _, _ ->
+                        repository.deleteSessionDoubts(session.dateIso, session.sessionId)
+                        Toast.makeText(this, "Session cleared", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("Keep", null)
+                    .show()
+            }
         }
     }
 
     private fun confirmClearSession(session: SessionGroup) {
         val count = session.doubts.size
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Clear Section?")
-            .setMessage("Delete $count item(s) in \"${session.title}\"? Other sessions will not be affected.")
-            .setPositiveButton("Clear") { _, _ ->
-                repository.deleteSessionDoubts(session.dateIso, session.sessionId)
-                Toast.makeText(this, "Cleared $count item(s)", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        val vaultedCount = repository.countVaultedInSession(session.dateIso, session.sessionId)
+        if (vaultedCount > 0) {
+            val nonVaulted = (count - vaultedCount).coerceAtLeast(0)
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Clear Section?")
+                .setMessage("$vaultedCount of $count item(s) are saved in your Vault. Keep vaulted items safe?")
+                .setPositiveButton("Keep Vaulted ($nonVaulted)") { _, _ ->
+                    val removed = repository.deleteSessionDoubts(
+                        session.dateIso,
+                        session.sessionId,
+                        skipVaulted = true
+                    )
+                    Toast.makeText(this, "Cleared $removed item(s) • $vaultedCount kept in Vault", Toast.LENGTH_SHORT).show()
+                }
+                .setNeutralButton("Delete All ($count)") { _, _ ->
+                    repository.deleteSessionDoubts(
+                        session.dateIso,
+                        session.sessionId,
+                        skipVaulted = false
+                    )
+                    Toast.makeText(this, "Cleared $count item(s)", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        } else {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Clear Section?")
+                .setMessage("Delete $count item(s) in \"${session.title}\"? Other sessions will not be affected.")
+                .setPositiveButton("Clear") { _, _ ->
+                    repository.deleteSessionDoubts(session.dateIso, session.sessionId)
+                    Toast.makeText(this, "Cleared $count item(s)", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
     }
 
     private fun showShareSessionFilterDialog(session: SessionGroup) {
@@ -431,7 +1036,11 @@ class MainActivity : AppCompatActivity() {
             ?.sessions
             ?.firstOrNull { it.sectionKey == session.sectionKey }
             ?: session
-        val screenshots = fullSession.doubts.filter { !it.imagePath.isNullOrBlank() }
+        showShareCategoryDialog(fullSession.doubts, fullSession.title)
+    }
+
+    private fun showShareCategoryDialog(allItems: List<DoubtItem>, title: String) {
+        val screenshots = allItems.filter { !it.imagePath.isNullOrBlank() }
         if (screenshots.isEmpty()) {
             Toast.makeText(this, "No screenshot images in this section", Toast.LENGTH_SHORT).show()
             return
@@ -448,7 +1057,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         MaterialAlertDialogBuilder(this)
-            .setTitle("Share All • ${fullSession.title}")
+            .setTitle("Share All • $title")
             .setItems(options) { _, which ->
                 val (selected, emptyLabel) = when (which) {
                     0 -> screenshots to "No screenshot images in this section"
@@ -460,7 +1069,7 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, emptyLabel, Toast.LENGTH_SHORT).show()
                     return@setItems
                 }
-                shareScreenshotItems(selected, fullSession.title)
+                shareScreenshotItems(selected, title)
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -564,9 +1173,7 @@ class MainActivity : AppCompatActivity() {
                 .atZone(ZoneId.systemDefault())
                 .toLocalDate()
                 .toString()
-            val activeLabel = active.label.trim().ifBlank {
-                sessionPrefs.resolveEffectivePrefix(active)
-            }
+            val activeLabel = active.label.trim()
             val key = "id:${active.id}|$activeDateIso"
             seenKeys.add(key)
             targets.add(
@@ -1022,5 +1629,6 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_REQUEST_PROJECTION = "extra_request_projection"
+        const val EXTRA_VAULT_ITEM_ID = "extra_vault_item_id"
     }
 }
