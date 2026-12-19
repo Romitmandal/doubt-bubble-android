@@ -4,9 +4,13 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.core.content.ContextCompat
@@ -62,7 +66,7 @@ object VaultDialogs {
             }
         }
 
-        // Accent color dots
+        // Accent color dots inside 48dp touch wrappers
         binding.layoutAccentColors.visibility = View.VISIBLE
         val dotViews = mutableListOf<Pair<String, View>>()
         val renderDots = {
@@ -86,20 +90,25 @@ object VaultDialogs {
         }
 
         for (hex in VaultRepository.SUBJECT_COLORS) {
-            val dotSize = (32f * density).toInt()
+            val touchSize = (48f * density).toInt()
+            val dotSize = (28f * density).toInt()
             val dot = View(context).apply {
-                layoutParams = LinearLayout.LayoutParams(dotSize, dotSize).apply {
-                    marginEnd = (10f * density).toInt()
-                }
+                layoutParams = FrameLayout.LayoutParams(dotSize, dotSize, Gravity.CENTER)
+            }
+            val wrapper = FrameLayout(context).apply {
+                layoutParams = LinearLayout.LayoutParams(touchSize, touchSize)
+                isClickable = true
+                isFocusable = true
                 contentDescription = "Color $hex"
+                addView(dot)
                 setOnClickListener {
                     selectedColor = hex
                     renderDots()
-                    MotionTokens.popView(this, 0.85f)
+                    MotionTokens.popView(dot, 0.85f)
                 }
             }
             dotViews.add(hex to dot)
-            binding.rowColorDots.addView(dot)
+            binding.rowColorDots.addView(wrapper)
         }
         renderDots()
 
@@ -257,7 +266,7 @@ object VaultDialogs {
         chapter: VaultChapter
     ) {
         val binding = DialogAddVaultNoteBinding.inflate(LayoutInflater.from(context))
-        MaterialAlertDialogBuilder(context)
+        val dialog = MaterialAlertDialogBuilder(context)
             .setTitle("Add Note • ${chapter.name}")
             .setView(binding.root)
             .setPositiveButton("Save") { _, _ ->
@@ -277,7 +286,20 @@ object VaultDialogs {
                 Toast.makeText(context, "Saved to ${subject.name} → ${chapter.name}", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .create()
+
+        dialog.window?.setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        )
+        dialog.setOnShowListener {
+            binding.etVaultNoteContent.requestFocus()
+            binding.etVaultNoteContent.post {
+                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                imm.showSoftInput(binding.etVaultNoteContent, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
+        dialog.show()
     }
 
     private sealed class PickerRow {
@@ -295,11 +317,15 @@ object VaultDialogs {
         vaultRepo: VaultRepository,
         doubtRepo: DoubtRepository,
         item: DoubtItem,
-        onFiled: ((VaultSubject, VaultChapter) -> Unit)? = null
+        onFiled: ((VaultSubject, VaultChapter) -> Unit)? = null,
+        onDismissed: (() -> Unit)? = null
     ) {
         val dialog = BottomSheetDialog(context)
         val binding = DialogSaveToVaultBinding.inflate(LayoutInflater.from(context))
         dialog.setContentView(binding.root)
+        if (onDismissed != null) {
+            dialog.setOnDismissListener { onDismissed() }
+        }
 
         val itemLabel = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
         binding.tvPickerSubtitle.text = "Filing \"$itemLabel\" • immune to auto-delete"
@@ -404,12 +430,23 @@ object VaultDialogs {
                         b.root.setOnClickListener(null)
                     }
                     is PickerRow.ChapterChoice -> {
+                        val color = parseColorSafe(row.subject.colorHex, Color.parseColor("#A78BFA"))
                         b.root.setPadding((28 * density).toInt(), (4 * density).toInt(), (10 * density).toInt(), (4 * density).toInt())
-                        b.root.setBackgroundResource(android.R.color.transparent)
-                        b.vPickerColorDot.visibility = View.GONE
+                        val outValue = android.util.TypedValue()
+                        context.theme.resolveAttribute(android.R.attr.selectableItemBackground, outValue, true)
+                        b.root.setBackgroundResource(outValue.resourceId)
+                        b.vPickerColorDot.visibility = if (row.isLastUsed) View.VISIBLE else View.GONE
+                        if (row.isLastUsed) {
+                            b.vPickerColorDot.backgroundTintList = android.content.res.ColorStateList.valueOf(color)
+                        }
                         b.tvPickerRowTitle.text = "↳  ${row.chapter.name}"
-                        b.tvPickerRowTitle.setTypeface(null, Typeface.NORMAL)
-                        b.tvPickerRowTitle.setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+                        b.tvPickerRowTitle.setTypeface(null, if (row.isLastUsed) Typeface.BOLD else Typeface.NORMAL)
+                        b.tvPickerRowTitle.setTextColor(
+                            ContextCompat.getColor(
+                                context,
+                                if (row.isLastUsed) R.color.vault_accent else R.color.text_primary
+                            )
+                        )
                         b.tvPickerRowBadge.visibility = View.GONE
                         b.btnPickerRowAction.visibility = View.GONE
                         b.root.setOnClickListener { fileInto(row.subject, row.chapter) }

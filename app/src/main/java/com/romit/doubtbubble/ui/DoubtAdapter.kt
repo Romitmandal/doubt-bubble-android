@@ -42,7 +42,9 @@ class DoubtAdapter(
     private val onDoubtNoteClick: (DoubtItem) -> Unit = onItemClick,
     private val onSaveToVaultClick: (DoubtItem) -> Unit = {},
     private val onRemoveFromVaultClick: (DoubtItem) -> Unit = {},
-    private val showVaultBadge: Boolean = true
+    private val showVaultBadge: Boolean = true,
+    private val resolveVaultSubjectName: (String?) -> String? = { null },
+    private val isVaultOrphaned: (DoubtItem) -> Boolean = { false }
 ) : ListAdapter<DoubtAdapter.Row, RecyclerView.ViewHolder>(DIFF_CALLBACK) {
 
     sealed class Row {
@@ -274,7 +276,13 @@ class DoubtAdapter(
         private val binding: ItemDoubtBinding
     ) : RecyclerView.ViewHolder(binding.root) {
 
+        init {
+            MotionTokens.attachPressFeedback(binding.root, 0.975f)
+        }
+
         fun bind(item: DoubtItem) {
+            binding.root.scaleX = 1f
+            binding.root.scaleY = 1f
             val ctx = binding.root.context
             val displayLabel = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
             val isSolved = item.isEffectivelySolved
@@ -308,17 +316,24 @@ class DoubtAdapter(
                 }
             }
 
-            if (item.subject.isNotBlank()) {
+            val displaySubject = if (item.isVaulted) {
+                resolveVaultSubjectName(item.vaultSubjectId)?.takeIf { it.isNotBlank() }
+                    ?: item.subject
+            } else {
+                item.subject
+            }
+            if (displaySubject.isNotBlank()) {
                 binding.tvSubjectBadge.visibility = View.VISIBLE
-                binding.tvSubjectBadge.text = item.subject
+                binding.tvSubjectBadge.text = displaySubject
             } else {
                 binding.tvSubjectBadge.visibility = View.GONE
             }
 
-            binding.tvVaultBadge.visibility = if (showVaultBadge && item.isVaulted) {
-                View.VISIBLE
+            if (showVaultBadge && item.isVaulted) {
+                binding.tvVaultBadge.visibility = View.VISIBLE
+                binding.tvVaultBadge.text = if (isVaultOrphaned(item)) "Vault (Unfiled)" else "Vault"
             } else {
-                View.GONE
+                binding.tvVaultBadge.visibility = View.GONE
             }
 
             binding.cbSolved.setOnCheckedChangeListener(null)
@@ -388,7 +403,6 @@ class DoubtAdapter(
             binding.tvTimestamp.text = formattedTime
 
             binding.root.setOnClickListener { onItemClick(item) }
-            MotionTokens.attachPressFeedback(binding.root, 0.975f)
             binding.btnShare.setOnClickListener { onShareClick(item) }
             binding.btnMore.setOnClickListener { anchor ->
                 val popup = PopupMenu(anchor.context, anchor)

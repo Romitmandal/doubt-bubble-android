@@ -10,6 +10,8 @@ import android.graphics.Typeface
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.View
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.dynamicanimation.animation.FloatPropertyCompat
 import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.dynamicanimation.animation.SpringForce
@@ -59,12 +61,13 @@ class RadialArcMenuView(context: Context) : View(context) {
     }
 
     private val density = resources.displayMetrics.density
-    private val scaledDensity = resources.displayMetrics.scaledDensity
     private val dp = { v: Float -> v * density }
 
     private val actions = ArcAction.entries
     private val nodeScales = FloatArray(actions.size) { 1f }
     private val nodeScaleSprings = arrayOfNulls<SpringAnimation>(actions.size)
+    private val nodeCx = FloatArray(actions.size)
+    private val nodeCy = FloatArray(actions.size)
     private val screenLoc = IntArray(2)
 
     private var anchorX = 0f
@@ -75,13 +78,17 @@ class RadialArcMenuView(context: Context) : View(context) {
     private var pointerX = 0f
     private var pointerY = 0f
     private var hasPointer = false
+    private var hasPendingPointer = false
+    private var pendingRawX = 0f
+    private var pendingRawY = 0f
 
     private var expansionSpring: SpringAnimation? = null
 
     private val orbitRadius = dp(92f)
     private val nodeRadius = dp(24f)
+    private val activeNodeScale = 1.24f
     private val deadZoneRadius = dp(38f)
-    private val maxSelectRadius = dp(175f)
+    private val maxSelectRadius = dp(185f)
 
     // Paints
     private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -124,11 +131,12 @@ class RadialArcMenuView(context: Context) : View(context) {
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
+    // Use density (not unbounded scaledDensity) so node labels stay cleanly inside 24dp circles.
     private val labelTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#ECEFF4")
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        textSize = 10.5f * scaledDensity
+        textSize = 9.5f * density
     }
     private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#EB12161E")
@@ -142,7 +150,7 @@ class RadialArcMenuView(context: Context) : View(context) {
         color = Color.parseColor("#ECEFF4")
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        textSize = 12f * scaledDensity
+        textSize = 12f * density
     }
 
     private val trackRect = RectF()
@@ -157,48 +165,68 @@ class RadialArcMenuView(context: Context) : View(context) {
         }
     }
 
-    fun showAt(bubbleCenterScreenX: Float, bubbleCenterScreenY: Float, fanToRight: Boolean) {
+    fun showAt(
+        bubbleCenterScreenX: Float,
+        bubbleCenterScreenY: Float,
+        fanToRight: Boolean,
+        preservePointer: Boolean = false
+    ) {
         getLocationOnScreen(screenLoc)
         anchorX = bubbleCenterScreenX - screenLoc[0]
         anchorY = bubbleCenterScreenY - screenLoc[1]
         fanRight = fanToRight
-        activeIndex = -1
-        hasPointer = false
-        for (i in actions.indices) {
-            nodeScaleSprings[i]?.cancel()
-            nodeScales[i] = 1f
+        if (!preservePointer) {
+            activeIndex = -1
+            hasPointer = false
+            hasPendingPointer = false
+            for (i in actions.indices) {
+                nodeScaleSprings[i]?.cancel()
+                nodeScales[i] = 1f
+            }
         }
         visibility = VISIBLE
+        recomputeNodeCenters(1f)
 
         if (MotionTokens.isReducedMotion(context)) {
             expansion = 1f
+            if (preservePointer && hasPendingPointer) {
+                updatePointer(pendingRawX, pendingRawY)
+            }
             invalidate()
         } else {
-            expansion = 0.05f
-            val spring = expansionSpring ?: SpringAnimation(this, expansionProp).apply {
-                this.spring = SpringForce().apply {
-                    stiffness = MotionTokens.SPATIAL_STIFFNESS
-                    dampingRatio = MotionTokens.SPATIAL_DAMPING
+            if (!preservePointer || expansion <= 0.01f) {
+                expansion = 0.05f
+                val spring = expansionSpring ?: SpringAnimation(this, expansionProp).apply {
+                    this.spring = SpringForce().apply {
+                        stiffness = MotionTokens.SPATIAL_STIFFNESS
+                        dampingRatio = MotionTokens.SPATIAL_DAMPING
+                    }
+                    expansionSpring = this
                 }
-                expansionSpring = this
+                spring.cancel()
+                spring.animateToFinalPosition(100f)
             }
-            spring.cancel()
-            spring.animateToFinalPosition(100f)
+            if (preservePointer && hasPendingPointer) {
+                updatePointer(pendingRawX, pendingRawY)
+            }
         }
     }
 
-    fun updateAnchorWindowOffset(bubbleCenterScreenX: Float, bubbleCenterScreenY: Float) {
-        getLocationOnScreen(screenLoc)
-        anchorX = bubbleCenterScreenX - screenLoc[0]
-        anchorY = bubbleCenterScreenY - screenLoc[1]
-    }
-
     fun updatePointer(rawX: Float, rawY: Float) {
+        pendingRawX = rawX
+        pendingRawY = rawY
+        hasPendingPointer = true
+
+        if (!isLaidOut || width <= 0 || height <= 0) {
+            return
+        }
+
         getLocationOnScreen(screenLoc)
         pointerX = rawX - screenLoc[0]
         pointerY = rawY - screenLoc[1]
         hasPointer = true
 
+        recomputeNodeCenters(1f)
         val dx = pointerX - anchorX
         val dy = pointerY - anchorY
         val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
@@ -208,9 +236,11 @@ class RadialArcMenuView(context: Context) : View(context) {
         } else {
             val pointerDeg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
             var bestIdx = -1
-            var bestDelta = 42f
+            var bestDelta = 44f
             for (i in actions.indices) {
-                val nodeDeg = angleForIndex(i)
+                val nDx = nodeCx[i] - anchorX
+                val nDy = nodeCy[i] - anchorY
+                val nodeDeg = Math.toDegrees(atan2(nDy.toDouble(), nDx.toDouble())).toFloat()
                 val delta = abs(shortestAngleDelta(pointerDeg, nodeDeg))
                 if (delta < bestDelta) {
                     bestDelta = delta
@@ -225,7 +255,7 @@ class RadialArcMenuView(context: Context) : View(context) {
             activeIndex = nextIndex
             if (prev >= 0) animateNodeScale(prev, 1f)
             if (nextIndex >= 0) {
-                animateNodeScale(nextIndex, 1.24f)
+                animateNodeScale(nextIndex, activeNodeScale)
                 val haptic = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                     HapticFeedbackConstants.CLOCK_TICK
                 } else {
@@ -247,6 +277,7 @@ class RadialArcMenuView(context: Context) : View(context) {
         cancelAnimations()
         activeIndex = -1
         hasPointer = false
+        hasPendingPointer = false
         expansion = 0f
         for (i in nodeScales.indices) nodeScales[i] = 1f
         visibility = GONE
@@ -257,6 +288,64 @@ class RadialArcMenuView(context: Context) : View(context) {
         expansionSpring?.cancel()
         for (i in nodeScaleSprings.indices) {
             nodeScaleSprings[i]?.cancel()
+        }
+    }
+
+    private fun safeInsets(): RectF {
+        val rootInsets = ViewCompat.getRootWindowInsets(this)
+            ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        val top = rootInsets?.top?.toFloat()?.takeIf { it > 0f } ?: dp(32f)
+        val bottom = rootInsets?.bottom?.toFloat()?.takeIf { it > 0f } ?: dp(32f)
+        val left = rootInsets?.left?.toFloat()?.takeIf { it > 0f } ?: dp(12f)
+        val right = rootInsets?.right?.toFloat()?.takeIf { it > 0f } ?: dp(12f)
+        return RectF(left, top, right, bottom)
+    }
+
+    private fun baseStartAndSweep(): Pair<Float, Float> {
+        val insets = safeInsets()
+        val maxNodeExtent = orbitRadius + nodeRadius * activeNodeScale + dp(8f)
+        val nearTop = anchorY - maxNodeExtent < insets.top
+        val nearBottom = anchorY + maxNodeExtent > height - insets.bottom
+
+        // Tilt the 135-degree fan away from top/bottom system bars & camera cutouts.
+        return if (fanRight) {
+            when {
+                nearTop && !nearBottom -> -22f to 135f
+                nearBottom && !nearTop -> -113f to 135f
+                else -> -67.5f to 135f
+            }
+        } else {
+            when {
+                nearTop && !nearBottom -> 67f to 135f
+                nearBottom && !nearTop -> 158f to 135f
+                else -> 112.5f to 135f
+            }
+        }
+    }
+
+    private fun recomputeNodeCenters(scaleFactor: Float) {
+        val insets = safeInsets()
+        val radius = orbitRadius * scaleFactor
+        val (startDeg, sweepDeg) = baseStartAndSweep()
+        val pad = nodeRadius * activeNodeScale + dp(8f)
+        val minX = insets.left + pad
+        val maxX = (width - insets.right - pad).coerceAtLeast(minX)
+        val minY = insets.top + pad
+        val maxY = (height - insets.bottom - pad).coerceAtLeast(minY)
+
+        for (i in actions.indices) {
+            val t = if (actions.size > 1) i.toFloat() / (actions.size - 1).toFloat() else 0.5f
+            val angleDeg = if (fanRight) {
+                startDeg + t * sweepDeg
+            } else {
+                // Reverse ordering so OR stays on top and Vault on bottom on both left and right sides.
+                startDeg + (1f - t) * sweepDeg
+            }
+            val angRad = Math.toRadians(angleDeg.toDouble())
+            val rawCx = anchorX + (cos(angRad) * radius).toFloat()
+            val rawCy = anchorY + (sin(angRad) * radius).toFloat()
+            nodeCx[i] = if (width > 0) rawCx.coerceIn(minX, maxX) else rawCx
+            nodeCy[i] = if (height > 0) rawCy.coerceIn(minY, maxY) else rawCy
         }
     }
 
@@ -286,17 +375,6 @@ class RadialArcMenuView(context: Context) : View(context) {
         anim.animateToFinalPosition(target * 100f)
     }
 
-    private fun angleForIndex(index: Int): Float {
-        // Fan cleanly around the bubble without clipping off-screen edges.
-        // 4 nodes evenly distributed across a 135° half-arc.
-        val t = if (actions.size > 1) index.toFloat() / (actions.size - 1).toFloat() else 0.5f
-        return if (fanRight) {
-            -67.5f + t * 135f
-        } else {
-            -112.5f - t * 135f
-        }
-    }
-
     private fun shortestAngleDelta(a: Float, b: Float): Float {
         var diff = (a - b) % 360f
         if (diff > 180f) diff -= 360f
@@ -308,11 +386,14 @@ class RadialArcMenuView(context: Context) : View(context) {
         super.onDraw(canvas)
         if (expansion <= 0.01f) return
 
+        val insets = safeInsets()
         val clamped = expansion.coerceIn(0f, 1f)
         scrimPaint.alpha = (clamped * 110).toInt()
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrimPaint)
 
+        recomputeNodeCenters(expansion)
         val currentRadius = orbitRadius * expansion
+        val (startAngle, sweepAngle) = baseStartAndSweep()
 
         // Subtle arc rail
         trackRect.set(
@@ -322,8 +403,7 @@ class RadialArcMenuView(context: Context) : View(context) {
             anchorY + currentRadius
         )
         trackPaint.alpha = (clamped * 65).toInt()
-        val startAngle = if (fanRight) -67.5f else 112.5f
-        canvas.drawArc(trackRect, startAngle, 135f, false, trackPaint)
+        canvas.drawArc(trackRect, startAngle, sweepAngle, false, trackPaint)
 
         // Anchor dead-zone ring
         canvas.drawCircle(anchorX, anchorY, dp(28f) * clamped, anchorFillPaint)
@@ -332,22 +412,24 @@ class RadialArcMenuView(context: Context) : View(context) {
         // Optional guide ray when thumb is dragging toward an active node
         if (hasPointer && activeIndex in actions.indices) {
             val action = actions[activeIndex]
-            val angRad = Math.toRadians(angleForIndex(activeIndex).toDouble())
-            val nx = anchorX + (cos(angRad) * currentRadius).toFloat()
-            val ny = anchorY + (sin(angRad) * currentRadius).toFloat()
             rayPaint.color = action.accentColor
             rayPaint.alpha = (clamped * 170).toInt()
-            canvas.drawLine(anchorX, anchorY, nx, ny, rayPaint)
+            canvas.drawLine(anchorX, anchorY, nodeCx[activeIndex], nodeCy[activeIndex], rayPaint)
         }
+
+        var minNodeTop = Float.MAX_VALUE
+        var maxNodeBottom = -Float.MAX_VALUE
 
         // Draw 4 radial action nodes
         for (i in actions.indices) {
             val action = actions[i]
-            val angRad = Math.toRadians(angleForIndex(i).toDouble())
-            val cx = anchorX + (cos(angRad) * currentRadius).toFloat()
-            val cy = anchorY + (sin(angRad) * currentRadius).toFloat()
+            val cx = nodeCx[i]
+            val cy = nodeCy[i]
             val isActive = i == activeIndex
             val r = nodeRadius * nodeScales[i] * clamped.coerceAtLeast(0.25f)
+
+            minNodeTop = minOf(minNodeTop, cy - r)
+            maxNodeBottom = maxOf(maxNodeBottom, cy + r)
 
             if (isActive) {
                 glowPaint.color = action.accentColor
@@ -364,12 +446,19 @@ class RadialArcMenuView(context: Context) : View(context) {
             val iconColor = if (isActive) Color.parseColor("#0E1116") else action.accentColor
             drawActionIcon(canvas, action, cx, cy - dp(4f) * clamped, dp(8.5f) * clamped, iconColor)
 
+            // Shrink-to-fit label inside node circle so large font scales never overflow.
+            val baseLabelSize = (if (isActive) 9.8f else 9.2f) * density
+            labelTextPaint.textSize = baseLabelSize
+            val maxLabelWidth = r * 1.65f
+            val measuredW = labelTextPaint.measureText(action.shortLabel)
+            if (measuredW > maxLabelWidth && measuredW > 0f) {
+                labelTextPaint.textSize = (baseLabelSize * (maxLabelWidth / measuredW)).coerceAtLeast(6.5f * density)
+            }
             labelTextPaint.color = if (isActive) Color.parseColor("#0E1116") else Color.parseColor("#ECEFF4")
-            labelTextPaint.textSize = (if (isActive) 9.8f else 9.2f) * scaledDensity
             canvas.drawText(action.shortLabel, cx, cy + dp(12.5f) * clamped, labelTextPaint)
         }
 
-        // Crisp floating status badge above the bubble showing active action name or "Cancel"
+        // Position floating status pill cleanly clear of ALL nodes (never overlapping OR/Vault).
         val badgeLabel = if (activeIndex in actions.indices) {
             actions[activeIndex].fullLabel
         } else {
@@ -383,8 +472,35 @@ class RadialArcMenuView(context: Context) : View(context) {
         val textW = badgeTextPaint.measureText(badgeLabel)
         val badgeW = textW + dp(28f)
         val badgeH = dp(30f)
-        val badgeCenterX = anchorX.coerceIn(badgeW / 2f + dp(12f), (width - badgeW / 2f - dp(12f)).coerceAtLeast(badgeW / 2f))
-        val badgeTop = (anchorY - dp(68f)).coerceIn(dp(44f), (height - badgeH - dp(24f)).coerceAtLeast(dp(44f)))
+        val clearance = dp(16f)
+
+        val aboveTop = minNodeTop - clearance - badgeH
+        val belowTop = maxNodeBottom + clearance
+        val minAllowedLeft = insets.left + dp(12f)
+        val maxAllowedRight = (width - insets.right - dp(12f)).coerceAtLeast(minAllowedLeft + badgeW)
+
+        val badgeCenterX: Float
+        val badgeTop: Float
+        if (aboveTop >= insets.top + dp(6f)) {
+            badgeTop = aboveTop
+            badgeCenterX = anchorX.coerceIn(minAllowedLeft + badgeW / 2f, maxAllowedRight - badgeW / 2f)
+        } else if (belowTop + badgeH <= height - insets.bottom - dp(6f)) {
+            badgeTop = belowTop
+            badgeCenterX = anchorX.coerceIn(minAllowedLeft + badgeW / 2f, maxAllowedRight - badgeW / 2f)
+        } else {
+            // Cramped vertically (e.g., short landscape screen): place cleanly on opposite side of fan.
+            badgeTop = (anchorY - badgeH / 2f).coerceIn(
+                insets.top + dp(6f),
+                (height - insets.bottom - badgeH - dp(6f)).coerceAtLeast(insets.top + dp(6f))
+            )
+            val desiredCenterX = if (fanRight) {
+                anchorX - dp(42f) - badgeW / 2f
+            } else {
+                anchorX + dp(42f) + badgeW / 2f
+            }
+            badgeCenterX = desiredCenterX.coerceIn(minAllowedLeft + badgeW / 2f, maxAllowedRight - badgeW / 2f)
+        }
+
         badgeRect.set(badgeCenterX - badgeW / 2f, badgeTop, badgeCenterX + badgeW / 2f, badgeTop + badgeH)
 
         badgeStrokePaint.color = badgeAccent
@@ -407,7 +523,6 @@ class RadialArcMenuView(context: Context) : View(context) {
         iconPath.reset()
         when (action) {
             ArcAction.SKIPPED_OR -> {
-                // Skip chevron / arrow (>>)
                 iconPath.moveTo(cx - size * 0.65f, cy - size * 0.65f)
                 iconPath.lineTo(cx, cy)
                 iconPath.lineTo(cx - size * 0.65f, cy + size * 0.65f)
@@ -417,12 +532,10 @@ class RadialArcMenuView(context: Context) : View(context) {
                 canvas.drawPath(iconPath, iconPaint)
             }
             ArcAction.DOUBT -> {
-                // Minimal camera/frame reticle with dot
                 canvas.drawCircle(cx, cy, size * 0.78f, iconPaint)
                 canvas.drawCircle(cx, cy, size * 0.24f, iconPaint)
             }
             ArcAction.NOTE -> {
-                // Minimal pencil / note line
                 iconPath.moveTo(cx - size * 0.65f, cy + size * 0.65f)
                 iconPath.lineTo(cx + size * 0.45f, cy - size * 0.45f)
                 iconPath.moveTo(cx - size * 0.65f, cy + size * 0.65f)
@@ -430,7 +543,6 @@ class RadialArcMenuView(context: Context) : View(context) {
                 canvas.drawPath(iconPath, iconPaint)
             }
             ArcAction.VAULT -> {
-                // Minimal folder outline
                 iconPath.moveTo(cx - size * 0.78f, cy - size * 0.45f)
                 iconPath.lineTo(cx - size * 0.15f, cy - size * 0.45f)
                 iconPath.lineTo(cx + size * 0.1f, cy - size * 0.18f)
