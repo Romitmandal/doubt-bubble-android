@@ -1,10 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/viewerRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/viewer_scrim"
+    android:background="@android:color/transparent"
     android:fitsSystemWindows="true">
+
+    <View
+        android:id="@+id/vViewerScrim"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/viewer_scrim" />
 
     <com.romit.doubtbubble.ui.ZoomableImageView
         android:id="@+id/ivFullImage"
@@ -16,6 +23,7 @@
 
     <!-- Top Dark-Glass Chrome Bar -->
     <LinearLayout
+        android:id="@+id/viewerChromeTop"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="top"
@@ -64,6 +72,7 @@
 
     <!-- Bottom Floating Hint & Dark-Glass Share Pill -->
     <LinearLayout
+        android:id="@+id/viewerChromeBottom"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
