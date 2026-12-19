@@ -27,7 +27,8 @@ class DoubtSwipeCallback(
     private val getRowAt: (position: Int) -> DoubtAdapter.Row?,
     private val onToggleSolved: (DoubtItem) -> Unit,
     private val onSaveToVault: (DoubtItem) -> Unit,
-    private val vaultActionLabel: String = "Vault"
+    private val vaultActionLabel: String = "Vault",
+    private val isSwipeEnabled: () -> Boolean = { true }
 ) : ItemTouchHelper.SimpleCallback(0, ItemTouchHelper.LEFT or ItemTouchHelper.RIGHT) {
 
     private val density = context.resources.displayMetrics.density
@@ -59,6 +60,7 @@ class DoubtSwipeCallback(
         recyclerView: RecyclerView,
         viewHolder: RecyclerView.ViewHolder
     ): Int {
+        if (!isSwipeEnabled()) return 0
         val pos = viewHolder.bindingAdapterPosition
         if (pos == RecyclerView.NO_POSITION) return 0
         return if (getRowAt(pos) is DoubtAdapter.Row.DoubtRow) {

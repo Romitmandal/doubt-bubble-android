@@ -85,71 +85,58 @@
             android:textColor="@color/text_tertiary"
             android:textSize="12sp" />
 
-        <!-- Row 3: Scrollable 48dp touch-target Actions (never clips on narrow screens) -->
-        <HorizontalScrollView
+        <!-- Row 3: Clean Action Row (Share All, Copy All, ⋮ Menu — 48dp touch targets) -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:fillViewport="true"
-            android:overScrollMode="never"
-            android:scrollbars="none">
+            android:gravity="end|center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="8dp"
+            android:paddingEnd="4dp">
 
-            <LinearLayout
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnShareAllSession"
+                style="@style/Widget.Material3.Button.TextButton"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_gravity="end|center_vertical"
-                android:gravity="end|center_vertical"
-                android:orientation="horizontal"
-                android:paddingStart="8dp"
-                android:paddingEnd="6dp">
+                android:layout_height="48dp"
+                android:insetTop="8dp"
+                android:insetBottom="8dp"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
+                android:paddingHorizontal="8dp"
+                android:text="@string/share_all"
+                android:textColor="@color/primary"
+                android:textSize="12sp"
+                app:icon="@drawable/ic_share"
+                app:iconSize="14dp"
+                app:iconTint="@color/primary" />
 
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnShareAllSession"
-                    style="@style/Widget.Material3.Button.TextButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="48dp"
-                    android:insetTop="8dp"
-                    android:insetBottom="8dp"
-                    android:minWidth="48dp"
-                    android:minHeight="48dp"
-                    android:paddingHorizontal="8dp"
-                    android:text="@string/share_all"
-                    android:textColor="@color/primary"
-                    android:textSize="12sp"
-                    app:icon="@drawable/ic_share"
-                    app:iconSize="14dp"
-                    app:iconTint="@color/primary" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnCopySession"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:insetTop="8dp"
+                android:insetBottom="8dp"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
+                android:paddingHorizontal="8dp"
+                android:text="@string/copy_all"
+                android:textColor="@color/primary"
+                android:textSize="12sp"
+                app:icon="@drawable/ic_copy"
+                app:iconSize="14dp"
+                app:iconTint="@color/primary" />
 
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnCopySession"
-                    style="@style/Widget.Material3.Button.TextButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="48dp"
-                    android:insetTop="8dp"
-                    android:insetBottom="8dp"
-                    android:minWidth="48dp"
-                    android:minHeight="48dp"
-                    android:paddingHorizontal="8dp"
-                    android:text="@string/copy_all"
-                    android:textColor="@color/primary"
-                    android:textSize="12sp"
-                    app:icon="@drawable/ic_copy"
-                    app:iconSize="14dp"
-                    app:iconTint="@color/primary" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnClearSession"
-                    style="@style/Widget.Material3.Button.TextButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="48dp"
-                    android:insetTop="8dp"
-                    android:insetBottom="8dp"
-                    android:minWidth="48dp"
-                    android:minHeight="48dp"
-                    android:paddingHorizontal="8dp"
-                    android:text="@string/clear_section"
-                    android:textColor="@color/danger"
-                    android:textSize="12sp" />
-            </LinearLayout>
-        </HorizontalScrollView>
+            <ImageButton
+                android:id="@+id/btnSessionMore"
+                android:layout_width="@dimen/touch_target_min"
+                android:layout_height="@dimen/touch_target_min"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="More session actions"
+                android:padding="12dp"
+                android:src="@drawable/ic_more_vert"
+                app:tint="@color/text_secondary" />
+        </LinearLayout>
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>
