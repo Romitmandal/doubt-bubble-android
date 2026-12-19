@@ -36,16 +36,16 @@ class DoubtAdapter(
     private val onClearSession: (SessionGroup) -> Unit = {},
     private val onSessionMoreClick: (View, SessionGroup) -> Unit = { _, _ -> },
     private val onItemClick: (DoubtItem) -> Unit,
-    private val onThumbnailClick: (DoubtItem) -> Unit,
+    private val onThumbnailClick: (DoubtItem, View) -> Unit,
     private val onShareClick: (DoubtItem) -> Unit,
-    private val onSetSolved: (DoubtItem, Boolean) -> Unit,
+    private val onSetSolved: (DoubtItem, Boolean, View) -> Unit,
     private val onMoveClick: (DoubtItem) -> Unit,
     private val onDeleteClick: (DoubtItem) -> Unit,
     private val onDoubtNoteClick: (DoubtItem) -> Unit = onItemClick,
     private val onSaveToVaultClick: (DoubtItem) -> Unit = {},
     private val onRemoveFromVaultClick: (DoubtItem) -> Unit = {},
     private val onChangeMetaClick: (DoubtItem) -> Unit = {},
-    private val onItemLongClick: (DoubtItem) -> Unit = {},
+    private val onItemLongClick: (DoubtItem, String?) -> Unit = { _, _ -> },
     private val onToggleSelect: (DoubtItem) -> Unit = {},
     private val showVaultBadge: Boolean = true,
     private val resolveVaultSubjectName: (String?) -> String? = { null },
@@ -68,7 +68,9 @@ class DoubtAdapter(
 
         data class DoubtRow(
             val doubt: DoubtItem,
-            val isSelected: Boolean = false
+            val isSelected: Boolean = false,
+            val inSelectionMode: Boolean = false,
+            val sectionKey: String? = null
         ) : Row()
     }
 
@@ -103,14 +105,9 @@ class DoubtAdapter(
     fun setSelectionState(enabled: Boolean, ids: Set<String>) {
         val nextIds = if (enabled) ids.toSet() else emptySet()
         if (selectionMode == enabled && selectedIds == nextIds) return
-        val modeChanged = selectionMode != enabled
         selectionMode = enabled
         selectedIds = nextIds
         rebuildRows()
-        if (modeChanged) {
-            // Ensure checkbox/check-circle chrome updates on all visible DoubtRows immediately
-            notifyDataSetChanged()
-        }
     }
 
     fun shutdown() {
@@ -132,7 +129,9 @@ class DoubtAdapter(
                 latestFlatItems.map { item ->
                     Row.DoubtRow(
                         doubt = item,
-                        isSelected = selectionMode && selectedIds.contains(item.id)
+                        isSelected = selectionMode && selectedIds.contains(item.id),
+                        inSelectionMode = selectionMode,
+                        sectionKey = null
                     )
                 }
             )
@@ -157,7 +156,9 @@ class DoubtAdapter(
                             add(
                                 Row.DoubtRow(
                                     doubt = doubt,
-                                    isSelected = selectionMode && selectedIds.contains(doubt.id)
+                                    isSelected = selectionMode && selectedIds.contains(doubt.id),
+                                    inSelectionMode = selectionMode,
+                                    sectionKey = session.sectionKey
                                 )
                             )
                         }
@@ -244,7 +245,12 @@ class DoubtAdapter(
         when (val row = getItem(position)) {
             is Row.DayHeader -> (holder as DayHeaderViewHolder).bind(row)
             is Row.SessionHeader -> (holder as SessionHeaderViewHolder).bind(row)
-            is Row.DoubtRow -> (holder as DoubtViewHolder).bind(row.doubt, row.isSelected)
+            is Row.DoubtRow -> (holder as DoubtViewHolder).bind(
+                row.doubt,
+                row.isSelected,
+                row.inSelectionMode,
+                row.sectionKey
+            )
         }
     }
 
@@ -326,7 +332,13 @@ class DoubtAdapter(
             MotionTokens.attachPressFeedback(binding.root, 0.975f)
         }
 
-        fun bind(item: DoubtItem, isSelected: Boolean) {
+        fun bind(
+            item: DoubtItem,
+            isSelected: Boolean,
+            inSelectionMode: Boolean,
+            sectionKey: String?
+        ) {
+            MotionTokens.cancelScaleSprings(binding.root)
             binding.root.scaleX = 1f
             binding.root.scaleY = 1f
             val ctx = binding.root.context
@@ -405,7 +417,7 @@ class DoubtAdapter(
             }
 
             // Selection highlight chrome
-            if (selectionMode) {
+            if (inSelectionMode) {
                 binding.cbSolved.visibility = View.GONE
                 binding.cbSolved.setOnCheckedChangeListener(null)
                 binding.layoutSelectCheck.visibility = View.VISIBLE
@@ -433,8 +445,8 @@ class DoubtAdapter(
                 binding.cbSolved.visibility = View.VISIBLE
                 binding.cbSolved.setOnCheckedChangeListener(null)
                 binding.cbSolved.isChecked = isSolved
-                binding.cbSolved.setOnCheckedChangeListener { _, checked ->
-                    onSetSolved(item, checked)
+                binding.cbSolved.setOnCheckedChangeListener { buttonView, checked ->
+                    onSetSolved(item, checked, buttonView)
                 }
                 binding.cardDoubtRoot.strokeColor = ContextCompat.getColor(ctx, R.color.card_stroke)
                 binding.cardDoubtRoot.strokeWidth = density.toInt().coerceAtLeast(1)
@@ -447,7 +459,7 @@ class DoubtAdapter(
                 binding.tvResolvedBadge.visibility = View.VISIBLE
                 binding.tvDoubtTitle.paintFlags =
                     binding.tvDoubtTitle.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
-                binding.root.alpha = if (selectionMode && isSelected) 0.94f else 0.78f
+                binding.root.alpha = if (inSelectionMode && isSelected) 0.94f else 0.78f
             } else {
                 binding.tvResolvedBadge.visibility = View.GONE
                 binding.tvDoubtTitle.paintFlags =
@@ -460,8 +472,8 @@ class DoubtAdapter(
                 binding.cardThumbnail.visibility = View.VISIBLE
                 binding.ivThumbnail.tag = imgPath
                 loadThumbnailAsync(imgPath, binding.ivThumbnail)
-                binding.cardThumbnail.setOnClickListener {
-                    if (selectionMode) onToggleSelect(item) else onThumbnailClick(item)
+                binding.cardThumbnail.setOnClickListener { thumb ->
+                    if (inSelectionMode) onToggleSelect(item) else onThumbnailClick(item, thumb)
                 }
 
                 val notePreview = item.content.trim()
@@ -474,9 +486,9 @@ class DoubtAdapter(
                     binding.tvDoubtNotePreview.text = ""
                     binding.btnEditDoubtNote.text = "Add Doubt"
                 }
-                binding.btnEditDoubtNote.visibility = if (selectionMode) View.GONE else View.VISIBLE
+                binding.btnEditDoubtNote.visibility = if (inSelectionMode) View.GONE else View.VISIBLE
                 binding.btnEditDoubtNote.setOnClickListener {
-                    if (!selectionMode) onDoubtNoteClick(item)
+                    if (!inSelectionMode) onDoubtNoteClick(item)
                 }
                 binding.tvDoubtContent.visibility = View.GONE
             } else {
@@ -508,26 +520,26 @@ class DoubtAdapter(
             binding.tvTimestamp.text = formattedTime
 
             binding.root.setOnClickListener {
-                if (selectionMode) onToggleSelect(item) else onItemClick(item)
+                if (inSelectionMode) onToggleSelect(item) else onItemClick(item)
             }
             binding.root.setOnLongClickListener { v ->
                 v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                if (selectionMode) {
+                if (inSelectionMode) {
                     onToggleSelect(item)
                 } else {
-                    onItemLongClick(item)
+                    onItemLongClick(item, sectionKey)
                 }
                 true
             }
-            binding.btnShare.isEnabled = !selectionMode
-            binding.btnMore.isEnabled = !selectionMode
-            binding.btnShare.alpha = if (selectionMode) 0.35f else 1f
-            binding.btnMore.alpha = if (selectionMode) 0.35f else 1f
+            binding.btnShare.isEnabled = !inSelectionMode
+            binding.btnMore.isEnabled = !inSelectionMode
+            binding.btnShare.alpha = if (inSelectionMode) 0.35f else 1f
+            binding.btnMore.alpha = if (inSelectionMode) 0.35f else 1f
             binding.btnShare.setOnClickListener {
-                if (!selectionMode) onShareClick(item)
+                if (!inSelectionMode) onShareClick(item)
             }
             binding.btnMore.setOnClickListener { anchor ->
-                if (selectionMode) return@setOnClickListener
+                if (inSelectionMode) return@setOnClickListener
                 val popup = PopupMenu(anchor.context, anchor)
                 val editLabel = if (!item.imagePath.isNullOrBlank()) {
                     if (item.content.isBlank()) "Edit / Add Doubt" else "Edit Doubt"
