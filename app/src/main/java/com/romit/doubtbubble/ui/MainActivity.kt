@@ -19,6 +19,8 @@ import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
+import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.widget.ImageView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -37,7 +39,11 @@ import com.romit.doubtbubble.databinding.DialogEditDoubtBinding
 import com.romit.doubtbubble.model.DoubtItem
 import com.romit.doubtbubble.service.OverlayService
 import java.io.File
-import java.time.LocalDate
+import java.time.Instant
+import java.time.ZoneId
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 class MainActivity : AppCompatActivity() {
 
@@ -45,12 +51,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var repository: DoubtRepository
     private lateinit var sessionPrefs: SessionPrefs
     private lateinit var adapter: DoubtAdapter
+    private val dialogThumbExecutor: ExecutorService = Executors.newSingleThreadExecutor()
 
     private var currentFilter: DoubtFilter = DoubtFilter.ALL
     private var pendingStartAfterPermissions = false
     private var pendingProjectionOnly = false
     private var openedForProjectionOnly = false
     private var hasPromptedBatteryThisSession = false
+    private var isUpdatingPrefixUi = false
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -156,25 +164,31 @@ class MainActivity : AppCompatActivity() {
             onShareClick = { item -> shareDoubt(item) },
             onSetSolved = { item, solved -> repository.setSolved(item.id, solved) },
             onMoveClick = { item -> showMoveToSessionDialog(item) },
-            onDeleteClick = { item -> confirmDelete(item) }
+            onDeleteClick = { item -> confirmDelete(item) },
+            onDoubtNoteClick = { item -> showEditDialog(item, focusDoubtNote = true) }
         )
 
         binding.rvDoubts.layoutManager = LinearLayoutManager(this)
         binding.rvDoubts.adapter = adapter
 
-        // Auto-restore the last non-empty sticky session prefix across restarts.
-        val restoredPrefix = sessionPrefs.stickyPrefix
-        if (sessionPrefs.sessionNamePrefix != restoredPrefix) {
-            sessionPrefs.sessionNamePrefix = restoredPrefix
-        }
-        binding.etSessionPrefix.setText(restoredPrefix)
+        // Restore persisted session prefix (may be blank if user explicitly cleared it).
+        val restoredPrefix = sessionPrefs.sessionNamePrefix
+        syncPrefixInputUi(restoredPrefix)
         binding.etSessionPrefix.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) {
-                sessionPrefs.sessionNamePrefix = s?.toString().orEmpty()
+                val raw = s?.toString().orEmpty()
+                binding.btnClearSessionPrefix.visibility = if (raw.isBlank()) View.GONE else View.VISIBLE
+                if (!isUpdatingPrefixUi) {
+                    sessionPrefs.sessionNamePrefix = raw
+                }
             }
         })
+        binding.btnClearSessionPrefix.setOnClickListener {
+            sessionPrefs.clearSessionNamePrefix()
+            syncPrefixInputUi("")
+        }
 
         binding.chipGroupFilter.setOnCheckedStateChangeListener { _, checkedIds ->
             val checkedId = checkedIds.firstOrNull() ?: R.id.chipFilterAll
@@ -219,6 +233,10 @@ class MainActivity : AppCompatActivity() {
                 initialLabel = active?.label.orEmpty()
             ) { startMs, endMs, label ->
                 val created = sessionPrefs.saveOrUpdateActiveSession(startMs, endMs, label)
+                if (created.label.isNotBlank()) {
+                    sessionPrefs.sessionNamePrefix = created.label
+                    syncPrefixInputUi(created.label)
+                }
                 updateActiveSessionUi()
                 Toast.makeText(
                     this,
@@ -297,8 +315,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        dialogThumbExecutor.shutdownNow()
         adapter.shutdown()
         super.onDestroy()
+    }
+
+    private fun syncPrefixInputUi(value: String) {
+        val current = binding.etSessionPrefix.text?.toString().orEmpty()
+        if (current != value) {
+            isUpdatingPrefixUi = true
+            binding.etSessionPrefix.setText(value)
+            binding.etSessionPrefix.setSelection(value.length)
+            isUpdatingPrefixUi = false
+        }
+        binding.btnClearSessionPrefix.visibility = if (value.isBlank()) View.GONE else View.VISIBLE
     }
 
     private fun refreshDoubts() {
@@ -396,7 +426,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showShareSessionFilterDialog(session: SessionGroup) {
-        val screenshots = session.doubts.filter { !it.imagePath.isNullOrBlank() }
+        val fullSession = repository.getDayGroups(DoubtFilter.ALL)
+            .firstOrNull { it.dateIso == session.dateIso }
+            ?.sessions
+            ?.firstOrNull { it.sectionKey == session.sectionKey }
+            ?: session
+        val screenshots = fullSession.doubts.filter { !it.imagePath.isNullOrBlank() }
+        if (screenshots.isEmpty()) {
+            Toast.makeText(this, "No screenshot images in this section", Toast.LENGTH_SHORT).show()
+            return
+        }
         val skippedOr = screenshots.filter { it.category == DoubtItem.CATEGORY_SKIPPED_OR }
         val doubts = screenshots.filter { it.category == DoubtItem.CATEGORY_DOUBT }
         val unsolved = screenshots.filter { !it.isEffectivelySolved }
@@ -409,15 +448,19 @@ class MainActivity : AppCompatActivity() {
         )
 
         MaterialAlertDialogBuilder(this)
-            .setTitle("Share All • ${session.title}")
+            .setTitle("Share All • ${fullSession.title}")
             .setItems(options) { _, which ->
-                val selected = when (which) {
-                    0 -> screenshots
-                    1 -> skippedOr
-                    2 -> doubts
-                    else -> unsolved
+                val (selected, emptyLabel) = when (which) {
+                    0 -> screenshots to "No screenshot images in this section"
+                    1 -> skippedOr to "No Skipped / OR screenshots in this section"
+                    2 -> doubts to "No Doubt screenshots in this section"
+                    else -> unsolved to "No unsolved screenshots in this section"
                 }
-                shareScreenshotItems(selected, session.title)
+                if (selected.isEmpty()) {
+                    Toast.makeText(this, emptyLabel, Toast.LENGTH_SHORT).show()
+                    return@setItems
+                }
+                shareScreenshotItems(selected, fullSession.title)
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -515,18 +558,21 @@ class MainActivity : AppCompatActivity() {
         val targets = mutableListOf<MoveTarget>()
         val seenKeys = mutableSetOf<String>()
         val active = sessionPrefs.getActiveSession()
-        val todayIso = LocalDate.now().toString()
 
         if (active != null && item.sessionId != active.id) {
+            val activeDateIso = Instant.ofEpochMilli(active.startMillis)
+                .atZone(ZoneId.systemDefault())
+                .toLocalDate()
+                .toString()
             val activeLabel = active.label.trim().ifBlank {
                 sessionPrefs.resolveEffectivePrefix(active)
             }
-            val key = "id:${active.id}|$todayIso"
+            val key = "id:${active.id}|$activeDateIso"
             seenKeys.add(key)
             targets.add(
                 MoveTarget(
                     displayLabel = "Active • ${sessionPrefs.formatStripSummary(active)}",
-                    dateIso = todayIso,
+                    dateIso = activeDateIso,
                     sessionId = active.id,
                     sessionLabel = activeLabel,
                     startMillis = active.startMillis,
@@ -783,12 +829,15 @@ class MainActivity : AppCompatActivity() {
         startActivity(Intent.createChooser(intent, subject))
     }
 
-    private fun showEditDialog(item: DoubtItem) {
+    private fun showEditDialog(item: DoubtItem, focusDoubtNote: Boolean = false) {
         val dialogBinding = DialogEditDoubtBinding.inflate(layoutInflater)
         val initialTitle = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
         dialogBinding.etEditTitle.setText(initialTitle)
         dialogBinding.etEditContent.setText(item.content)
         dialogBinding.switchEditResolved.isChecked = item.isEffectivelySolved
+
+        var dialogDismissed = false
+        var dialogBitmap: Bitmap? = null
 
         val screenshotPath = item.imagePath?.takeIf { it.isNotBlank() }
         if (screenshotPath != null) {
@@ -799,7 +848,12 @@ class MainActivity : AppCompatActivity() {
             dialogBinding.ivEditThumbnail.setImageDrawable(null)
             val thumbFile = File(screenshotPath)
             if (thumbFile.exists()) {
-                loadDialogThumbnailAsync(screenshotPath, dialogBinding.ivEditThumbnail)
+                loadDialogThumbnailAsync(
+                    path = screenshotPath,
+                    target = dialogBinding.ivEditThumbnail,
+                    isDismissed = { dialogDismissed },
+                    onAttached = { dialogBitmap = it }
+                )
             }
             dialogBinding.etEditTitle.addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -829,7 +883,7 @@ class MainActivity : AppCompatActivity() {
             "View / Edit"
         }
 
-        MaterialAlertDialogBuilder(this)
+        val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(dialogTitle)
             .setView(dialogBinding.root)
             .setPositiveButton("Save") { _, _ ->
@@ -860,7 +914,37 @@ class MainActivity : AppCompatActivity() {
                 shareDoubt(item)
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .create()
+
+        dialog.setOnDismissListener {
+            dialogDismissed = true
+            dialogBinding.ivEditThumbnail.tag = null
+            dialogBinding.ivEditThumbnail.setImageDrawable(null)
+            val bm = dialogBitmap
+            dialogBitmap = null
+            if (bm != null && !bm.isRecycled) {
+                bm.recycle()
+            }
+        }
+
+        if (focusDoubtNote) {
+            dialog.window?.setSoftInputMode(
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
+                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            )
+            dialog.setOnShowListener {
+                dialogBinding.etEditContent.requestFocus()
+                dialogBinding.etEditContent.setSelection(dialogBinding.etEditContent.text?.length ?: 0)
+                dialogBinding.etEditContent.post {
+                    if (!dialogDismissed) {
+                        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                        imm.showSoftInput(dialogBinding.etEditContent, InputMethodManager.SHOW_IMPLICIT)
+                    }
+                }
+            }
+        }
+
+        dialog.show()
     }
 
     private fun confirmDelete(item: DoubtItem) {
@@ -880,15 +964,31 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun loadDialogThumbnailAsync(path: String, target: ImageView) {
-        Thread {
-            val bitmap = decodeDialogThumbnail(path)
-            runOnUiThread {
-                if (!isDestroyed && target.tag == path && bitmap != null && !bitmap.isRecycled) {
-                    target.setImageBitmap(bitmap)
+    private fun loadDialogThumbnailAsync(
+        path: String,
+        target: ImageView,
+        isDismissed: () -> Boolean,
+        onAttached: (Bitmap) -> Unit
+    ) {
+        if (dialogThumbExecutor.isShutdown) return
+        try {
+            dialogThumbExecutor.execute {
+                val bitmap = decodeDialogThumbnail(path) ?: return@execute
+                if (isFinishing || isDestroyed || isDismissed()) {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                    return@execute
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || isDismissed() || target.tag != path) {
+                        if (!bitmap.isRecycled) bitmap.recycle()
+                    } else if (!bitmap.isRecycled) {
+                        onAttached(bitmap)
+                        target.setImageBitmap(bitmap)
+                    }
                 }
             }
-        }.start()
+        } catch (_: RejectedExecutionException) {
+        }
     }
 
     private fun decodeDialogThumbnail(path: String): Bitmap? {
@@ -897,6 +997,7 @@ class MainActivity : AppCompatActivity() {
             if (!file.exists()) return null
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
             var sample = 1
             while (bounds.outWidth / sample > 320 || bounds.outHeight / sample > 320) {
                 sample *= 2
