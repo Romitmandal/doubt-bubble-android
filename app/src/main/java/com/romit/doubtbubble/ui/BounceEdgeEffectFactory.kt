@@ -5,31 +5,30 @@ import android.widget.EdgeEffect
 import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.dynamicanimation.animation.SpringForce
 import androidx.recyclerview.widget.RecyclerView
+import com.romit.doubtbubble.R
 import kotlin.math.abs
 
 /**
  * Reusable rubber-band overscroll EdgeEffectFactory for vertical RecyclerViews.
- * Translates the list smoothly on boundary pulls and rebounds with a spatial spring.
- * Cancels any active rebound immediately on new pull to avoid jitter or stuck offsets.
+ * Shares ONE SpringAnimation per RecyclerView (tagged on R.id.tag_spring_translation_y)
+ * across top and bottom EdgeEffects so opposite-direction pulls never fight each other.
  */
 class BounceEdgeEffectFactory : RecyclerView.EdgeEffectFactory() {
 
+    private fun getSharedSpring(recyclerView: RecyclerView): SpringAnimation {
+        val existing = recyclerView.getTag(R.id.tag_spring_translation_y) as? SpringAnimation
+        if (existing != null) return existing
+        return SpringAnimation(recyclerView, SpringAnimation.TRANSLATION_Y).apply {
+            spring = SpringForce(0f).apply {
+                stiffness = MotionTokens.SPATIAL_STIFFNESS
+                dampingRatio = MotionTokens.SPATIAL_DAMPING
+            }
+            recyclerView.setTag(R.id.tag_spring_translation_y, this)
+        }
+    }
+
     override fun createEdgeEffect(recyclerView: RecyclerView, direction: Int): EdgeEffect {
         return object : EdgeEffect(recyclerView.context) {
-
-            private var reboundAnim: SpringAnimation? = null
-
-            private fun ensureSpring(): SpringAnimation {
-                val existing = reboundAnim
-                if (existing != null) return existing
-                return SpringAnimation(recyclerView, SpringAnimation.TRANSLATION_Y).apply {
-                    spring = SpringForce(0f).apply {
-                        stiffness = MotionTokens.SPATIAL_STIFFNESS
-                        dampingRatio = MotionTokens.SPATIAL_DAMPING
-                    }
-                    reboundAnim = this
-                }
-            }
 
             override fun onPull(deltaDistance: Float) {
                 handlePull(deltaDistance)
@@ -43,12 +42,13 @@ class BounceEdgeEffectFactory : RecyclerView.EdgeEffectFactory() {
                 if (direction != DIRECTION_TOP && direction != DIRECTION_BOTTOM) return
                 if (MotionTokens.isReducedMotion(recyclerView.context)) return
 
-                reboundAnim?.cancel()
+                getSharedSpring(recyclerView).cancel()
                 val sign = if (direction == DIRECTION_BOTTOM) -1f else 1f
-                val maxPullPx = recyclerView.height.coerceAtLeast(1) * MAX_PULL_FRACTION
+                val viewHeight = recyclerView.height.coerceAtLeast(1)
+                val maxPullPx = viewHeight * MAX_PULL_FRACTION
                 val current = recyclerView.translationY
                 val pullFactor = (1f - (abs(current) / maxPullPx).coerceIn(0f, 0.85f))
-                val deltaPx = sign * recyclerView.width.coerceAtLeast(1) * deltaDistance * OVERSCROLL_MAGNITUDE * pullFactor
+                val deltaPx = sign * viewHeight * deltaDistance * OVERSCROLL_MAGNITUDE * pullFactor
                 recyclerView.translationY = (current + deltaPx).coerceIn(-maxPullPx, maxPullPx)
             }
 
@@ -60,7 +60,7 @@ class BounceEdgeEffectFactory : RecyclerView.EdgeEffectFactory() {
                     recyclerView.translationY = 0f
                     return
                 }
-                ensureSpring().apply {
+                getSharedSpring(recyclerView).apply {
                     cancel()
                     animateToFinalPosition(0f)
                 }
@@ -73,7 +73,7 @@ class BounceEdgeEffectFactory : RecyclerView.EdgeEffectFactory() {
 
                 val sign = if (direction == DIRECTION_BOTTOM) -1f else 1f
                 val translationVelocity = sign * velocity * FLING_TRANSLATION_MAGNITUDE
-                ensureSpring().apply {
+                getSharedSpring(recyclerView).apply {
                     cancel()
                     setStartVelocity(translationVelocity)
                     animateToFinalPosition(0f)
@@ -86,14 +86,15 @@ class BounceEdgeEffectFactory : RecyclerView.EdgeEffectFactory() {
             }
 
             override fun isFinished(): Boolean {
-                return reboundAnim?.isRunning != true && recyclerView.translationY == 0f
+                val spring = recyclerView.getTag(R.id.tag_spring_translation_y) as? SpringAnimation
+                return spring?.isRunning != true && recyclerView.translationY == 0f
             }
         }
     }
 
     companion object {
-        private const val OVERSCROLL_MAGNITUDE = 0.28f
-        private const val FLING_TRANSLATION_MAGNITUDE = 0.35f
+        private const val OVERSCROLL_MAGNITUDE = 0.22f
+        private const val FLING_TRANSLATION_MAGNITUDE = 0.30f
         private const val MAX_PULL_FRACTION = 0.14f
     }
 }

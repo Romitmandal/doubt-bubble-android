@@ -18,7 +18,8 @@ data class DoubtItem(
     val isSolved: Boolean = false,
     val vaultSubjectId: String? = null,
     val vaultChapterId: String? = null,
-    val isVaulted: Boolean = false
+    val isVaulted: Boolean = false,
+    val isDirectVaultNote: Boolean = false
 ) {
     val isEffectivelySolved: Boolean
         get() = isSolved || resolved

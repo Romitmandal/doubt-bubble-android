@@ -8,43 +8,43 @@
     android:gravity="center_vertical"
     android:orientation="horizontal"
     android:paddingHorizontal="6dp"
-    android:paddingVertical="6dp">
+    android:paddingVertical="4dp">
 
     <TextView
         android:id="@+id/btnPillSkipOr"
         android:layout_width="wrap_content"
-        android:layout_height="40dp"
+        android:layout_height="48dp"
         android:background="@drawable/bg_pill_btn_or"
         android:clickable="true"
         android:focusable="true"
         android:gravity="center"
         android:minWidth="48dp"
-        android:paddingHorizontal="14dp"
-        android:text="Skip (OR)"
+        android:paddingHorizontal="12dp"
+        android:text="OR"
         android:textColor="@color/overlay_or_text"
-        android:textSize="12.5sp"
+        android:textSize="12sp"
         android:textStyle="bold" />
 
     <TextView
         android:id="@+id/btnPillDoubt"
         android:layout_width="wrap_content"
-        android:layout_height="40dp"
+        android:layout_height="48dp"
         android:layout_marginStart="6dp"
         android:background="@drawable/bg_pill_btn_doubt"
         android:clickable="true"
         android:focusable="true"
         android:gravity="center"
         android:minWidth="48dp"
-        android:paddingHorizontal="14dp"
+        android:paddingHorizontal="12dp"
         android:text="Doubt"
         android:textColor="@color/overlay_doubt_text"
-        android:textSize="12.5sp"
+        android:textSize="12sp"
         android:textStyle="bold" />
 
     <TextView
         android:id="@+id/btnPillNote"
         android:layout_width="wrap_content"
-        android:layout_height="40dp"
+        android:layout_height="48dp"
         android:layout_marginStart="6dp"
         android:background="@drawable/bg_pill_btn_neutral"
         android:clickable="true"
@@ -60,7 +60,7 @@
     <TextView
         android:id="@+id/btnPillVault"
         android:layout_width="wrap_content"
-        android:layout_height="40dp"
+        android:layout_height="48dp"
         android:layout_marginStart="6dp"
         android:background="@drawable/bg_pill_btn_vault"
         android:clickable="true"
