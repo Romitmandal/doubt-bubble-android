@@ -84,15 +84,23 @@ class DoubtRepository private constructor(context: Context) {
         }
     }
 
-    fun getDayGroups(filter: DoubtFilter = DoubtFilter.ALL): List<DayGroup> {
+    fun getDayGroups(
+        filter: DoubtFilter = DoubtFilter.ALL,
+        extraPredicate: ((DoubtItem) -> Boolean)? = null
+    ): List<DayGroup> {
         synchronized(lock) {
-            val filtered = when (filter) {
+            val baseFiltered = when (filter) {
                 DoubtFilter.ALL -> doubts
                 DoubtFilter.SKIPPED_OR -> doubts.filter { it.category == DoubtItem.CATEGORY_SKIPPED_OR }
                 DoubtFilter.DOUBTS -> doubts.filter {
                     it.category == DoubtItem.CATEGORY_DOUBT || it.category == DoubtItem.CATEGORY_NOTE
                 }
                 DoubtFilter.SOLVED -> doubts.filter { it.isEffectivelySolved }
+            }
+            val filtered = if (extraPredicate != null) {
+                baseFiltered.filter(extraPredicate)
+            } else {
+                baseFiltered
             }
             if (filtered.isEmpty()) return emptyList()
 
@@ -427,7 +435,254 @@ class DoubtRepository private constructor(context: Context) {
         }
     }
 
-    fun deleteSessionDoubts(dateIso: String, sessionId: String?): Int {
+    fun getAllDoubts(): List<DoubtItem> {
+        synchronized(lock) {
+            return doubts.toList()
+        }
+    }
+
+    fun getDoubtById(id: String?): DoubtItem? {
+        if (id.isNullOrBlank()) return null
+        synchronized(lock) {
+            return doubts.firstOrNull { it.id == id }
+        }
+    }
+
+    fun getDoubtsForVaultChapter(
+        chapterId: String,
+        filter: DoubtFilter = DoubtFilter.ALL,
+        extraPredicate: ((DoubtItem) -> Boolean)? = null
+    ): List<DoubtItem> {
+        synchronized(lock) {
+            val inChapter = doubts.filter { it.isVaulted && it.vaultChapterId == chapterId }
+            val filtered = when (filter) {
+                DoubtFilter.ALL -> inChapter
+                DoubtFilter.SKIPPED_OR -> inChapter.filter { it.category == DoubtItem.CATEGORY_SKIPPED_OR }
+                DoubtFilter.DOUBTS -> inChapter.filter {
+                    it.category == DoubtItem.CATEGORY_DOUBT || it.category == DoubtItem.CATEGORY_NOTE
+                }
+                DoubtFilter.SOLVED -> inChapter.filter { it.isEffectivelySolved }
+            }
+            val finalItems = if (extraPredicate != null) filtered.filter(extraPredicate) else filtered
+            return finalItems.sortedByDescending { it.createdAtMillis }
+        }
+    }
+
+    fun getChapterStats(chapterId: String): Pair<Int, Int> {
+        synchronized(lock) {
+            var total = 0
+            var solved = 0
+            for (item in doubts) {
+                if (item.isVaulted && item.vaultChapterId == chapterId) {
+                    total++
+                    if (item.isEffectivelySolved) solved++
+                }
+            }
+            return solved to total
+        }
+    }
+
+    fun getSubjectStats(subjectId: String): Pair<Int, Int> {
+        synchronized(lock) {
+            var total = 0
+            var solved = 0
+            for (item in doubts) {
+                if (item.isVaulted && item.vaultSubjectId == subjectId) {
+                    total++
+                    if (item.isEffectivelySolved) solved++
+                }
+            }
+            return solved to total
+        }
+    }
+
+    fun assignToVault(id: String, subjectId: String, chapterId: String): Boolean {
+        var changed = false
+        synchronized(lock) {
+            val idx = doubts.indexOfFirst { it.id == id }
+            if (idx >= 0) {
+                val cur = doubts[idx]
+                val next = cur.copy(
+                    vaultSubjectId = subjectId,
+                    vaultChapterId = chapterId,
+                    isVaulted = true
+                )
+                if (next != cur) {
+                    doubts[idx] = next
+                    saveToDiskLocked()
+                    changed = true
+                }
+            }
+        }
+        if (changed) notifyListeners()
+        return changed
+    }
+
+    fun removeFromVault(id: String): Boolean {
+        var changed = false
+        synchronized(lock) {
+            val idx = doubts.indexOfFirst { it.id == id }
+            if (idx >= 0) {
+                val cur = doubts[idx]
+                if (cur.isVaulted || cur.vaultSubjectId != null || cur.vaultChapterId != null) {
+                    doubts[idx] = cur.copy(
+                        vaultSubjectId = null,
+                        vaultChapterId = null,
+                        isVaulted = false
+                    )
+                    saveToDiskLocked()
+                    changed = true
+                }
+            }
+        }
+        if (changed) notifyListeners()
+        return changed
+    }
+
+    fun unvaultBySubject(subjectId: String): Int {
+        var count = 0
+        synchronized(lock) {
+            for (i in doubts.indices) {
+                val cur = doubts[i]
+                if (cur.vaultSubjectId == subjectId) {
+                    doubts[i] = cur.copy(
+                        vaultSubjectId = null,
+                        vaultChapterId = null,
+                        isVaulted = false
+                    )
+                    count++
+                }
+            }
+            if (count > 0) saveToDiskLocked()
+        }
+        if (count > 0) notifyListeners()
+        return count
+    }
+
+    fun unvaultByChapter(chapterId: String): Int {
+        var count = 0
+        synchronized(lock) {
+            for (i in doubts.indices) {
+                val cur = doubts[i]
+                if (cur.vaultChapterId == chapterId) {
+                    doubts[i] = cur.copy(
+                        vaultSubjectId = null,
+                        vaultChapterId = null,
+                        isVaulted = false
+                    )
+                    count++
+                }
+            }
+            if (count > 0) saveToDiskLocked()
+        }
+        if (count > 0) notifyListeners()
+        return count
+    }
+
+    fun deleteItemsBySubject(subjectId: String): Int {
+        var count = 0
+        val pathsToDelete = mutableListOf<String>()
+        synchronized(lock) {
+            val iterator = doubts.iterator()
+            while (iterator.hasNext()) {
+                val item = iterator.next()
+                if (item.vaultSubjectId == subjectId) {
+                    item.imagePath?.let { pathsToDelete.add(it) }
+                    iterator.remove()
+                    count++
+                }
+            }
+            if (count > 0) saveToDiskLocked()
+        }
+        if (pathsToDelete.isNotEmpty()) deleteCaptureFiles(pathsToDelete)
+        if (count > 0) notifyListeners()
+        return count
+    }
+
+    fun deleteItemsByChapter(chapterId: String): Int {
+        var count = 0
+        val pathsToDelete = mutableListOf<String>()
+        synchronized(lock) {
+            val iterator = doubts.iterator()
+            while (iterator.hasNext()) {
+                val item = iterator.next()
+                if (item.vaultChapterId == chapterId) {
+                    item.imagePath?.let { pathsToDelete.add(it) }
+                    iterator.remove()
+                    count++
+                }
+            }
+            if (count > 0) saveToDiskLocked()
+        }
+        if (pathsToDelete.isNotEmpty()) deleteCaptureFiles(pathsToDelete)
+        if (count > 0) notifyListeners()
+        return count
+    }
+
+    fun addVaultNote(
+        rawTitle: String,
+        content: String,
+        subjectId: String,
+        chapterId: String,
+        subjectName: String = ""
+    ): AddResult {
+        val today = LocalDate.now().toString()
+        val trimmedTitle = rawTitle.trim()
+        val trimmedContent = content.trim()
+        val captureGroup = SessionPrefs.getInstance(appContext).resolveCaptureGroup()
+        val result: AddResult
+        synchronized(lock) {
+            val nextNum = computeNextNumberForDateLocked(today)
+            val wasAutoNamed = trimmedTitle.isEmpty()
+            val finalTitle = if (wasAutoNamed) "Doubt $nextNum" else trimmedTitle
+            val item = DoubtItem(
+                id = UUID.randomUUID().toString(),
+                title = finalTitle,
+                content = trimmedContent,
+                subject = subjectName.trim(),
+                dateIso = today,
+                createdAtMillis = System.currentTimeMillis(),
+                resolved = false,
+                sessionId = captureGroup.sessionId?.takeIf { it.isNotBlank() },
+                sessionLabel = captureGroup.sessionLabel.trim(),
+                sessionStartMillis = captureGroup.startMillis?.takeIf { it > 0L },
+                sessionEndMillis = captureGroup.endMillis?.takeIf { it > 0L },
+                imagePath = null,
+                category = DoubtItem.CATEGORY_NOTE,
+                questionLabel = null,
+                isSolved = false,
+                vaultSubjectId = subjectId,
+                vaultChapterId = chapterId,
+                isVaulted = true
+            )
+            doubts.add(item)
+            saveToDiskLocked()
+            result = AddResult(item = item, wasAutoNamed = wasAutoNamed, dayDoubtNumber = nextNum)
+        }
+        notifyListeners()
+        return result
+    }
+
+    fun countVaultedInSession(dateIso: String, sessionId: String?): Int {
+        synchronized(lock) {
+            var count = 0
+            for (item in doubts) {
+                val itemSid = item.sessionId?.takeIf { it.isNotBlank() }
+                val itemIsGeneral = isGeneralItem(item)
+                val matches = if (sessionId == null) {
+                    itemIsGeneral
+                } else {
+                    !itemIsGeneral && itemSid == sessionId
+                }
+                if (effectiveDateIso(item) == dateIso && matches && item.isVaulted) {
+                    count++
+                }
+            }
+            return count
+        }
+    }
+
+    fun deleteSessionDoubts(dateIso: String, sessionId: String?, skipVaulted: Boolean = false): Int {
         var count = 0
         val pathsToDelete = mutableListOf<String>()
         synchronized(lock) {
@@ -442,6 +697,9 @@ class DoubtRepository private constructor(context: Context) {
                     !itemIsGeneral && itemSid == sessionId
                 }
                 if (effectiveDateIso(item) == dateIso && matches) {
+                    if (skipVaulted && item.isVaulted) {
+                        continue
+                    }
                     item.imagePath?.let { pathsToDelete.add(it) }
                     iterator.remove()
                     count++
@@ -469,6 +727,8 @@ class DoubtRepository private constructor(context: Context) {
             val iterator = doubts.iterator()
             while (iterator.hasNext()) {
                 val item = iterator.next()
+                // Vaulted items are permanently immune to auto-delete/expiry purging.
+                if (item.isVaulted) continue
                 val isExpired = try {
                     LocalDate.parse(item.dateIso).isBefore(cutoffDate)
                 } catch (_: Exception) {
@@ -656,6 +916,19 @@ class DoubtRepository private constructor(context: Context) {
                         legacyResolved
                     }
                     val syncedSolved = isSolved || legacyResolved
+                    val vaultSubjectId = if (obj.has("vaultSubjectId") && !obj.isNull("vaultSubjectId")) {
+                        obj.optString("vaultSubjectId").takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
+                    val vaultChapterId = if (obj.has("vaultChapterId") && !obj.isNull("vaultChapterId")) {
+                        obj.optString("vaultChapterId").takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
+                    val isVaulted = obj.optBoolean("isVaulted", false) &&
+                        !vaultSubjectId.isNullOrBlank() &&
+                        !vaultChapterId.isNullOrBlank()
 
                     doubts.add(
                         DoubtItem(
@@ -673,7 +946,10 @@ class DoubtRepository private constructor(context: Context) {
                             imagePath = imagePath,
                             category = category,
                             questionLabel = questionLabel,
-                            isSolved = syncedSolved
+                            isSolved = syncedSolved,
+                            vaultSubjectId = if (isVaulted) vaultSubjectId else null,
+                            vaultChapterId = if (isVaulted) vaultChapterId else null,
+                            isVaulted = isVaulted
                         )
                     )
                 }
@@ -702,6 +978,13 @@ class DoubtRepository private constructor(context: Context) {
                 put("category", item.category)
                 if (item.questionLabel != null) put("questionLabel", item.questionLabel)
                 put("isSolved", item.isEffectivelySolved)
+                if (item.isVaulted && item.vaultSubjectId != null && item.vaultChapterId != null) {
+                    put("vaultSubjectId", item.vaultSubjectId)
+                    put("vaultChapterId", item.vaultChapterId)
+                    put("isVaulted", true)
+                } else {
+                    put("isVaulted", false)
+                }
             }
             arr.put(obj)
         }
