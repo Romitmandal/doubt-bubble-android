@@ -261,7 +261,12 @@ class DoubtAdapter(
                     )
                 }
                 else -> {
-                    binding.tvCategoryBadge.visibility = View.GONE
+                    binding.tvCategoryBadge.visibility = View.VISIBLE
+                    binding.tvCategoryBadge.text = ctx.getString(R.string.category_note)
+                    binding.tvCategoryBadge.setBackgroundResource(R.drawable.bg_category_note)
+                    binding.tvCategoryBadge.setTextColor(
+                        ContextCompat.getColor(ctx, R.color.category_note_text)
+                    )
                 }
             }
 

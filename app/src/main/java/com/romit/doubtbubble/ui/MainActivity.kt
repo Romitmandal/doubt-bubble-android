@@ -326,6 +326,13 @@ class MainActivity : AppCompatActivity() {
             running -> "Active • Capture off (notes only)"
             else -> getString(R.string.bubble_status_inactive)
         }
+        val dotColorRes = when {
+            running && hasProjection -> R.color.success
+            running -> R.color.status_warn
+            else -> R.color.status_inactive
+        }
+        binding.vBubbleStatusDot.backgroundTintList =
+            ContextCompat.getColorStateList(this, dotColorRes)
         binding.btnEnableCapture.visibility = if (running && !hasProjection) View.VISIBLE else View.GONE
     }
 

@@ -36,22 +36,22 @@
 
         <ImageButton
             android:id="@+id/btnMiniBar"
-            android:layout_width="32dp"
-            android:layout_height="32dp"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="Switch to mini-bar mode"
-            android:padding="6dp"
+            android:padding="7dp"
             android:src="@drawable/ic_mini_bar"
             app:tint="@color/text_secondary" />
 
         <ImageButton
             android:id="@+id/btnMinimize"
-            android:layout_width="32dp"
-            android:layout_height="32dp"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
             android:layout_marginStart="2dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="Minimize to bubble"
-            android:padding="6dp"
+            android:padding="7dp"
             android:src="@drawable/ic_minimize"
             app:tint="@color/text_secondary" />
     </LinearLayout>
@@ -216,23 +216,23 @@
 
             <ImageButton
                 android:id="@+id/btnMiniExpand"
-                android:layout_width="32dp"
-                android:layout_height="32dp"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
                 android:layout_marginStart="4dp"
                 android:background="@drawable/bg_rail_btn"
                 android:contentDescription="Expand full card"
-                android:padding="7dp"
+                android:padding="8dp"
                 android:src="@drawable/ic_expand"
                 app:tint="@color/on_primary_container" />
 
             <ImageButton
                 android:id="@+id/btnMiniClose"
-                android:layout_width="30dp"
-                android:layout_height="32dp"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
                 android:layout_marginStart="2dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Cancel and minimize"
-                android:padding="5dp"
+                android:padding="7dp"
                 android:src="@drawable/ic_close"
                 app:tint="@color/text_secondary" />
         </LinearLayout>
@@ -244,11 +244,11 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
-        android:background="@drawable/bg_input_box"
+        android:background="@drawable/bg_icon_tile_amber"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingHorizontal="10dp"
-        android:paddingVertical="5dp">
+        android:paddingVertical="6dp">
 
         <ImageView
             android:layout_width="15dp"
