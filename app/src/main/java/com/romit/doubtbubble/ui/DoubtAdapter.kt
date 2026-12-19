@@ -1,6 +1,11 @@
 package com.romit.doubtbubble.ui
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Paint
+import android.os.Handler
+import android.os.Looper
+import android.util.LruCache
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -15,16 +20,20 @@ import com.romit.doubtbubble.databinding.ItemDayHeaderBinding
 import com.romit.doubtbubble.databinding.ItemDoubtBinding
 import com.romit.doubtbubble.databinding.ItemSessionHeaderBinding
 import com.romit.doubtbubble.model.DoubtItem
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.Executors
 
 class DoubtAdapter(
     private val onCopySession: (SessionGroup) -> Unit,
     private val onClearSession: (SessionGroup) -> Unit,
     private val onItemClick: (DoubtItem) -> Unit,
-    private val onToggleResolved: (DoubtItem) -> Unit,
+    private val onThumbnailClick: (DoubtItem) -> Unit,
+    private val onShareClick: (DoubtItem) -> Unit,
+    private val onSetSolved: (DoubtItem, Boolean) -> Unit,
     private val onDeleteClick: (DoubtItem) -> Unit
 ) : ListAdapter<DoubtAdapter.Row, RecyclerView.ViewHolder>(DIFF_CALLBACK) {
 
@@ -49,9 +58,20 @@ class DoubtAdapter(
     private var latestGroups: List<DayGroup> = emptyList()
     private val collapsedSectionKeys = mutableSetOf<String>()
 
+    private val thumbHandler = Handler(Looper.getMainLooper())
+    private val thumbExecutor = Executors.newFixedThreadPool(2)
+    private val thumbnailCache = object : LruCache<String, Bitmap>(THUMB_CACHE_MAX_BYTES) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
     fun submitGroups(groups: List<DayGroup>) {
         latestGroups = groups
         rebuildRows()
+    }
+
+    fun shutdown() {
+        thumbExecutor.shutdownNow()
+        thumbnailCache.evictAll()
     }
 
     private fun toggleSection(sectionKey: String) {
@@ -85,6 +105,46 @@ class DoubtAdapter(
             }
         }
         submitList(newRows)
+    }
+
+    private fun loadThumbnailAsync(path: String, target: android.widget.ImageView) {
+        val cached = thumbnailCache.get(path)
+        if (cached != null && !cached.isRecycled) {
+            target.setImageBitmap(cached)
+            return
+        }
+        target.setImageDrawable(null)
+        thumbExecutor.execute {
+            val bitmap = decodeThumbnail(path)
+            if (bitmap != null) {
+                thumbnailCache.put(path, bitmap)
+                thumbHandler.post {
+                    if (target.tag == path) {
+                        target.setImageBitmap(bitmap)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun decodeThumbnail(path: String): Bitmap? {
+        return try {
+            val file = File(path)
+            if (!file.exists()) return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            var sample = 1
+            while (bounds.outWidth / sample > THUMB_MAX_WIDTH_PX) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            BitmapFactory.decodeFile(path, opts)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     override fun getItemViewType(position: Int): Int = when (getItem(position)) {
@@ -122,9 +182,9 @@ class DoubtAdapter(
 
         fun bind(row: Row.DayHeader) {
             binding.tvDayTitle.text = "Day ${row.dayNumber} • ${row.displayDate}"
-            val countLabel = if (row.totalDoubtCount == 1) "1 doubt" else "${row.totalDoubtCount} doubts"
+            val countLabel = if (row.totalDoubtCount == 1) "1 item" else "${row.totalDoubtCount} items"
             binding.tvDayCount.text = if (row.resolvedCount > 0) {
-                "$countLabel • ${row.resolvedCount} resolved"
+                "$countLabel • ${row.resolvedCount} solved"
             } else {
                 countLabel
             }
@@ -138,13 +198,13 @@ class DoubtAdapter(
         fun bind(row: Row.SessionHeader) {
             val session = row.session
             val count = session.doubts.size
-            val resolved = session.doubts.count { it.resolved }
-            val countLabel = if (count == 1) "1 doubt" else "$count doubts"
+            val resolved = session.doubts.count { it.isEffectivelySolved }
+            val countLabel = if (count == 1) "1 item" else "$count items"
 
             binding.tvSessionEmoji.text = if (session.isGeneral) "📂" else "⏱"
             binding.tvSessionTitle.text = "${session.title} ($countLabel)"
             binding.tvSessionMeta.text = if (resolved > 0) {
-                "$resolved resolved • Tap to ${if (row.isExpanded) "collapse" else "expand"}"
+                "$resolved solved • Tap to ${if (row.isExpanded) "collapse" else "expand"}"
             } else {
                 "Tap to ${if (row.isExpanded) "collapse" else "expand"}"
             }
@@ -170,8 +230,32 @@ class DoubtAdapter(
 
         fun bind(item: DoubtItem) {
             val ctx = binding.root.context
-            binding.tvDoubtTitle.text = item.title
-            binding.tvDoubtContent.text = item.content.ifBlank { "(No text details)" }
+            val displayLabel = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
+            val isSolved = item.isEffectivelySolved
+
+            binding.tvDoubtTitle.text = displayLabel
+
+            when (item.category) {
+                DoubtItem.CATEGORY_SKIPPED_OR -> {
+                    binding.tvCategoryBadge.visibility = View.VISIBLE
+                    binding.tvCategoryBadge.text = "OR"
+                    binding.tvCategoryBadge.setBackgroundResource(R.drawable.bg_category_or)
+                    binding.tvCategoryBadge.setTextColor(
+                        ContextCompat.getColor(ctx, R.color.category_or_text)
+                    )
+                }
+                DoubtItem.CATEGORY_DOUBT -> {
+                    binding.tvCategoryBadge.visibility = View.VISIBLE
+                    binding.tvCategoryBadge.text = "DOUBT"
+                    binding.tvCategoryBadge.setBackgroundResource(R.drawable.bg_category_doubt)
+                    binding.tvCategoryBadge.setTextColor(
+                        ContextCompat.getColor(ctx, R.color.category_doubt_text)
+                    )
+                }
+                else -> {
+                    binding.tvCategoryBadge.visibility = View.GONE
+                }
+            }
 
             if (item.subject.isNotBlank()) {
                 binding.tvSubjectBadge.visibility = View.VISIBLE
@@ -180,18 +264,44 @@ class DoubtAdapter(
                 binding.tvSubjectBadge.visibility = View.GONE
             }
 
-            if (item.resolved) {
+            binding.cbSolved.setOnCheckedChangeListener(null)
+            binding.cbSolved.isChecked = isSolved
+            binding.cbSolved.setOnCheckedChangeListener { _, checked ->
+                onSetSolved(item, checked)
+            }
+
+            if (isSolved) {
                 binding.tvResolvedBadge.visibility = View.VISIBLE
                 binding.tvDoubtTitle.paintFlags =
                     binding.tvDoubtTitle.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
                 binding.root.alpha = 0.78f
-                binding.btnResolve.setColorFilter(ContextCompat.getColor(ctx, R.color.success))
             } else {
                 binding.tvResolvedBadge.visibility = View.GONE
                 binding.tvDoubtTitle.paintFlags =
                     binding.tvDoubtTitle.paintFlags and Paint.STRIKE_THRU_TEXT_FLAG.inv()
                 binding.root.alpha = 1.0f
-                binding.btnResolve.setColorFilter(ContextCompat.getColor(ctx, R.color.text_secondary))
+            }
+
+            val imgPath = item.imagePath?.takeIf { it.isNotBlank() }
+            if (imgPath != null) {
+                binding.cardThumbnail.visibility = View.VISIBLE
+                binding.ivThumbnail.tag = imgPath
+                loadThumbnailAsync(imgPath, binding.ivThumbnail)
+                binding.cardThumbnail.setOnClickListener { onThumbnailClick(item) }
+            } else {
+                binding.cardThumbnail.visibility = View.GONE
+                binding.ivThumbnail.tag = null
+                binding.ivThumbnail.setImageDrawable(null)
+            }
+
+            if (item.content.isNotBlank()) {
+                binding.tvDoubtContent.visibility = View.VISIBLE
+                binding.tvDoubtContent.text = item.content
+            } else if (imgPath != null) {
+                binding.tvDoubtContent.visibility = View.GONE
+            } else {
+                binding.tvDoubtContent.visibility = View.VISIBLE
+                binding.tvDoubtContent.text = "(No text details)"
             }
 
             val formattedTime = try {
@@ -205,8 +315,8 @@ class DoubtAdapter(
             binding.tvTimestamp.text = formattedTime
 
             binding.root.setOnClickListener { onItemClick(item) }
+            binding.btnShare.setOnClickListener { onShareClick(item) }
             binding.btnEdit.setOnClickListener { onItemClick(item) }
-            binding.btnResolve.setOnClickListener { onToggleResolved(item) }
             binding.btnDelete.setOnClickListener { onDeleteClick(item) }
         }
     }
@@ -215,6 +325,8 @@ class DoubtAdapter(
         private const val VIEW_TYPE_DAY_HEADER = 0
         private const val VIEW_TYPE_SESSION_HEADER = 1
         private const val VIEW_TYPE_DOUBT = 2
+        private const val THUMB_CACHE_MAX_BYTES = 4 * 1024 * 1024
+        private const val THUMB_MAX_WIDTH_PX = 480
 
         private val DIFF_CALLBACK = object : DiffUtil.ItemCallback<Row>() {
             override fun areItemsTheSame(oldItem: Row, newItem: Row): Boolean {

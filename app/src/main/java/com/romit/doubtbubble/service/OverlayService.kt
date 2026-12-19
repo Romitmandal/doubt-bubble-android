@@ -3,6 +3,7 @@ package com.romit.doubtbubble.service
 import android.Manifest
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -44,10 +45,13 @@ import androidx.core.view.WindowInsetsCompat
 import com.romit.doubtbubble.R
 import com.romit.doubtbubble.data.DoubtRepository
 import com.romit.doubtbubble.data.SessionPrefs
+import com.romit.doubtbubble.databinding.OverlayActionPillBinding
 import com.romit.doubtbubble.databinding.OverlayBubbleBinding
+import com.romit.doubtbubble.databinding.OverlayCaptureBarBinding
 import com.romit.doubtbubble.databinding.OverlayCardBinding
 import com.romit.doubtbubble.databinding.OverlayCloseTargetBinding
 import com.romit.doubtbubble.databinding.OverlaySessionDialBinding
+import com.romit.doubtbubble.model.DoubtItem
 import com.romit.doubtbubble.ui.MainActivity
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.abs
@@ -60,18 +64,25 @@ class OverlayService : Service() {
     private lateinit var sessionPrefs: SessionPrefs
     private lateinit var imm: InputMethodManager
     private lateinit var draftPrefs: SharedPreferences
+    private lateinit var screenCaptureHelper: ScreenCaptureHelper
 
     private lateinit var bubbleBinding: OverlayBubbleBinding
+    private lateinit var actionPillBinding: OverlayActionPillBinding
+    private lateinit var captureBarBinding: OverlayCaptureBarBinding
     private lateinit var closeTargetBinding: OverlayCloseTargetBinding
     private lateinit var cardBinding: OverlayCardBinding
     private lateinit var dialBinding: OverlaySessionDialBinding
 
     private lateinit var bubbleParams: WindowManager.LayoutParams
+    private lateinit var actionPillParams: WindowManager.LayoutParams
+    private lateinit var captureBarParams: WindowManager.LayoutParams
     private lateinit var closeTargetParams: WindowManager.LayoutParams
     private lateinit var cardParams: WindowManager.LayoutParams
     private lateinit var dialParams: WindowManager.LayoutParams
 
     private var isBubbleAttached = false
+    private var isActionPillAttached = false
+    private var isCaptureBarAttached = false
     private var isCloseTargetAttached = false
     private var isCardAttached = false
     private var isDialAttached = false
@@ -90,6 +101,18 @@ class OverlayService : Service() {
     private var pendingDialReturnToMiniBar = true
     private var currentDialLabel = ""
 
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private var pendingSingleTapRunnable: Runnable? = null
+    private val actionPillAutoDismissRunnable = Runnable { hideActionPill() }
+    private val captureBarAutoDismissRunnable = Runnable { dismissCaptureBar() }
+
+    private var lastCapturedItemId: String? = null
+    private var lastCaptureNumber: Int = 0
+    private var lastCaptureCategory: String = DoubtItem.CATEGORY_SKIPPED_OR
+    private var lastCapturePrefix: String = ""
+    private var lastCaptureSection: String = ""
+    private var lastCaptureQNum: String = ""
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -100,11 +123,22 @@ class OverlayService : Service() {
         imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         draftPrefs = getSharedPreferences(DRAFT_PREFS, Context.MODE_PRIVATE)
 
-        startForegroundCompat()
+        screenCaptureHelper = ScreenCaptureHelper(this) {
+            hasActiveProjection = false
+            notifyRunningChanged(isRunning)
+            Toast.makeText(
+                this,
+                "Screen capture stopped — tap Enable Capture in DoubtBubble",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        startForegroundCompat(includeMediaProjection = false)
         initOverlayViews()
         showBubble()
 
         isRunning = true
+        hasActiveProjection = false
         notifyRunningChanged(true)
     }
 
@@ -119,6 +153,28 @@ class OverlayService : Service() {
                     showCard()
                 }
             }
+            ACTION_SET_PROJECTION -> {
+                val resultCode = intent.getIntExtra(EXTRA_PROJECTION_RESULT_CODE, Activity.RESULT_CANCELED)
+                val projData = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(EXTRA_PROJECTION_DATA, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(EXTRA_PROJECTION_DATA)
+                }
+                if (resultCode == Activity.RESULT_OK && projData != null) {
+                    startForegroundCompat(includeMediaProjection = true)
+                    val ok = screenCaptureHelper.setProjection(resultCode, projData)
+                    hasActiveProjection = ok
+                    notifyRunningChanged(isRunning)
+                    if (!ok) {
+                        Toast.makeText(
+                            this,
+                            "Could not start screen capture — try again",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
         }
         return START_STICKY
     }
@@ -129,6 +185,9 @@ class OverlayService : Service() {
         val screenW = metrics.widthPixels
         val screenH = metrics.heightPixels
         lastKnownImeTopCardY = null
+
+        hideActionPill()
+        screenCaptureHelper.updateDisplaySize()
 
         if (isBubbleAttached) {
             snapAnimator?.cancel()
@@ -146,18 +205,23 @@ class OverlayService : Service() {
         super.onDestroy()
         snapAnimator?.cancel()
         clearPendingFocusListener()
+        uiHandler.removeCallbacksAndMessages(null)
         mainHandler.removeCallbacksAndMessages(null)
+        screenCaptureHelper.shutdown()
 
         removeViewImmediateSafe(bubbleBinding.root, isBubbleAttached).also { isBubbleAttached = false }
+        removeViewImmediateSafe(actionPillBinding.root, isActionPillAttached).also { isActionPillAttached = false }
+        removeViewImmediateSafe(captureBarBinding.root, isCaptureBarAttached).also { isCaptureBarAttached = false }
         removeViewImmediateSafe(closeTargetBinding.root, isCloseTargetAttached).also { isCloseTargetAttached = false }
         removeViewImmediateSafe(cardBinding.root, isCardAttached).also { isCardAttached = false }
         removeViewImmediateSafe(dialBinding.root, isDialAttached).also { isDialAttached = false }
 
+        hasActiveProjection = false
         isRunning = false
         notifyRunningChanged(false)
     }
 
-    private fun startForegroundCompat() {
+    private fun startForegroundCompat(includeMediaProjection: Boolean) {
         val channel = NotificationChannel(
             CHANNEL_ID,
             getString(R.string.notification_channel_name),
@@ -206,13 +270,24 @@ class OverlayService : Service() {
         ) == PackageManager.PERMISSION_GRANTED
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val fgsType = if (hasAudio) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            if (hasAudio) {
+                fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             }
-            startForeground(NOTIFICATION_ID, notification, fgsType)
+            if (includeMediaProjection) {
+                fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            }
+            try {
+                startForeground(NOTIFICATION_ID, notification, fgsType)
+            } catch (_: SecurityException) {
+                val fallbackType = if (hasAudio) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                } else {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                }
+                startForeground(NOTIFICATION_ID, notification, fallbackType)
+            }
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
@@ -224,6 +299,8 @@ class OverlayService : Service() {
         val inflater = LayoutInflater.from(themedContext)
 
         bubbleBinding = OverlayBubbleBinding.inflate(inflater)
+        actionPillBinding = OverlayActionPillBinding.inflate(inflater)
+        captureBarBinding = OverlayCaptureBarBinding.inflate(inflater)
         closeTargetBinding = OverlayCloseTargetBinding.inflate(inflater)
         cardBinding = OverlayCardBinding.inflate(inflater)
         dialBinding = OverlaySessionDialBinding.inflate(inflater)
@@ -242,6 +319,30 @@ class OverlayService : Service() {
             gravity = Gravity.TOP or Gravity.START
             x = screenW - dp(60)
             y = screenH / 3
+        }
+
+        actionPillParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = dp(12)
+            y = screenH / 3
+        }
+
+        captureBarParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = dp(48)
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
 
         closeTargetParams = WindowManager.LayoutParams(
@@ -285,6 +386,8 @@ class OverlayService : Service() {
         }
 
         setupBubbleTouch()
+        setupActionPillControls()
+        setupCaptureBarControls()
         setupCardControls()
         setupCardImeAndBackSync()
         setupDialControls()
@@ -324,6 +427,8 @@ class OverlayService : Service() {
                     val dy = (event.rawY - touchStartY).toInt()
                     if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                         dragging = true
+                        cancelPendingSingleTap()
+                        hideActionPill()
                         showCloseTarget()
                     }
                     if (dragging) {
@@ -356,7 +461,24 @@ class OverlayService : Service() {
                 MotionEvent.ACTION_UP -> {
                     hideCloseTarget()
                     if (!dragging) {
-                        showCard()
+                        val pending = pendingSingleTapRunnable
+                        if (pending != null) {
+                            // Double-tap detected: instant silent SKIPPED_OR screenshot
+                            cancelPendingSingleTap()
+                            hideActionPill()
+                            triggerScreenshotCapture(DoubtItem.CATEGORY_SKIPPED_OR)
+                        } else {
+                            val runnable = Runnable {
+                                pendingSingleTapRunnable = null
+                                if (isActionPillAttached) {
+                                    hideActionPill()
+                                } else {
+                                    showActionPill()
+                                }
+                            }
+                            pendingSingleTapRunnable = runnable
+                            uiHandler.postDelayed(runnable, DOUBLE_TAP_TIMEOUT_MS)
+                        }
                     } else if (overCloseTarget) {
                         stopSelf()
                     } else {
@@ -375,6 +497,281 @@ class OverlayService : Service() {
 
                 else -> false
             }
+        }
+    }
+
+    private fun cancelPendingSingleTap() {
+        pendingSingleTapRunnable?.let { uiHandler.removeCallbacks(it) }
+        pendingSingleTapRunnable = null
+    }
+
+    private fun setupActionPillControls() {
+        actionPillBinding.btnPillSkipOr.setOnClickListener {
+            hideActionPill()
+            triggerScreenshotCapture(DoubtItem.CATEGORY_SKIPPED_OR)
+        }
+        actionPillBinding.btnPillDoubt.setOnClickListener {
+            hideActionPill()
+            triggerScreenshotCapture(DoubtItem.CATEGORY_DOUBT)
+        }
+        actionPillBinding.btnPillNote.setOnClickListener {
+            hideActionPill()
+            showCard()
+        }
+    }
+
+    private fun showActionPill() {
+        if (!isBubbleAttached || isCardAttached || isDialAttached) return
+        val metrics = resources.displayMetrics
+        val screenW = metrics.widthPixels
+        val screenH = metrics.heightPixels
+        val bubbleW = bubbleBinding.root.width.takeIf { it > 0 } ?: dp(52)
+        val bubbleH = bubbleBinding.root.height.takeIf { it > 0 } ?: dp(52)
+
+        actionPillBinding.root.measure(
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val pillW = actionPillBinding.root.measuredWidth.coerceAtLeast(dp(180))
+        val pillH = actionPillBinding.root.measuredHeight.coerceAtLeast(dp(44))
+        val gap = dp(8)
+
+        val onRightHalf = bubbleParams.x + bubbleW / 2 > screenW / 2
+        val targetX = if (onRightHalf) {
+            bubbleParams.x - pillW - gap
+        } else {
+            bubbleParams.x + bubbleW + gap
+        }
+        val targetY = bubbleParams.y + (bubbleH - pillH) / 2
+
+        actionPillParams.x = targetX.coerceIn(dp(8), (screenW - pillW - dp(8)).coerceAtLeast(dp(8)))
+        actionPillParams.y = targetY.coerceIn(dp(24), (screenH - pillH - dp(24)).coerceAtLeast(dp(24)))
+
+        if (!isActionPillAttached) {
+            windowManager.addView(actionPillBinding.root, actionPillParams)
+            isActionPillAttached = true
+        } else {
+            windowManager.updateViewLayout(actionPillBinding.root, actionPillParams)
+        }
+
+        uiHandler.removeCallbacks(actionPillAutoDismissRunnable)
+        uiHandler.postDelayed(actionPillAutoDismissRunnable, ACTION_PILL_AUTO_DISMISS_MS)
+    }
+
+    private fun hideActionPill() {
+        uiHandler.removeCallbacks(actionPillAutoDismissRunnable)
+        if (isActionPillAttached) {
+            isActionPillAttached = false
+            removeViewImmediateSafe(actionPillBinding.root, true)
+        }
+    }
+
+    private fun setupCaptureBarControls() {
+        val applySection: (String) -> Unit = { sec ->
+            val id = lastCapturedItemId
+            if (id != null) {
+                lastCaptureSection = sec
+                repository.updateQuestionLabel(id, buildCurrentCaptureLabel())
+                captureBarBinding.tvCaptureSaved.text = "Tagged $sec"
+                uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
+                uiHandler.postDelayed(captureBarAutoDismissRunnable, TAGGED_CONFIRM_DISMISS_MS)
+            }
+        }
+
+        captureBarBinding.chipSecA.setOnClickListener { applySection("Sec A") }
+        captureBarBinding.chipSecB.setOnClickListener { applySection("Sec B") }
+        captureBarBinding.chipSecC.setOnClickListener { applySection("Sec C") }
+        captureBarBinding.chipSecD.setOnClickListener { applySection("Sec D") }
+
+        captureBarBinding.chipAddQ.setOnClickListener {
+            uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
+            captureBarBinding.layoutCaptureChips.visibility = View.GONE
+            captureBarBinding.layoutQNumberInput.visibility = View.VISIBLE
+            captureBarBinding.etQuickQNumber.setText("")
+            setCaptureBarFocusable(true)
+            captureBarBinding.etQuickQNumber.requestFocus()
+            captureBarBinding.etQuickQNumber.post {
+                if (isCaptureBarAttached) {
+                    imm.showSoftInput(captureBarBinding.etQuickQNumber, InputMethodManager.SHOW_IMPLICIT)
+                }
+            }
+        }
+
+        val submitQNumber: () -> Unit = {
+            val digits = captureBarBinding.etQuickQNumber.text?.toString()?.trim().orEmpty()
+            val id = lastCapturedItemId
+            if (id != null && digits.isNotEmpty()) {
+                lastCaptureQNum = if (digits.startsWith("Q", ignoreCase = true)) {
+                    digits.uppercase()
+                } else {
+                    "Q$digits"
+                }
+                repository.updateQuestionLabel(id, buildCurrentCaptureLabel())
+                Toast.makeText(this, "Label updated: ${buildCurrentCaptureLabel()}", Toast.LENGTH_SHORT).show()
+            }
+            dismissCaptureBar()
+        }
+
+        captureBarBinding.btnQuickQDone.setOnClickListener { submitQNumber() }
+        captureBarBinding.btnQuickQCancel.setOnClickListener { dismissCaptureBar() }
+        captureBarBinding.etQuickQNumber.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                submitQNumber()
+                true
+            } else {
+                false
+            }
+        }
+        captureBarBinding.etQuickQNumber.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                dismissCaptureBar()
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    private fun buildCurrentCaptureLabel(): String {
+        val catShort = if (lastCaptureCategory == DoubtItem.CATEGORY_SKIPPED_OR) "OR" else "DOUBT"
+        val padded = lastCaptureNumber.toString().padStart(2, '0')
+        val parts = mutableListOf<String>()
+        if (lastCapturePrefix.isNotBlank()) parts.add(lastCapturePrefix)
+        parts.add("#$padded")
+        val secQ = listOf(lastCaptureSection, lastCaptureQNum).filter { it.isNotBlank() }.joinToString(" ")
+        if (secQ.isNotBlank()) parts.add(secQ)
+        parts.add(catShort)
+        return parts.joinToString(" • ")
+    }
+
+    private fun setCaptureBarFocusable(focusable: Boolean) {
+        captureBarParams.flags = if (focusable) {
+            captureBarParams.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+        } else {
+            captureBarParams.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        }
+        if (isCaptureBarAttached) {
+            try {
+                windowManager.updateViewLayout(captureBarBinding.root, captureBarParams)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun showCaptureBar(item: DoubtItem, captureNumber: Int, category: String, prefix: String) {
+        lastCapturedItemId = item.id
+        lastCaptureNumber = captureNumber
+        lastCaptureCategory = category
+        lastCapturePrefix = prefix
+        lastCaptureSection = ""
+        lastCaptureQNum = ""
+
+        val catShort = if (category == DoubtItem.CATEGORY_SKIPPED_OR) "OR" else "DOUBT"
+        val padded = captureNumber.toString().padStart(2, '0')
+        captureBarBinding.tvCaptureSaved.text = "Saved #$padded • $catShort"
+        captureBarBinding.layoutCaptureChips.visibility = View.VISIBLE
+        captureBarBinding.layoutQNumberInput.visibility = View.GONE
+        setCaptureBarFocusable(false)
+
+        if (!isCaptureBarAttached) {
+            windowManager.addView(captureBarBinding.root, captureBarParams)
+            isCaptureBarAttached = true
+        } else {
+            windowManager.updateViewLayout(captureBarBinding.root, captureBarParams)
+        }
+
+        uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
+        uiHandler.postDelayed(captureBarAutoDismissRunnable, CAPTURE_BAR_AUTO_DISMISS_MS)
+    }
+
+    private fun dismissCaptureBar() {
+        uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
+        captureBarBinding.etQuickQNumber.clearFocus()
+        if (isCaptureBarAttached) {
+            try {
+                imm.hideSoftInputFromWindow(captureBarBinding.root.windowToken, 0)
+            } catch (_: Exception) {
+            }
+            setCaptureBarFocusable(false)
+            isCaptureBarAttached = false
+            removeViewImmediateSafe(captureBarBinding.root, true)
+        }
+    }
+
+    private fun triggerScreenshotCapture(category: String) {
+        if (!screenCaptureHelper.isReady) {
+            Toast.makeText(
+                this,
+                "Grant screenshot permission to capture silently",
+                Toast.LENGTH_SHORT
+            ).show()
+            launchProjectionPermissionActivity()
+            return
+        }
+
+        hideActionPill()
+        dismissCaptureBar()
+
+        val activeSession = sessionPrefs.getActiveSession()
+        val prefix = sessionPrefs.resolveEffectivePrefix(activeSession)
+        val seqNum = repository.peekNextCaptureNumberForToday()
+
+        screenCaptureHelper.captureScreenshot(
+            categoryTag = category,
+            filePrefix = prefix,
+            sequenceNumber = seqNum,
+            onBeforeCapture = {
+                bubbleBinding.root.visibility = View.INVISIBLE
+                if (isActionPillAttached) actionPillBinding.root.visibility = View.INVISIBLE
+                if (isCaptureBarAttached) captureBarBinding.root.visibility = View.INVISIBLE
+            },
+            onAfterHideComplete = {
+                bubbleBinding.root.visibility = View.VISIBLE
+            },
+            onResult = { result ->
+                when (result) {
+                    is ScreenCaptureHelper.CaptureResult.Success -> {
+                        val hapticConstant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            HapticFeedbackConstants.CONFIRM
+                        } else {
+                            HapticFeedbackConstants.VIRTUAL_KEY
+                        }
+                        bubbleBinding.root.performHapticFeedback(hapticConstant)
+
+                        val addResult = repository.addScreenshotDoubt(
+                            imagePath = result.filePath,
+                            category = category,
+                            session = sessionPrefs.getActiveSession(),
+                            sessionNamePrefix = prefix
+                        )
+                        showCaptureBar(
+                            item = addResult.item,
+                            captureNumber = addResult.dayDoubtNumber,
+                            category = category,
+                            prefix = prefix
+                        )
+                    }
+                    is ScreenCaptureHelper.CaptureResult.Error -> {
+                        Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
+                        if (result.needsPermission) {
+                            hasActiveProjection = false
+                            notifyRunningChanged(isRunning)
+                            launchProjectionPermissionActivity()
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    private fun launchProjectionPermissionActivity() {
+        try {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra(MainActivity.EXTRA_REQUEST_PROJECTION, true)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
         }
     }
 
@@ -616,6 +1013,8 @@ class OverlayService : Service() {
     private fun openSessionDialOverlay(returnToMiniBarAfterDial: Boolean) {
         pendingDialReturnToMiniBar = returnToMiniBarAfterDial
         clearPendingFocusListener()
+        hideActionPill()
+        dismissCaptureBar()
 
         if (isCardAttached) {
             try {
@@ -784,6 +1183,7 @@ class OverlayService : Service() {
     }
 
     private fun showBubble() {
+        hideActionPill()
         if (isCardAttached) {
             isCardAttached = false
             removeViewImmediateSafe(cardBinding.root, true)
@@ -794,6 +1194,7 @@ class OverlayService : Service() {
         }
         hideCloseTarget()
 
+        bubbleBinding.root.visibility = View.VISIBLE
         if (!isBubbleAttached) {
             val metrics = resources.displayMetrics
             bubbleParams.x = bubbleParams.x.coerceIn(0, (metrics.widthPixels - dp(52)).coerceAtLeast(0))
@@ -805,6 +1206,9 @@ class OverlayService : Service() {
 
     private fun showCard() {
         clearPendingFocusListener()
+        cancelPendingSingleTap()
+        hideActionPill()
+        dismissCaptureBar()
         if (isBubbleAttached) {
             isBubbleAttached = false
             removeViewImmediateSafe(bubbleBinding.root, true)
@@ -1138,7 +1542,8 @@ class OverlayService : Service() {
             rawTitle = title,
             content = content,
             subject = "",
-            session = activeSession
+            session = activeSession,
+            category = DoubtItem.CATEGORY_NOTE
         )
 
         val toastText = if (result.wasAutoNamed) {
@@ -1173,12 +1578,25 @@ class OverlayService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val ACTION_STOP = "com.romit.doubtbubble.action.STOP"
         private const val ACTION_OPEN_CARD = "com.romit.doubtbubble.action.OPEN_CARD"
+        const val ACTION_SET_PROJECTION = "com.romit.doubtbubble.action.SET_PROJECTION"
+        const val EXTRA_PROJECTION_RESULT_CODE = "extra_projection_result_code"
+        const val EXTRA_PROJECTION_DATA = "extra_projection_data"
+
         private const val DRAFT_PREFS = "doubt_bubble_draft"
         private const val KEY_DRAFT_TITLE = "draft_title"
         private const val KEY_DRAFT_CONTENT = "draft_content"
 
+        private const val DOUBLE_TAP_TIMEOUT_MS = 260L
+        private const val ACTION_PILL_AUTO_DISMISS_MS = 4500L
+        private const val CAPTURE_BAR_AUTO_DISMISS_MS = 2500L
+        private const val TAGGED_CONFIRM_DISMISS_MS = 650L
+
         @Volatile
         var isRunning: Boolean = false
+            private set
+
+        @Volatile
+        var hasActiveProjection: Boolean = false
             private set
 
         private val mainHandler = Handler(Looper.getMainLooper())

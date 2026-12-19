@@ -2,31 +2,38 @@ package com.romit.doubtbubble.ui
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.romit.doubtbubble.R
 import com.romit.doubtbubble.data.DoubtRepository
+import com.romit.doubtbubble.data.DoubtRepository.DoubtFilter
 import com.romit.doubtbubble.data.DoubtRepository.SessionGroup
 import com.romit.doubtbubble.data.SessionPrefs
 import com.romit.doubtbubble.databinding.ActivityMainBinding
 import com.romit.doubtbubble.databinding.DialogEditDoubtBinding
 import com.romit.doubtbubble.model.DoubtItem
 import com.romit.doubtbubble.service.OverlayService
+import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
@@ -35,7 +42,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var sessionPrefs: SessionPrefs
     private lateinit var adapter: DoubtAdapter
 
+    private var currentFilter: DoubtFilter = DoubtFilter.ALL
     private var pendingStartAfterPermissions = false
+    private var pendingProjectionOnly = false
     private var hasPromptedBatteryThisSession = false
 
     private val overlayPermissionLauncher = registerForActivityResult(
@@ -68,8 +77,37 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) {
         if (pendingStartAfterPermissions) {
-            pendingStartAfterPermissions = false
-            launchOverlayService()
+            requestMediaProjection(projectionOnly = false)
+        }
+    }
+
+    private val mediaProjectionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val wasProjectionOnly = pendingProjectionOnly
+        pendingProjectionOnly = false
+
+        if (wasProjectionOnly) {
+            if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+                sendProjectionToService(result.resultCode, result.data!!)
+                Toast.makeText(this, "Screenshot capture ready", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "Screenshot permission declined", Toast.LENGTH_SHORT).show()
+            }
+            updateBubbleStatusUi()
+            return@registerForActivityResult
+        }
+
+        pendingStartAfterPermissions = false
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            launchOverlayService(result.resultCode, result.data)
+        } else {
+            Toast.makeText(
+                this,
+                "Bubble started (notes only). Tap Enable Capture for screenshots.",
+                Toast.LENGTH_SHORT
+            ).show()
+            launchOverlayService(null, null)
         }
     }
 
@@ -102,12 +140,36 @@ class MainActivity : AppCompatActivity() {
             onCopySession = { session -> handleCopySession(session) },
             onClearSession = { session -> confirmClearSession(session) },
             onItemClick = { item -> showEditDialog(item) },
-            onToggleResolved = { item -> repository.toggleResolved(item.id) },
+            onThumbnailClick = { item ->
+                ImageViewerDialog.show(this, item) { shareDoubt(it) }
+            },
+            onShareClick = { item -> shareDoubt(item) },
+            onSetSolved = { item, solved -> repository.setSolved(item.id, solved) },
             onDeleteClick = { item -> confirmDelete(item) }
         )
 
         binding.rvDoubts.layoutManager = LinearLayoutManager(this)
         binding.rvDoubts.adapter = adapter
+
+        binding.etSessionPrefix.setText(sessionPrefs.sessionNamePrefix)
+        binding.etSessionPrefix.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                sessionPrefs.sessionNamePrefix = s?.toString().orEmpty()
+            }
+        })
+
+        binding.chipGroupFilter.setOnCheckedStateChangeListener { _, checkedIds ->
+            val checkedId = checkedIds.firstOrNull() ?: R.id.chipFilterAll
+            currentFilter = when (checkedId) {
+                R.id.chipFilterSkipped -> DoubtFilter.SKIPPED_OR
+                R.id.chipFilterDoubts -> DoubtFilter.DOUBTS
+                R.id.chipFilterSolved -> DoubtFilter.SOLVED
+                else -> DoubtFilter.ALL
+            }
+            refreshDoubts()
+        }
 
         binding.btnExportAll.setOnClickListener {
             showExportDialog()
@@ -156,6 +218,10 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Session reset", Toast.LENGTH_SHORT).show()
         }
 
+        binding.btnEnableCapture.setOnClickListener {
+            requestMediaProjection(projectionOnly = true)
+        }
+
         binding.switchBubble.setOnClickListener {
             val shouldStart = binding.switchBubble.isChecked
             if (shouldStart) {
@@ -164,6 +230,25 @@ class MainActivity : AppCompatActivity() {
                 pendingStartAfterPermissions = false
                 stopService(Intent(this, OverlayService::class.java))
                 updateBubbleStatusUi()
+            }
+        }
+
+        handleProjectionRequestIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleProjectionRequestIntent(intent)
+    }
+
+    private fun handleProjectionRequestIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_REQUEST_PROJECTION, false) == true) {
+            intent.removeExtra(EXTRA_REQUEST_PROJECTION)
+            if (OverlayService.isRunning) {
+                requestMediaProjection(projectionOnly = true)
+            } else {
+                startOverlayFlow()
             }
         }
     }
@@ -192,21 +277,48 @@ class MainActivity : AppCompatActivity() {
         updateActiveSessionUi()
     }
 
+    override fun onDestroy() {
+        adapter.shutdown()
+        super.onDestroy()
+    }
+
     private fun refreshDoubts() {
-        val groups = repository.getDayGroups()
+        val groups = repository.getDayGroups(currentFilter)
         adapter.submitGroups(groups)
         binding.layoutEmpty.visibility = if (groups.isEmpty()) View.VISIBLE else View.GONE
-        binding.btnExportAll.isEnabled = groups.isNotEmpty()
+        if (groups.isEmpty()) {
+            when (currentFilter) {
+                DoubtFilter.ALL -> {
+                    binding.tvEmptyTitle.text = getString(R.string.empty_title)
+                    binding.tvEmptySubtitle.text = getString(R.string.empty_subtitle)
+                }
+                DoubtFilter.SKIPPED_OR -> {
+                    binding.tvEmptyTitle.text = "No skipped (OR) questions"
+                    binding.tvEmptySubtitle.text = "Double-tap the floating bubble to silently capture an OR question."
+                }
+                DoubtFilter.DOUBTS -> {
+                    binding.tvEmptyTitle.text = "No doubts in this filter"
+                    binding.tvEmptySubtitle.text = "Single-tap the bubble and pick Doubt or Note to log one."
+                }
+                DoubtFilter.SOLVED -> {
+                    binding.tvEmptyTitle.text = "Nothing marked solved yet"
+                    binding.tvEmptySubtitle.text = "Check off questions as you review them to track progress."
+                }
+            }
+        }
+        binding.btnExportAll.isEnabled = repository.getDayGroups(DoubtFilter.ALL).isNotEmpty()
     }
 
     private fun updateBubbleStatusUi() {
         val running = OverlayService.isRunning
+        val hasProjection = OverlayService.hasActiveProjection
         binding.switchBubble.isChecked = running
-        binding.tvBubbleStatus.text = if (running) {
-            getString(R.string.bubble_status_active)
-        } else {
-            getString(R.string.bubble_status_inactive)
+        binding.tvBubbleStatus.text = when {
+            running && hasProjection -> "Active • Private capture ready"
+            running -> "Active • Capture off (notes only)"
+            else -> getString(R.string.bubble_status_inactive)
         }
+        binding.btnEnableCapture.visibility = if (running && !hasProjection) View.VISIBLE else View.GONE
     }
 
     private fun updateActiveSessionUi() {
@@ -229,12 +341,12 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val count = session.doubts.size
-        copyText(plainDoubts, "Copied $count ${if (count == 1) "doubt" else "doubts"}")
+        copyText(plainDoubts, "Copied $count ${if (count == 1) "item" else "items"}")
 
         if (sessionPrefs.askToClearAfterCopyAll) {
             MaterialAlertDialogBuilder(this)
                 .setTitle("Clear Copied Session?")
-                .setMessage("Remove all $count doubt(s) from \"${session.title}\"?")
+                .setMessage("Remove all $count item(s) from \"${session.title}\"?")
                 .setPositiveButton("Clear") { _, _ ->
                     repository.deleteSessionDoubts(session.dateIso, session.sessionId)
                     Toast.makeText(this, "Session cleared", Toast.LENGTH_SHORT).show()
@@ -248,10 +360,10 @@ class MainActivity : AppCompatActivity() {
         val count = session.doubts.size
         MaterialAlertDialogBuilder(this)
             .setTitle("Clear Section?")
-            .setMessage("Delete $count doubt(s) in \"${session.title}\"? Other sessions will not be affected.")
+            .setMessage("Delete $count item(s) in \"${session.title}\"? Other sessions will not be affected.")
             .setPositiveButton("Clear") { _, _ ->
                 repository.deleteSessionDoubts(session.dateIso, session.sessionId)
-                Toast.makeText(this, "Cleared $count doubt(s)", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Cleared $count item(s)", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -263,7 +375,7 @@ class MainActivity : AppCompatActivity() {
             binding.switchBubble.isChecked = false
             MaterialAlertDialogBuilder(this)
                 .setTitle("Allow Display Over Other Apps")
-                .setMessage("DoubtBubble needs overlay permission so the floating bubble can stay visible over quiz websites and apps.")
+                .setMessage("DoubtBubble needs overlay permission so the floating bubble can stay visible over sample papers and quiz apps.")
                 .setPositiveButton("Open Settings") { _, _ ->
                     val intent = Intent(
                         Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -302,8 +414,21 @@ class MainActivity : AppCompatActivity() {
             promptBatteryOptimization(forcePrompt = false)
             return
         }
-        pendingStartAfterPermissions = false
-        launchOverlayService()
+        requestMediaProjection(projectionOnly = false)
+    }
+
+    private fun requestMediaProjection(projectionOnly: Boolean) {
+        try {
+            pendingProjectionOnly = projectionOnly
+            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
+        } catch (_: Exception) {
+            pendingProjectionOnly = false
+            if (!projectionOnly) {
+                pendingStartAfterPermissions = false
+                launchOverlayService(null, null)
+            }
+        }
     }
 
     @SuppressLint("BatteryLife")
@@ -319,7 +444,7 @@ class MainActivity : AppCompatActivity() {
         }
         MaterialAlertDialogBuilder(this)
             .setTitle("Keep Floating Bubble Alive")
-            .setMessage("To prevent your phone (especially Vivo/OEM battery savers) from killing the floating bubble mid-quiz, allow unrestricted background battery usage.")
+            .setMessage("To prevent your phone (especially Vivo/OEM battery savers) from killing the floating bubble mid-paper, allow unrestricted background battery usage.")
             .setPositiveButton("Allow") { _, _ ->
                 try {
                     val intent = Intent(
@@ -329,28 +454,75 @@ class MainActivity : AppCompatActivity() {
                     batteryOptimizationLauncher.launch(intent)
                 } catch (_: Exception) {
                     if (pendingStartAfterPermissions) {
-                        pendingStartAfterPermissions = false
-                        launchOverlayService()
+                        requestMediaProjection(projectionOnly = false)
                     }
                 }
             }
             .setNegativeButton("Not Now") { _, _ ->
                 if (pendingStartAfterPermissions) {
-                    pendingStartAfterPermissions = false
-                    launchOverlayService()
+                    requestMediaProjection(projectionOnly = false)
                 }
             }
             .show()
     }
 
-    private fun launchOverlayService() {
+    private fun launchOverlayService(projectionResultCode: Int?, projectionData: Intent?) {
         if (!Settings.canDrawOverlays(this)) {
             updateBubbleStatusUi()
             return
         }
-        val intent = Intent(this, OverlayService::class.java)
+        val intent = Intent(this, OverlayService::class.java).apply {
+            if (projectionResultCode == Activity.RESULT_OK && projectionData != null) {
+                action = OverlayService.ACTION_SET_PROJECTION
+                putExtra(OverlayService.EXTRA_PROJECTION_RESULT_CODE, projectionResultCode)
+                putExtra(OverlayService.EXTRA_PROJECTION_DATA, projectionData)
+            }
+        }
         ContextCompat.startForegroundService(this, intent)
         updateBubbleStatusUi()
+    }
+
+    private fun sendProjectionToService(resultCode: Int, data: Intent) {
+        val intent = Intent(this, OverlayService::class.java).apply {
+            action = OverlayService.ACTION_SET_PROJECTION
+            putExtra(OverlayService.EXTRA_PROJECTION_RESULT_CODE, resultCode)
+            putExtra(OverlayService.EXTRA_PROJECTION_DATA, data)
+        }
+        ContextCompat.startForegroundService(this, intent)
+    }
+
+    private fun shareDoubt(item: DoubtItem) {
+        val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
+        val imgPath = item.imagePath?.takeIf { it.isNotBlank() }
+        if (imgPath != null) {
+            val file = File(imgPath)
+            if (!file.exists()) {
+                Toast.makeText(this, "Screenshot file not found", Toast.LENGTH_SHORT).show()
+                return
+            }
+            try {
+                val uri = FileProvider.getUriForFile(
+                    this,
+                    "${packageName}.fileprovider",
+                    file
+                )
+                val shareText = if (item.content.isNotBlank()) "$label\n${item.content}" else label
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "image/jpeg"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_TEXT, shareText)
+                    clipData = ClipData.newRawUri(label, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(intent, "Share question"))
+            } catch (_: Exception) {
+                Toast.makeText(this, "Unable to share screenshot", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            val prefix = if (item.subject.isNotBlank()) "[${item.subject}] " else ""
+            val body = "$prefix$label\n${item.content}".trim()
+            shareText(body, label)
+        }
     }
 
     private fun showExportDialog() {
@@ -386,9 +558,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun showEditDialog(item: DoubtItem) {
         val dialogBinding = DialogEditDoubtBinding.inflate(layoutInflater)
-        dialogBinding.etEditTitle.setText(item.title)
+        val initialTitle = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
+        dialogBinding.etEditTitle.setText(initialTitle)
         dialogBinding.etEditContent.setText(item.content)
-        dialogBinding.switchEditResolved.isChecked = item.resolved
+        dialogBinding.switchEditResolved.isChecked = item.isEffectivelySolved
 
         when (item.subject) {
             "Math" -> dialogBinding.chipGroupEditSubject.check(R.id.chipEditMath)
@@ -400,10 +573,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         MaterialAlertDialogBuilder(this)
-            .setTitle("View / Edit Doubt")
+            .setTitle("View / Edit")
             .setView(dialogBinding.root)
             .setPositiveButton("Save") { _, _ ->
                 val newTitle = dialogBinding.etEditTitle.text?.toString()?.trim().orEmpty()
+                    .ifEmpty { initialTitle }
                 val newContent = dialogBinding.etEditContent.text?.toString()?.trim().orEmpty()
                 val newSubject = when (dialogBinding.chipGroupEditSubject.checkedChipId) {
                     R.id.chipEditMath -> "Math"
@@ -413,27 +587,35 @@ class MainActivity : AppCompatActivity() {
                     R.id.chipEditOther -> "Other"
                     else -> ""
                 }
+                val solved = dialogBinding.switchEditResolved.isChecked
                 repository.updateDoubt(
                     item.copy(
-                        title = newTitle.ifEmpty { item.title },
+                        title = newTitle,
+                        questionLabel = if (item.questionLabel != null || !item.imagePath.isNullOrBlank()) newTitle else null,
                         content = newContent,
                         subject = newSubject,
-                        resolved = dialogBinding.switchEditResolved.isChecked
+                        resolved = solved,
+                        isSolved = solved
                     )
                 )
             }
-            .setNeutralButton("Copy") { _, _ ->
-                val prefix = if (item.subject.isNotBlank()) "[${item.subject}] " else ""
-                copyText("$prefix${item.title}\n${item.content}".trim(), "Copied doubt")
+            .setNeutralButton("Share") { _, _ ->
+                shareDoubt(item)
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
     private fun confirmDelete(item: DoubtItem) {
+        val displayTitle = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
+        val msg = if (!item.imagePath.isNullOrBlank()) {
+            "This item and its private screenshot will be permanently deleted."
+        } else {
+            "This doubt will be permanently removed from offline storage."
+        }
         MaterialAlertDialogBuilder(this)
-            .setTitle("Delete \"${item.title}\"?")
-            .setMessage("This doubt will be permanently removed from offline storage.")
+            .setTitle("Delete \"$displayTitle\"?")
+            .setMessage(msg)
             .setPositiveButton("Delete") { _, _ ->
                 repository.deleteDoubt(item.id)
             }
@@ -445,5 +627,9 @@ class MainActivity : AppCompatActivity() {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("DoubtBubble", text))
         Toast.makeText(this, toastMessage, Toast.LENGTH_SHORT).show()
+    }
+
+    companion object {
+        const val EXTRA_REQUEST_PROJECTION = "extra_request_projection"
     }
 }
