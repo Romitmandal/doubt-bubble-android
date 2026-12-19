@@ -211,6 +211,10 @@ class OverlayService : Service() {
             cardParams.y = cardParams.y.coerceIn(0, (screenH - dp(80)).coerceAtLeast(0))
             applyCardSize()
         }
+        if (isCaptureBarAttached) {
+            applyCaptureBarWidth()
+            updateViewLayoutSafe(captureBarBinding.root, captureBarParams)
+        }
     }
 
     override fun onDestroy() {
@@ -592,7 +596,30 @@ class OverlayService : Service() {
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun setupCaptureBarControls() {
+        val extendChipBarTimer: () -> Unit = {
+            if (isCaptureBarAttached && captureBarBinding.scrollCaptureChips.visibility == View.VISIBLE) {
+                uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
+                uiHandler.postDelayed(captureBarAutoDismissRunnable, CAPTURE_BAR_INTERACTION_DISMISS_MS)
+            }
+        }
+
+        captureBarBinding.scrollCaptureChips.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN,
+                MotionEvent.ACTION_MOVE,
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_CANCEL -> extendChipBarTimer()
+            }
+            false
+        }
+        captureBarBinding.scrollCaptureChips.setOnScrollChangeListener { _, scrollX, _, oldScrollX, _ ->
+            if (scrollX != oldScrollX) {
+                extendChipBarTimer()
+            }
+        }
+
         val applySection: (String) -> Unit = { sec ->
             val id = lastCapturedItemId
             if (id != null) {
@@ -651,6 +678,17 @@ class OverlayService : Service() {
             uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
             uiHandler.postDelayed(captureBarAutoDismissRunnable, Q_INPUT_IDLE_DISMISS_MS)
         }
+
+        captureBarBinding.etQuickQNumber.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                if (captureBarBinding.layoutQNumberInput.visibility == View.VISIBLE) {
+                    uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
+                    uiHandler.postDelayed(captureBarAutoDismissRunnable, Q_INPUT_IDLE_DISMISS_MS)
+                }
+            }
+        })
 
         captureBarBinding.etQuickDoubtNote.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -753,6 +791,24 @@ class OverlayService : Service() {
         }
     }
 
+    private fun applyCaptureBarWidth() {
+        val screenW = resources.displayMetrics.widthPixels
+        val maxBarWidth = (screenW - dp(24)).coerceAtLeast(dp(240))
+        // Root layout uses 12dp horizontal padding on each side (24dp total).
+        val maxScrollWidth = (maxBarWidth - dp(24)).coerceAtLeast(dp(200))
+        captureBarBinding.layoutCaptureChips.measure(
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val chipsWidth = captureBarBinding.layoutCaptureChips.measuredWidth
+        val targetWidth = if (chipsWidth > 0) minOf(chipsWidth, maxScrollWidth) else maxScrollWidth
+        val lp = captureBarBinding.scrollCaptureChips.layoutParams
+        if (lp.width != targetWidth) {
+            lp.width = targetWidth
+            captureBarBinding.scrollCaptureChips.layoutParams = lp
+        }
+    }
+
     private fun showCaptureBar(item: DoubtItem, captureNumber: Int, category: String, prefix: String) {
         lastCapturedItemId = item.id
         lastCaptureNumber = captureNumber
@@ -763,8 +819,11 @@ class OverlayService : Service() {
 
         val catShort = if (category == DoubtItem.CATEGORY_SKIPPED_OR) "OR" else "DOUBT"
         val padded = captureNumber.toString().padStart(2, '0')
+        captureBarBinding.root.visibility = View.VISIBLE
         captureBarBinding.tvCaptureSaved.text = "Saved #$padded • $catShort"
         captureBarBinding.scrollCaptureChips.visibility = View.VISIBLE
+        captureBarBinding.scrollCaptureChips.scrollTo(0, 0)
+        applyCaptureBarWidth()
         captureBarBinding.etQuickQNumber.clearFocus()
         captureBarBinding.etQuickDoubtNote.clearFocus()
         captureBarBinding.layoutQNumberInput.visibility = View.GONE
@@ -1710,7 +1769,8 @@ class OverlayService : Service() {
         private const val DOUBLE_TAP_TIMEOUT_MS = 260L
         private const val ACTION_PILL_AUTO_DISMISS_MS = 4500L
         private const val CAPTURE_BAR_AUTO_DISMISS_MS = 2500L
-        private const val TAGGED_CONFIRM_DISMISS_MS = 650L
+        private const val CAPTURE_BAR_INTERACTION_DISMISS_MS = 3500L
+        private const val TAGGED_CONFIRM_DISMISS_MS = 2200L
         private const val Q_INPUT_IDLE_DISMISS_MS = 15_000L
 
         @Volatile
