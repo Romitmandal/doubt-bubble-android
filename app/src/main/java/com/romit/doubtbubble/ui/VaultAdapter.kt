@@ -69,7 +69,13 @@ class VaultAdapter(
         private val binding: ItemVaultSubjectBinding
     ) : RecyclerView.ViewHolder(binding.root) {
 
+        init {
+            MotionTokens.attachPressFeedback(binding.root, 0.975f)
+        }
+
         fun bind(row: VaultRow.SubjectRow) {
+            binding.root.scaleX = 1f
+            binding.root.scaleY = 1f
             val subject = row.subject
             val accentColor = parseColorSafe(
                 subject.colorHex,
@@ -82,9 +88,13 @@ class VaultAdapter(
             binding.tvSubjectMeta.text = "$chLabel • $itemLabel"
 
             binding.ringSubjectProgress.setAccentColor(accentColor)
-            binding.ringSubjectProgress.setProgress(row.solvedCount, row.totalCount, animate = true)
+            binding.ringSubjectProgress.setProgress(
+                solved = row.solvedCount,
+                total = row.totalCount,
+                animate = true,
+                animateKey = "sub:${subject.id}"
+            )
 
-            MotionTokens.attachPressFeedback(binding.root, 0.975f)
             binding.root.setOnClickListener { onSubjectClick(subject) }
             binding.btnSubjectMore.setOnClickListener { anchor ->
                 val popup = PopupMenu(anchor.context, anchor)
@@ -106,7 +116,13 @@ class VaultAdapter(
         private val binding: ItemVaultChapterBinding
     ) : RecyclerView.ViewHolder(binding.root) {
 
+        init {
+            MotionTokens.attachPressFeedback(binding.root, 0.975f)
+        }
+
         fun bind(row: VaultRow.ChapterRow) {
+            binding.root.scaleX = 1f
+            binding.root.scaleY = 1f
             val chapter = row.chapter
             val accentColor = parseColorSafe(
                 row.accentColorHex,
@@ -124,9 +140,13 @@ class VaultAdapter(
             binding.tvChapterMeta.text = parts.joinToString(" • ")
 
             binding.ringChapterProgress.setAccentColor(accentColor)
-            binding.ringChapterProgress.setProgress(row.solvedCount, row.totalCount, animate = true)
+            binding.ringChapterProgress.setProgress(
+                solved = row.solvedCount,
+                total = row.totalCount,
+                animate = true,
+                animateKey = "ch:${chapter.id}"
+            )
 
-            MotionTokens.attachPressFeedback(binding.root, 0.975f)
             binding.root.setOnClickListener { onChapterClick(chapter) }
             binding.btnChapterMore.setOnClickListener { anchor ->
                 val popup = PopupMenu(anchor.context, anchor)

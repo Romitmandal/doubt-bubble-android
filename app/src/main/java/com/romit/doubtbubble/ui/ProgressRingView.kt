@@ -16,8 +16,9 @@ import com.romit.doubtbubble.R
 
 /**
  * Pure Canvas circular progress ring displaying solved/total progress for Vault cards.
- * Uses spatial SpringAnimation for arc sweep and critically-damped effects spring
- * when transitioning to the success tint at 100%.
+ * - Caches theme colors in init (no resource lookups in onDraw).
+ * - Auto-fits label text inside the inner ring diameter across counts & font scales.
+ * - Tracks bound animateKey so recycled ViewHolders jump cleanly when switching folders.
  */
 class ProgressRingView @JvmOverloads constructor(
     context: Context,
@@ -30,6 +31,10 @@ class ProgressRingView @JvmOverloads constructor(
     private val arcBounds = RectF()
     private val argbEvaluator = ArgbEvaluator()
 
+    private val textPrimaryColor: Int = ContextCompat.getColor(context, R.color.text_primary)
+    private val successColor: Int = ContextCompat.getColor(context, R.color.success)
+    private var accentColor: Int = ContextCompat.getColor(context, R.color.primary)
+
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = strokePx
@@ -41,19 +46,17 @@ class ProgressRingView @JvmOverloads constructor(
         style = Paint.Style.STROKE
         strokeWidth = strokePx
         strokeCap = Paint.Cap.ROUND
-        color = ContextCompat.getColor(context, R.color.primary)
+        color = accentColor
     }
 
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ContextCompat.getColor(context, R.color.text_primary)
+        color = textPrimaryColor
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        textSize = 10.5f * resources.displayMetrics.scaledDensity
+        textSize = 10.5f * density
     }
 
-    private var accentColor: Int = ContextCompat.getColor(context, R.color.primary)
-    private val successColor: Int = ContextCompat.getColor(context, R.color.success)
-
+    private var boundKey: String? = null
     private var solvedCount = 0
     private var totalCount = 0
     private var animatedFraction = 0f
@@ -83,16 +86,26 @@ class ProgressRingView @JvmOverloads constructor(
         invalidate()
     }
 
-    fun setProgress(solved: Int, total: Int, animate: Boolean = true) {
+    fun setProgress(
+        solved: Int,
+        total: Int,
+        animate: Boolean = true,
+        animateKey: String? = null
+    ) {
         val safeTotal = total.coerceAtLeast(0)
         val safeSolved = solved.coerceIn(0, safeTotal)
+        val isSameItem = animateKey != null && animateKey == boundKey
+        val shouldAnimate = animate && (animateKey == null || isSameItem) &&
+            !MotionTokens.isReducedMotion(context)
+        boundKey = animateKey
+
         solvedCount = safeSolved
         totalCount = safeTotal
 
         val targetFraction = if (safeTotal > 0) safeSolved.toFloat() / safeTotal.toFloat() else 0f
         val targetBlend = if (safeTotal > 0 && safeSolved >= safeTotal) 1f else 0f
 
-        if (!animate || MotionTokens.isReducedMotion(context)) {
+        if (!shouldAnimate) {
             progressSpring?.cancel()
             colorSpring?.cancel()
             animatedFraction = targetFraction
@@ -149,11 +162,14 @@ class ProgressRingView @JvmOverloads constructor(
         }
 
         val label = if (totalCount == 0) "0" else "$solvedCount/$totalCount"
-        textPaint.color = if (successBlend > 0.5f) {
-            successColor
-        } else {
-            ContextCompat.getColor(context, R.color.text_primary)
+        val maxTextWidth = (width - (strokePx * 2f) - 10f * density).coerceAtLeast(10f * density)
+        val baseSize = 10.5f * density
+        textPaint.textSize = baseSize
+        val measured = textPaint.measureText(label)
+        if (measured > maxTextWidth && measured > 0f) {
+            textPaint.textSize = (baseSize * (maxTextWidth / measured)).coerceAtLeast(7f * density)
         }
+        textPaint.color = if (successBlend > 0.5f) successColor else textPrimaryColor
         val textY = height / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
         canvas.drawText(label, width / 2f, textY, textPaint)
     }

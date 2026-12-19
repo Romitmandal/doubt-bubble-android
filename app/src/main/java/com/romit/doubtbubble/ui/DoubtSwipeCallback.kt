@@ -9,6 +9,7 @@ import android.graphics.Typeface
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.core.content.ContextCompat
+import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.RecyclerView
 import com.romit.doubtbubble.R
@@ -18,14 +19,15 @@ import kotlin.math.abs
 /**
  * Horizontal swipe callback restricted strictly to DoubtRow cards:
  * - Swipe RIGHT -> Toggle Solved (green sweep + check icon + haptic tick)
- * - Swipe LEFT  -> Save to Vault (indigo sweep + bookmark icon + haptic tick)
- * Clamps travel distance, restores alpha/translation cleanly in clearView().
+ * - Swipe LEFT  -> Save to Vault / Move (indigo sweep + bookmark icon + haptic tick)
+ * Returns smoothly with a spatial spring instead of snapping abruptly to 0.
  */
 class DoubtSwipeCallback(
     context: Context,
     private val getRowAt: (position: Int) -> DoubtAdapter.Row?,
     private val onToggleSolved: (DoubtItem) -> Unit,
-    private val onSaveToVault: (DoubtItem) -> Unit
+    private val onSaveToVault: (DoubtItem) -> Unit,
+    private val vaultActionLabel: String = "Vault"
 ) : ItemTouchHelper.SimpleCallback(0, ItemTouchHelper.LEFT or ItemTouchHelper.RIGHT) {
 
     private val density = context.resources.displayMetrics.density
@@ -81,15 +83,29 @@ class DoubtSwipeCallback(
         lastThresholdPosition = RecyclerView.NO_POSITION
         lastThresholdCrossed = false
 
-        // Snap card back smoothly before updating state/opening sheet
-        viewHolder.itemView.translationX = 0f
-        viewHolder.itemView.scaleX = 1f
-        viewHolder.itemView.scaleY = 1f
-        (viewHolder.bindingAdapter)?.notifyItemChanged(pos)
+        val itemView = viewHolder.itemView
+        val adapter = viewHolder.bindingAdapter
+        val dispatchAction = {
+            when (direction) {
+                ItemTouchHelper.RIGHT -> onToggleSolved(row.doubt)
+                ItemTouchHelper.LEFT -> onSaveToVault(row.doubt)
+            }
+        }
 
-        when (direction) {
-            ItemTouchHelper.RIGHT -> onToggleSolved(row.doubt)
-            ItemTouchHelper.LEFT -> onSaveToVault(row.doubt)
+        // Smoothly spring the card back to 0 before notifying adapter reset so there is no snap/flicker.
+        MotionTokens.springTo(
+            view = itemView,
+            property = DynamicAnimation.TRANSLATION_X,
+            finalValue = 0f,
+            stiffness = MotionTokens.SNAPPY_STIFFNESS,
+            dampingRatio = MotionTokens.SPATIAL_DAMPING
+        ) {
+            itemView.translationX = 0f
+            adapter?.notifyItemChanged(pos)
+            dispatchAction()
+        } ?: run {
+            adapter?.notifyItemChanged(pos)
+            dispatchAction()
         }
     }
 
@@ -179,7 +195,7 @@ class DoubtSwipeCallback(
             labelPaint.alpha = (progress * 255).toInt()
             labelPaint.textAlign = Paint.Align.RIGHT
             val textY = cy - (labelPaint.descent() + labelPaint.ascent()) / 2f
-            c.drawText("Vault", iconLeft - dp(8f), textY, labelPaint)
+            c.drawText(vaultActionLabel, iconLeft - dp(8f), textY, labelPaint)
         }
 
         itemView.translationX = clampedDx

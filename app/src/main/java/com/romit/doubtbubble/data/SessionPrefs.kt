@@ -63,17 +63,6 @@ class SessionPrefs private constructor(context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
 
-    init {
-        // One-time migration: only if KEY_SESSION_NAME_PREFIX has never been saved yet,
-        // carry over a legacy non-empty value from KEY_LAST_NONEMPTY_PREFIX.
-        if (!prefs.contains(KEY_SESSION_NAME_PREFIX)) {
-            val lastSticky = prefs.getString(KEY_LAST_NONEMPTY_PREFIX, "").orEmpty().trim()
-            if (lastSticky.isNotBlank()) {
-                prefs.edit().putString(KEY_SESSION_NAME_PREFIX, sanitizePrefix(lastSticky)).apply()
-            }
-        }
-    }
-
     fun addListener(listener: () -> Unit) {
         listeners.addIfAbsent(listener)
     }
@@ -111,30 +100,6 @@ class SessionPrefs private constructor(context: Context) {
             prefs.edit().putInt(KEY_AUTO_DELETE_DAYS, value.days).apply()
             notifyListeners()
         }
-
-    var sessionNamePrefix: String
-        get() = prefs.getString(KEY_SESSION_NAME_PREFIX, "").orEmpty()
-        set(value) {
-            val clean = sanitizePrefix(value)
-            val editor = prefs.edit().putString(KEY_SESSION_NAME_PREFIX, clean)
-            if (clean.isNotBlank()) {
-                editor.putString(KEY_LAST_NONEMPTY_PREFIX, clean)
-            } else {
-                editor.remove(KEY_LAST_NONEMPTY_PREFIX)
-            }
-            editor.apply()
-        }
-
-    fun clearSessionNamePrefix() {
-        prefs.edit()
-            .putString(KEY_SESSION_NAME_PREFIX, "")
-            .remove(KEY_LAST_NONEMPTY_PREFIX)
-            .apply()
-        notifyListeners()
-    }
-
-    val stickyPrefix: String
-        get() = sessionNamePrefix.trim()
 
     var isSuppressedForCurrentRun: Boolean
         get() = prefs.getBoolean(KEY_SUPPRESSED, false)
@@ -316,8 +281,6 @@ class SessionPrefs private constructor(context: Context) {
         private const val KEY_ACTIVE_END = "active_session_end"
         private const val KEY_ACTIVE_LABEL = "active_session_label"
         private const val KEY_SUPPRESSED = "suppressed_for_current_run"
-        private const val KEY_SESSION_NAME_PREFIX = "session_name_prefix"
-        private const val KEY_LAST_NONEMPTY_PREFIX = "last_nonempty_session_prefix"
         const val QUICK_SECTION_ID_PREFIX = "quick:"
 
         private const val KEY_ASK_AUTO = "setting_ask_session_auto"
@@ -349,18 +312,6 @@ class SessionPrefs private constructor(context: Context) {
             return raw.trim()
                 .replace(Regex("\\s+"), " ")
                 .take(20)
-        }
-
-        fun sanitizePrefix(raw: String): String {
-            return raw.trim()
-                .replace(Regex("\\s+"), " ")
-                .take(32)
-        }
-
-        fun normalizePrefixKey(prefix: String): String {
-            return prefix.trim()
-                .replace(Regex("\\s+"), " ")
-                .lowercase(Locale.US)
         }
     }
 }
