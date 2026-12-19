@@ -611,7 +611,9 @@ class OverlayService : Service() {
 
         captureBarBinding.chipAddQ.setOnClickListener {
             uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
+            captureBarBinding.etQuickDoubtNote.clearFocus()
             captureBarBinding.scrollCaptureChips.visibility = View.GONE
+            captureBarBinding.layoutDoubtNoteInput.visibility = View.GONE
             captureBarBinding.layoutQNumberInput.visibility = View.VISIBLE
             captureBarBinding.etQuickQNumber.setText("")
             // Place near top so no soft keyboard overlaps the input bar
@@ -627,6 +629,40 @@ class OverlayService : Service() {
             // Safety timeout so focusable overlay can never stay stranded indefinitely
             uiHandler.postDelayed(captureBarAutoDismissRunnable, Q_INPUT_IDLE_DISMISS_MS)
         }
+
+        captureBarBinding.chipAddDoubt.setOnClickListener {
+            uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
+            captureBarBinding.etQuickQNumber.clearFocus()
+            captureBarBinding.scrollCaptureChips.visibility = View.GONE
+            captureBarBinding.layoutQNumberInput.visibility = View.GONE
+            captureBarBinding.layoutDoubtNoteInput.visibility = View.VISIBLE
+            captureBarBinding.etQuickDoubtNote.setText("")
+            // Place near top so no soft keyboard overlaps the inline note input
+            captureBarParams.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            captureBarParams.y = dp(96)
+            setCaptureBarFocusable(true)
+            captureBarBinding.etQuickDoubtNote.requestFocus()
+            captureBarBinding.etQuickDoubtNote.post {
+                if (isCaptureBarAttached) {
+                    imm.showSoftInput(captureBarBinding.etQuickDoubtNote, InputMethodManager.SHOW_IMPLICIT)
+                }
+            }
+            // Same 15s idle safety timeout restores FLAG_NOT_FOCUSABLE safely
+            uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
+            uiHandler.postDelayed(captureBarAutoDismissRunnable, Q_INPUT_IDLE_DISMISS_MS)
+        }
+
+        captureBarBinding.etQuickDoubtNote.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                // Reset the idle safety timeout while the user types.
+                if (captureBarBinding.layoutDoubtNoteInput.visibility == View.VISIBLE) {
+                    uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
+                    uiHandler.postDelayed(captureBarAutoDismissRunnable, Q_INPUT_IDLE_DISMISS_MS)
+                }
+            }
+        })
 
         val submitQNumber: () -> Unit = {
             val digits = captureBarBinding.etQuickQNumber.text?.toString()?.trim().orEmpty()
@@ -654,6 +690,37 @@ class OverlayService : Service() {
             }
         }
         captureBarBinding.etQuickQNumber.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                dismissCaptureBar()
+                true
+            } else {
+                false
+            }
+        }
+
+        val submitDoubtNote: () -> Unit = {
+            val note = captureBarBinding.etQuickDoubtNote.text?.toString()?.trim().orEmpty()
+            val id = lastCapturedItemId
+            if (id != null) {
+                repository.updateScreenshotDoubtNote(id, note)
+                if (note.isNotEmpty()) {
+                    Toast.makeText(this, "Doubt note attached", Toast.LENGTH_SHORT).show()
+                }
+            }
+            dismissCaptureBar()
+        }
+
+        captureBarBinding.btnQuickDoubtDone.setOnClickListener { submitDoubtNote() }
+        captureBarBinding.btnQuickDoubtCancel.setOnClickListener { dismissCaptureBar() }
+        captureBarBinding.etQuickDoubtNote.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                submitDoubtNote()
+                true
+            } else {
+                false
+            }
+        }
+        captureBarBinding.etQuickDoubtNote.setOnKeyListener { _, keyCode, event ->
             if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
                 dismissCaptureBar()
                 true
@@ -698,7 +765,10 @@ class OverlayService : Service() {
         val padded = captureNumber.toString().padStart(2, '0')
         captureBarBinding.tvCaptureSaved.text = "Saved #$padded • $catShort"
         captureBarBinding.scrollCaptureChips.visibility = View.VISIBLE
+        captureBarBinding.etQuickQNumber.clearFocus()
+        captureBarBinding.etQuickDoubtNote.clearFocus()
         captureBarBinding.layoutQNumberInput.visibility = View.GONE
+        captureBarBinding.layoutDoubtNoteInput.visibility = View.GONE
         captureBarParams.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
         captureBarParams.y = dp(48)
         setCaptureBarFocusable(false)
@@ -717,6 +787,10 @@ class OverlayService : Service() {
     private fun dismissCaptureBar() {
         uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
         captureBarBinding.etQuickQNumber.clearFocus()
+        captureBarBinding.etQuickDoubtNote.clearFocus()
+        captureBarBinding.scrollCaptureChips.visibility = View.VISIBLE
+        captureBarBinding.layoutQNumberInput.visibility = View.GONE
+        captureBarBinding.layoutDoubtNoteInput.visibility = View.GONE
         captureBarParams.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
         captureBarParams.y = dp(48)
         if (isCaptureBarAttached) {
@@ -744,8 +818,10 @@ class OverlayService : Service() {
         hideActionPill()
         dismissCaptureBar()
 
-        val activeSession = sessionPrefs.getActiveSession()
-        val prefix = sessionPrefs.resolveEffectivePrefix(activeSession)
+        // Snapshot one strict group before capture: active session always wins,
+        // otherwise a dated/prefixed Quick Captures bucket is used.
+        val captureGroup = sessionPrefs.resolveCaptureGroup()
+        val prefix = captureGroup.itemPrefix
         val seqNum = repository.peekNextCaptureNumberForToday()
 
         screenCaptureHelper.captureScreenshot(
@@ -773,8 +849,8 @@ class OverlayService : Service() {
                         val addResult = repository.addScreenshotDoubt(
                             imagePath = result.filePath,
                             category = category,
-                            session = sessionPrefs.getActiveSession(),
-                            sessionNamePrefix = prefix
+                            sessionNamePrefix = prefix,
+                            captureGroup = captureGroup
                         )
                         showCaptureBar(
                             item = addResult.item,
@@ -1575,13 +1651,13 @@ class OverlayService : Service() {
             return
         }
 
-        val activeSession = sessionPrefs.getActiveSession()
+        val captureGroup = sessionPrefs.resolveCaptureGroup()
         val result = repository.addDoubt(
             rawTitle = title,
             content = content,
             subject = "",
-            session = activeSession,
-            category = DoubtItem.CATEGORY_NOTE
+            category = DoubtItem.CATEGORY_NOTE,
+            captureGroup = captureGroup
         )
 
         val toastText = if (result.wasAutoNamed) {

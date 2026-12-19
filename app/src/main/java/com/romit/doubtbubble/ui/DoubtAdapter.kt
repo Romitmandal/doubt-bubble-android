@@ -30,11 +30,13 @@ import java.util.concurrent.RejectedExecutionException
 
 class DoubtAdapter(
     private val onCopySession: (SessionGroup) -> Unit,
+    private val onShareAllSession: (SessionGroup) -> Unit,
     private val onClearSession: (SessionGroup) -> Unit,
     private val onItemClick: (DoubtItem) -> Unit,
     private val onThumbnailClick: (DoubtItem) -> Unit,
     private val onShareClick: (DoubtItem) -> Unit,
     private val onSetSolved: (DoubtItem, Boolean) -> Unit,
+    private val onMoveClick: (DoubtItem) -> Unit,
     private val onDeleteClick: (DoubtItem) -> Unit
 ) : ListAdapter<DoubtAdapter.Row, RecyclerView.ViewHolder>(DIFF_CALLBACK) {
 
@@ -206,22 +208,43 @@ class DoubtAdapter(
         fun bind(row: Row.SessionHeader) {
             val session = row.session
             val count = session.doubts.size
+            val orCount = session.doubts.count { it.category == DoubtItem.CATEGORY_SKIPPED_OR }
+            val doubtCount = session.doubts.count { it.category == DoubtItem.CATEGORY_DOUBT }
+            val noteCount = session.doubts.count { it.category == DoubtItem.CATEGORY_NOTE }
             val resolved = session.doubts.count { it.isEffectivelySolved }
             val countLabel = if (count == 1) "1 item" else "$count items"
 
-            binding.tvSessionEmoji.text = if (session.isGeneral) "📂" else "⏱"
-            binding.tvSessionTitle.text = "${session.title} ($countLabel)"
-            binding.tvSessionMeta.text = if (resolved > 0) {
-                "$resolved solved • Tap to ${if (row.isExpanded) "collapse" else "expand"}"
-            } else {
-                "Tap to ${if (row.isExpanded) "collapse" else "expand"}"
+            binding.tvSessionEmoji.text = when {
+                session.isGeneral -> "📂"
+                session.isQuickFallback -> "⚡"
+                else -> "⏱"
             }
+            binding.tvSessionTitle.text = session.title
+
+            val summaryParts = mutableListOf<String>()
+            if (count > 0) {
+                summaryParts.add(countLabel)
+                if (orCount > 0) summaryParts.add("$orCount OR")
+                if (doubtCount > 0) {
+                    summaryParts.add("$doubtCount ${if (doubtCount == 1) "Doubt" else "Doubts"}")
+                }
+                if (noteCount > 0) {
+                    summaryParts.add("$noteCount ${if (noteCount == 1) "Note" else "Notes"}")
+                }
+                if (resolved > 0) summaryParts.add("$resolved solved")
+            } else {
+                summaryParts.add("Empty section")
+            }
+            binding.tvSessionMeta.text = summaryParts.joinToString(" • ")
 
             binding.ivSessionChevron.animate().cancel()
             binding.ivSessionChevron.rotation = if (row.isExpanded) 180f else 0f
 
             binding.cardSessionHeader.setOnClickListener {
                 toggleSection(session.sectionKey)
+            }
+            binding.btnShareAllSession.setOnClickListener {
+                onShareAllSession(session)
             }
             binding.btnCopySession.setOnClickListener {
                 onCopySession(session)
@@ -301,20 +324,35 @@ class DoubtAdapter(
                 binding.ivThumbnail.tag = imgPath
                 loadThumbnailAsync(imgPath, binding.ivThumbnail)
                 binding.cardThumbnail.setOnClickListener { onThumbnailClick(item) }
+
+                val notePreview = item.content.trim()
+                if (notePreview.isNotBlank()) {
+                    binding.tvDoubtNotePreview.visibility = View.VISIBLE
+                    binding.tvDoubtNotePreview.text = notePreview
+                    binding.btnEditDoubtNote.text = "Edit Doubt"
+                } else {
+                    binding.tvDoubtNotePreview.visibility = View.GONE
+                    binding.tvDoubtNotePreview.text = ""
+                    binding.btnEditDoubtNote.text = "Add Doubt"
+                }
+                binding.btnEditDoubtNote.visibility = View.VISIBLE
+                binding.btnEditDoubtNote.setOnClickListener { onItemClick(item) }
+                binding.tvDoubtContent.visibility = View.GONE
             } else {
                 binding.cardThumbnail.visibility = View.GONE
                 binding.ivThumbnail.tag = null
                 binding.ivThumbnail.setImageDrawable(null)
-            }
-
-            if (item.content.isNotBlank()) {
-                binding.tvDoubtContent.visibility = View.VISIBLE
-                binding.tvDoubtContent.text = item.content
-            } else if (imgPath != null) {
-                binding.tvDoubtContent.visibility = View.GONE
-            } else {
-                binding.tvDoubtContent.visibility = View.VISIBLE
-                binding.tvDoubtContent.text = "(No text details)"
+                binding.tvDoubtNotePreview.visibility = View.GONE
+                binding.tvDoubtNotePreview.text = ""
+                binding.btnEditDoubtNote.visibility = View.GONE
+                binding.btnEditDoubtNote.setOnClickListener(null)
+                if (item.content.isNotBlank()) {
+                    binding.tvDoubtContent.visibility = View.VISIBLE
+                    binding.tvDoubtContent.text = item.content
+                } else {
+                    binding.tvDoubtContent.visibility = View.VISIBLE
+                    binding.tvDoubtContent.text = "(No text details)"
+                }
             }
 
             val formattedTime = try {
@@ -330,6 +368,7 @@ class DoubtAdapter(
             binding.root.setOnClickListener { onItemClick(item) }
             binding.btnShare.setOnClickListener { onShareClick(item) }
             binding.btnEdit.setOnClickListener { onItemClick(item) }
+            binding.btnMove.setOnClickListener { onMoveClick(item) }
             binding.btnDelete.setOnClickListener { onDeleteClick(item) }
         }
     }

@@ -29,7 +29,8 @@ class DoubtRepository private constructor(context: Context) {
         val sessionId: String?,
         val title: String,
         val sortTimestamp: Long,
-        val doubts: List<DoubtItem>
+        val doubts: List<DoubtItem>,
+        val isQuickFallback: Boolean = false
     )
 
     data class DayGroup(
@@ -101,35 +102,57 @@ class DoubtRepository private constructor(context: Context) {
 
             return filteredDatesAsc.reversed().map { dateIso ->
                 val dayItems = byDate[dateIso].orEmpty().sortedBy { it.createdAtMillis }
-                val bySession = dayItems.groupBy { it.sessionId?.takeIf { sid -> sid.isNotBlank() } }
+                // Legacy items with a sessionId but no timed window stay in General per migration contract.
+                // Quick Captures buckets have a synthetic id and no timed window; they keep their own section.
+                val bySession = dayItems.groupBy { item ->
+                    val sid = item.sessionId?.takeIf { it.isNotBlank() }
+                    if (sid == null || sid.startsWith(SessionPrefs.QUICK_SECTION_ID_PREFIX)) {
+                        sid
+                    } else {
+                        val start = item.sessionStartMillis
+                        val end = item.sessionEndMillis
+                        if (start != null && end != null && start > 0L && end > 0L) sid else null
+                    }
+                }
 
                 val sessions = bySession.entries.map { (sid, items) ->
                     val firstTimed = items.firstOrNull {
-                        it.sessionStartMillis != null && it.sessionEndMillis != null
+                        val start = it.sessionStartMillis
+                        val end = it.sessionEndMillis
+                        start != null && end != null && start > 0L && end > 0L
                     }
-                    val title = if (sid == null || firstTimed == null) {
-                        "General / No Time Set"
+                    val isQuick = sid != null && sid.startsWith(SessionPrefs.QUICK_SECTION_ID_PREFIX)
+                    val isGeneral = sid == null || (!isQuick && firstTimed == null)
+                    val label = items.firstOrNull { it.sessionLabel.isNotBlank() }?.sessionLabel.orEmpty()
+                    val title = when {
+                        isGeneral -> "General / No Time Set"
+                        isQuick -> label.ifBlank { "Quick Captures" }
+                        firstTimed != null -> {
+                            val range = SessionPrefs.formatTimeRange(
+                                firstTimed?.sessionStartMillis ?: 0L,
+                                firstTimed?.sessionEndMillis ?: 0L
+                            )
+                            if (label.isNotBlank()) "$range • $label" else range
+                        }
+                        label.isNotBlank() -> label
+                        else -> "Session"
+                    }
+                    val sectionKey = if (isGeneral) "$dateIso::GENERAL" else "$dateIso::$sid"
+                    val sortTs = if (isGeneral || isQuick || firstTimed == null) {
+                        items.maxOfOrNull { it.createdAtMillis } ?: 0L
                     } else {
-                        val range = SessionPrefs.formatTimeRange(
-                            firstTimed.sessionStartMillis!!,
-                            firstTimed.sessionEndMillis!!
-                        )
-                        val label = items.firstOrNull { it.sessionLabel.isNotBlank() }?.sessionLabel.orEmpty()
-                        if (label.isNotBlank()) "$range • $label" else range
+                        firstTimed?.sessionStartMillis ?: 0L
                     }
-                    val sectionKey = if (sid == null) "$dateIso::GENERAL" else "$dateIso::$sid"
-                    val sortTs = firstTimed?.sessionStartMillis
-                        ?: items.maxOfOrNull { it.createdAtMillis }
-                        ?: 0L
 
                     SessionGroup(
                         sectionKey = sectionKey,
                         dateIso = dateIso,
-                        isGeneral = (sid == null || firstTimed == null),
-                        sessionId = sid,
+                        isGeneral = isGeneral,
+                        sessionId = if (isGeneral) null else sid,
                         title = title,
                         sortTimestamp = sortTs,
-                        doubts = items.sortedBy { it.createdAtMillis }
+                        doubts = items.sortedBy { it.createdAtMillis },
+                        isQuickFallback = isQuick
                     )
                 }.sortedWith(
                     compareBy<SessionGroup> { it.isGeneral }
@@ -153,12 +176,25 @@ class DoubtRepository private constructor(context: Context) {
         content: String,
         subject: String = "",
         session: SessionPrefs.ActiveSession? = null,
-        category: String = DoubtItem.CATEGORY_NOTE
+        category: String = DoubtItem.CATEGORY_NOTE,
+        captureGroup: SessionPrefs.CaptureGroup? = null
     ): AddResult {
         val today = LocalDate.now().toString()
         val trimmedTitle = rawTitle.trim()
         val trimmedContent = content.trim()
         val result: AddResult
+        val resolvedGroup = captureGroup ?: if (session != null) {
+            SessionPrefs.CaptureGroup(
+                sessionId = session.id,
+                sessionLabel = session.label.trim(),
+                startMillis = session.startMillis,
+                endMillis = session.endMillis,
+                isQuickFallback = false,
+                itemPrefix = session.label.trim()
+            )
+        } else {
+            SessionPrefs.getInstance(appContext).resolveCaptureGroup()
+        }
 
         synchronized(lock) {
             val nextNum = computeNextNumberForDateLocked(today)
@@ -172,10 +208,10 @@ class DoubtRepository private constructor(context: Context) {
                 dateIso = today,
                 createdAtMillis = System.currentTimeMillis(),
                 resolved = false,
-                sessionId = session?.id,
-                sessionLabel = session?.label.orEmpty(),
-                sessionStartMillis = session?.startMillis,
-                sessionEndMillis = session?.endMillis,
+                sessionId = resolvedGroup.sessionId?.takeIf { it.isNotBlank() },
+                sessionLabel = resolvedGroup.sessionLabel.trim(),
+                sessionStartMillis = resolvedGroup.startMillis?.takeIf { it > 0L },
+                sessionEndMillis = resolvedGroup.endMillis?.takeIf { it > 0L },
                 imagePath = null,
                 category = category,
                 questionLabel = null,
@@ -194,12 +230,25 @@ class DoubtRepository private constructor(context: Context) {
         imagePath: String,
         category: String,
         session: SessionPrefs.ActiveSession? = null,
-        sessionNamePrefix: String = ""
+        sessionNamePrefix: String = "",
+        captureGroup: SessionPrefs.CaptureGroup? = null
     ): AddResult {
         val today = LocalDate.now().toString()
         val tagShort = if (category == DoubtItem.CATEGORY_SKIPPED_OR) "OR" else "DOUBT"
         val cleanPrefix = sessionNamePrefix.trim().ifBlank { session?.label.orEmpty().trim() }
         val result: AddResult
+        val resolvedGroup = captureGroup ?: if (session != null) {
+            SessionPrefs.CaptureGroup(
+                sessionId = session.id,
+                sessionLabel = cleanPrefix.ifBlank { session.label.trim() },
+                startMillis = session.startMillis,
+                endMillis = session.endMillis,
+                isQuickFallback = false,
+                itemPrefix = cleanPrefix
+            )
+        } else {
+            SessionPrefs.getInstance(appContext).resolveCaptureGroup()
+        }
 
         synchronized(lock) {
             val nextNum = computeNextCaptureNumberForDateLocked(today)
@@ -217,10 +266,10 @@ class DoubtRepository private constructor(context: Context) {
                 dateIso = today,
                 createdAtMillis = System.currentTimeMillis(),
                 resolved = false,
-                sessionId = session?.id,
-                sessionLabel = cleanPrefix.ifBlank { session?.label.orEmpty() },
-                sessionStartMillis = session?.startMillis,
-                sessionEndMillis = session?.endMillis,
+                sessionId = resolvedGroup.sessionId?.takeIf { it.isNotBlank() },
+                sessionLabel = resolvedGroup.sessionLabel.trim(),
+                sessionStartMillis = resolvedGroup.startMillis?.takeIf { it > 0L },
+                sessionEndMillis = resolvedGroup.endMillis?.takeIf { it > 0L },
                 imagePath = imagePath,
                 category = category,
                 questionLabel = label,
@@ -233,6 +282,59 @@ class DoubtRepository private constructor(context: Context) {
 
         notifyListeners()
         return result
+    }
+
+    fun updateScreenshotDoubtNote(id: String, note: String): Boolean {
+        var changed = false
+        val trimmed = note.trim()
+        synchronized(lock) {
+            val idx = doubts.indexOfFirst { it.id == id }
+            if (idx >= 0) {
+                val current = doubts[idx]
+                if (current.content != trimmed) {
+                    doubts[idx] = current.copy(content = trimmed)
+                    saveToDiskLocked()
+                    changed = true
+                }
+            }
+        }
+        if (changed) {
+            notifyListeners()
+        }
+        return changed
+    }
+
+    fun moveDoubtToSession(
+        id: String,
+        targetSessionId: String?,
+        targetSessionLabel: String,
+        targetStartMillis: Long?,
+        targetEndMillis: Long?,
+        targetDateIso: String? = null
+    ): Boolean {
+        var changed = false
+        synchronized(lock) {
+            val idx = doubts.indexOfFirst { it.id == id }
+            if (idx >= 0) {
+                val current = doubts[idx]
+                val next = current.copy(
+                    dateIso = targetDateIso?.takeIf { it.isNotBlank() } ?: current.dateIso,
+                    sessionId = targetSessionId?.takeIf { it.isNotBlank() },
+                    sessionLabel = targetSessionLabel.trim(),
+                    sessionStartMillis = targetStartMillis?.takeIf { it > 0L },
+                    sessionEndMillis = targetEndMillis?.takeIf { it > 0L }
+                )
+                if (next != current) {
+                    doubts[idx] = next
+                    saveToDiskLocked()
+                    changed = true
+                }
+            }
+        }
+        if (changed) {
+            notifyListeners()
+        }
+        return changed
     }
 
     fun updateQuestionLabel(id: String, newLabel: String) {
@@ -326,7 +428,17 @@ class DoubtRepository private constructor(context: Context) {
             while (iterator.hasNext()) {
                 val item = iterator.next()
                 val itemSid = item.sessionId?.takeIf { it.isNotBlank() }
-                if (item.dateIso == dateIso && itemSid == sessionId) {
+                val start = item.sessionStartMillis
+                val end = item.sessionEndMillis
+                val itemHasTimedWindow = start != null && end != null && start > 0L && end > 0L
+                val itemIsGeneral = itemSid == null ||
+                    (itemSid?.startsWith(SessionPrefs.QUICK_SECTION_ID_PREFIX) != true && !itemHasTimedWindow)
+                val matches = if (sessionId == null) {
+                    itemIsGeneral
+                } else {
+                    itemSid == sessionId
+                }
+                if (item.dateIso == dateIso && matches) {
                     item.imagePath?.let { pathsToDelete.add(it) }
                     iterator.remove()
                     count++

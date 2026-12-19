@@ -109,6 +109,37 @@
             android:textSize="15sp"
             android:textStyle="bold" />
 
+        <!-- Row 2b: Attached Screenshot Doubt Note Preview (1-2 lines, hidden when blank) -->
+        <TextView
+            android:id="@+id/tvDoubtNotePreview"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:layout_marginEnd="8dp"
+            android:ellipsize="end"
+            android:lineSpacingExtra="2dp"
+            android:maxLines="2"
+            android:textColor="@color/text_secondary"
+            android:textSize="13sp"
+            android:visibility="gone" />
+
+        <!-- Row 2c: Add / Edit Doubt trigger for screenshot cards -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnEditDoubtNote"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:layout_gravity="start"
+            android:insetTop="6dp"
+            android:insetBottom="6dp"
+            android:minWidth="48dp"
+            android:minHeight="48dp"
+            android:paddingHorizontal="6dp"
+            android:text="Add Doubt"
+            android:textColor="@color/primary"
+            android:textSize="12.5sp"
+            android:visibility="gone" />
+
         <!-- Row 3: Screenshot Thumbnail -->
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/cardThumbnail"
@@ -172,6 +203,16 @@
                 android:maxLines="1"
                 android:textColor="@color/text_tertiary"
                 android:textSize="12sp" />
+
+            <ImageButton
+                android:id="@+id/btnMove"
+                android:layout_width="@dimen/touch_target_min"
+                android:layout_height="@dimen/touch_target_min"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Move to session"
+                android:padding="13dp"
+                android:src="@drawable/ic_move"
+                app:tint="@color/text_secondary" />
 
             <ImageButton
                 android:id="@+id/btnShare"

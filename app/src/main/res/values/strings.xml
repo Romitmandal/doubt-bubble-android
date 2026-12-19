@@ -7,6 +7,7 @@
     <string name="bubble_status_inactive">Off • Tap switch to launch overlay</string>
     <string name="empty_title">No doubts captured yet</string>
     <string name="empty_subtitle">Turn on the Floating Doubt Bubble above, switch to any sample paper or quiz, double-tap for instant OR screenshot, or single-tap for actions.</string>
+    <string name="share_all">Share All</string>
     <string name="copy_all">Copy All</string>
     <string name="clear_section">Clear</string>
     <string name="new_session">+ New Session</string>

@@ -8,6 +8,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -17,6 +19,7 @@ import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
+import android.widget.ImageView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -34,6 +37,7 @@ import com.romit.doubtbubble.databinding.DialogEditDoubtBinding
 import com.romit.doubtbubble.model.DoubtItem
 import com.romit.doubtbubble.service.OverlayService
 import java.io.File
+import java.time.LocalDate
 
 class MainActivity : AppCompatActivity() {
 
@@ -143,6 +147,7 @@ class MainActivity : AppCompatActivity() {
 
         adapter = DoubtAdapter(
             onCopySession = { session -> handleCopySession(session) },
+            onShareAllSession = { session -> showShareSessionFilterDialog(session) },
             onClearSession = { session -> confirmClearSession(session) },
             onItemClick = { item -> showEditDialog(item) },
             onThumbnailClick = { item ->
@@ -150,13 +155,19 @@ class MainActivity : AppCompatActivity() {
             },
             onShareClick = { item -> shareDoubt(item) },
             onSetSolved = { item, solved -> repository.setSolved(item.id, solved) },
+            onMoveClick = { item -> showMoveToSessionDialog(item) },
             onDeleteClick = { item -> confirmDelete(item) }
         )
 
         binding.rvDoubts.layoutManager = LinearLayoutManager(this)
         binding.rvDoubts.adapter = adapter
 
-        binding.etSessionPrefix.setText(sessionPrefs.sessionNamePrefix)
+        // Auto-restore the last non-empty sticky session prefix across restarts.
+        val restoredPrefix = sessionPrefs.stickyPrefix
+        if (sessionPrefs.sessionNamePrefix != restoredPrefix) {
+            sessionPrefs.sessionNamePrefix = restoredPrefix
+        }
+        binding.etSessionPrefix.setText(restoredPrefix)
         binding.etSessionPrefix.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -384,6 +395,206 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun showShareSessionFilterDialog(session: SessionGroup) {
+        val screenshots = session.doubts.filter { !it.imagePath.isNullOrBlank() }
+        val skippedOr = screenshots.filter { it.category == DoubtItem.CATEGORY_SKIPPED_OR }
+        val doubts = screenshots.filter { it.category == DoubtItem.CATEGORY_DOUBT }
+        val unsolved = screenshots.filter { !it.isEffectivelySolved }
+
+        val options = arrayOf(
+            "All Screenshots (${screenshots.size})",
+            "Only Skipped / OR (${skippedOr.size})",
+            "Only Doubts (${doubts.size})",
+            "Unsolved Only (${unsolved.size})"
+        )
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Share All • ${session.title}")
+            .setItems(options) { _, which ->
+                val selected = when (which) {
+                    0 -> screenshots
+                    1 -> skippedOr
+                    2 -> doubts
+                    else -> unsolved
+                }
+                shareScreenshotItems(selected, session.title)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun shareScreenshotItems(items: List<DoubtItem>, sessionTitle: String) {
+        val validItems = mutableListOf<DoubtItem>()
+        val uris = ArrayList<Uri>()
+
+        for (item in items) {
+            val path = item.imagePath?.takeIf { it.isNotBlank() } ?: continue
+            val file = File(path)
+            if (!file.exists() || !file.isFile) continue
+            try {
+                val uri = FileProvider.getUriForFile(
+                    this,
+                    "${packageName}.fileprovider",
+                    file
+                )
+                validItems.add(item)
+                uris.add(uri)
+            } catch (_: Exception) {
+                // Skip files that cannot be resolved through FileProvider
+            }
+        }
+
+        if (uris.isEmpty()) {
+            Toast.makeText(
+                this,
+                "No screenshot images available to share",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        val caption = buildShareCaption(validItems)
+        val intent = if (uris.size == 1) {
+            val uri = uris[0]
+            Intent(Intent.ACTION_SEND).apply {
+                type = "image/jpeg"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TEXT, caption)
+                putExtra(Intent.EXTRA_SUBJECT, sessionTitle)
+                clipData = ClipData.newUri(contentResolver, "DoubtBubble screenshot", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "image/jpeg"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                putExtra(Intent.EXTRA_TEXT, caption)
+                putExtra(Intent.EXTRA_SUBJECT, sessionTitle)
+                val clip = ClipData.newUri(contentResolver, "DoubtBubble screenshot", uris[0])
+                for (i in 1 until uris.size) {
+                    clip.addItem(ClipData.Item(uris[i]))
+                }
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+
+        try {
+            startActivity(Intent.createChooser(intent, "Share screenshots"))
+        } catch (_: Exception) {
+            Toast.makeText(this, "Unable to share screenshots", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun buildShareCaption(items: List<DoubtItem>): String {
+        val trailingTag = Regex("\\s*•\\s*(?:OR|DOUBT)\\s*$", RegexOption.IGNORE_CASE)
+        return items.mapIndexed { index, item ->
+            val rawLabel = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
+            val label = rawLabel.replace(trailingTag, "").trim().ifBlank { rawLabel }
+            val category = when (item.category) {
+                DoubtItem.CATEGORY_SKIPPED_OR -> "OR"
+                DoubtItem.CATEGORY_DOUBT -> "DOUBT"
+                else -> "NOTE"
+            }
+            val note = item.content.trim()
+            val base = "${index + 1}. $label ($category)"
+            if (note.isNotBlank()) "$base — $note" else base
+        }.joinToString("\n")
+    }
+
+    private data class MoveTarget(
+        val displayLabel: String,
+        val dateIso: String,
+        val sessionId: String?,
+        val sessionLabel: String,
+        val startMillis: Long?,
+        val endMillis: Long?
+    )
+
+    private fun showMoveToSessionDialog(item: DoubtItem) {
+        val targets = mutableListOf<MoveTarget>()
+        val seenKeys = mutableSetOf<String>()
+        val active = sessionPrefs.getActiveSession()
+        val todayIso = LocalDate.now().toString()
+
+        if (active != null && item.sessionId != active.id) {
+            val activeLabel = active.label.trim().ifBlank {
+                sessionPrefs.resolveEffectivePrefix(active)
+            }
+            val key = "id:${active.id}|$todayIso"
+            seenKeys.add(key)
+            targets.add(
+                MoveTarget(
+                    displayLabel = "Active • ${sessionPrefs.formatStripSummary(active)}",
+                    dateIso = todayIso,
+                    sessionId = active.id,
+                    sessionLabel = activeLabel,
+                    startMillis = active.startMillis,
+                    endMillis = active.endMillis
+                )
+            )
+        }
+
+        val groups = repository.getDayGroups(DoubtFilter.ALL)
+        for (day in groups) {
+            for (session in day.sessions) {
+                val sid = session.sessionId?.takeIf { it.isNotBlank() } ?: continue
+                if (active != null && sid == active.id) continue
+                val key = "$sid|${session.dateIso}"
+                if (!seenKeys.add(key)) continue
+                if (sid == item.sessionId && session.dateIso == item.dateIso) continue
+
+                val firstTimed = session.doubts.firstOrNull {
+                    val start = it.sessionStartMillis
+                    val end = it.sessionEndMillis
+                    start != null && end != null && start > 0L && end > 0L
+                }
+                val storedLabel = session.doubts
+                    .firstOrNull { it.sessionLabel.isNotBlank() }
+                    ?.sessionLabel
+                    .orEmpty()
+                val displayLabel = "${session.title} • ${day.displayDate}"
+                targets.add(
+                    MoveTarget(
+                        displayLabel = displayLabel,
+                        dateIso = day.dateIso,
+                        sessionId = sid,
+                        sessionLabel = storedLabel,
+                        startMillis = firstTimed?.sessionStartMillis,
+                        endMillis = firstTimed?.sessionEndMillis
+                    )
+                )
+            }
+        }
+
+        if (targets.isEmpty()) {
+            Toast.makeText(this, "No other sessions to move into", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val labels = targets.map { it.displayLabel }.toTypedArray()
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Move to Session")
+            .setItems(labels) { _, which ->
+                val target = targets[which]
+                val moved = repository.moveDoubtToSession(
+                    id = item.id,
+                    targetSessionId = target.sessionId,
+                    targetSessionLabel = target.sessionLabel,
+                    targetStartMillis = target.startMillis,
+                    targetEndMillis = target.endMillis,
+                    targetDateIso = target.dateIso
+                )
+                if (moved) {
+                    Toast.makeText(this, "Moved to ${target.displayLabel}", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "Already in this session", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun startOverlayFlow() {
         pendingStartAfterPermissions = true
         if (!Settings.canDrawOverlays(this)) {
@@ -579,6 +790,30 @@ class MainActivity : AppCompatActivity() {
         dialogBinding.etEditContent.setText(item.content)
         dialogBinding.switchEditResolved.isChecked = item.isEffectivelySolved
 
+        val screenshotPath = item.imagePath?.takeIf { it.isNotBlank() }
+        if (screenshotPath != null) {
+            dialogBinding.layoutEditScreenshotHeader.visibility = View.VISIBLE
+            dialogBinding.tvEditScreenshotLabel.text = initialTitle
+            dialogBinding.tilEditContent.hint = "Specific doubt note"
+            dialogBinding.ivEditThumbnail.tag = screenshotPath
+            dialogBinding.ivEditThumbnail.setImageDrawable(null)
+            val thumbFile = File(screenshotPath)
+            if (thumbFile.exists()) {
+                loadDialogThumbnailAsync(screenshotPath, dialogBinding.ivEditThumbnail)
+            }
+            dialogBinding.etEditTitle.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: Editable?) {
+                    dialogBinding.tvEditScreenshotLabel.text =
+                        s?.toString()?.trim().orEmpty().ifBlank { initialTitle }
+                }
+            })
+        } else {
+            dialogBinding.layoutEditScreenshotHeader.visibility = View.GONE
+            dialogBinding.tilEditContent.hint = "Doubt details"
+        }
+
         when (item.subject) {
             "Math" -> dialogBinding.chipGroupEditSubject.check(R.id.chipEditMath)
             "Science" -> dialogBinding.chipGroupEditSubject.check(R.id.chipEditScience)
@@ -588,8 +823,14 @@ class MainActivity : AppCompatActivity() {
             else -> dialogBinding.chipGroupEditSubject.clearCheck()
         }
 
+        val dialogTitle = if (screenshotPath != null) {
+            if (item.content.isBlank()) "Add Doubt" else "Edit Doubt"
+        } else {
+            "View / Edit"
+        }
+
         MaterialAlertDialogBuilder(this)
-            .setTitle("View / Edit")
+            .setTitle(dialogTitle)
             .setView(dialogBinding.root)
             .setPositiveButton("Save") { _, _ ->
                 val newTitle = dialogBinding.etEditTitle.text?.toString()?.trim().orEmpty()
@@ -637,6 +878,39 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun loadDialogThumbnailAsync(path: String, target: ImageView) {
+        Thread {
+            val bitmap = decodeDialogThumbnail(path)
+            runOnUiThread {
+                if (!isDestroyed && target.tag == path && bitmap != null && !bitmap.isRecycled) {
+                    target.setImageBitmap(bitmap)
+                }
+            }
+        }.start()
+    }
+
+    private fun decodeDialogThumbnail(path: String): Bitmap? {
+        return try {
+            val file = File(path)
+            if (!file.exists()) return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            var sample = 1
+            while (bounds.outWidth / sample > 320 || bounds.outHeight / sample > 320) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            BitmapFactory.decodeFile(path, opts)
+        } catch (_: OutOfMemoryError) {
+            null
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun copyText(text: String, toastMessage: String) {
