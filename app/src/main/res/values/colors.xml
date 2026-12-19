@@ -83,6 +83,16 @@
     <color name="status_inactive">#8491A6</color>
     <color name="status_warn">#EA7A1F</color>
 
+    <!-- Vault & Card Swipe Tokens -->
+    <color name="vault_accent">#5B5BD6</color>
+    <color name="vault_container">#EEF0FF</color>
+    <color name="vault_stroke">#C7D2FE</color>
+    <color name="overlay_vault_bg">#33A78BFA</color>
+    <color name="overlay_vault_stroke">#73A78BFA</color>
+    <color name="overlay_vault_text">#C4B5FD</color>
+    <color name="swipe_solve_bg">#146C43</color>
+    <color name="swipe_vault_bg">#4338CA</color>
+
     <!-- System Chrome -->
     <color name="system_bar_bg">#F4F6F9</color>
 </resources>
