@@ -18,13 +18,16 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.ImageView
+import android.widget.PopupMenu
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -32,6 +35,7 @@ import androidx.core.content.FileProvider
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
+import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.romit.doubtbubble.R
 import com.romit.doubtbubble.data.DoubtRepository
@@ -40,12 +44,16 @@ import com.romit.doubtbubble.data.DoubtRepository.SessionGroup
 import com.romit.doubtbubble.data.SessionPrefs
 import com.romit.doubtbubble.data.VaultRepository
 import com.romit.doubtbubble.databinding.ActivityMainBinding
+import com.romit.doubtbubble.databinding.DialogBulkTagBinding
 import com.romit.doubtbubble.databinding.DialogEditDoubtBinding
+import com.romit.doubtbubble.databinding.DialogRenameSessionBinding
 import com.romit.doubtbubble.model.DoubtItem
 import com.romit.doubtbubble.service.OverlayService
 import java.io.File
+import java.io.FileOutputStream
 import java.time.Instant
 import java.time.ZoneId
+import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -57,6 +65,22 @@ class MainActivity : AppCompatActivity() {
         VAULT
     }
 
+    private sealed class PendingImageTarget {
+        data class SessionTarget(
+            val dateIso: String,
+            val sessionId: String?,
+            val sessionLabel: String,
+            val startMillis: Long?,
+            val endMillis: Long?
+        ) : PendingImageTarget()
+
+        data class VaultTarget(
+            val subjectId: String,
+            val chapterId: String,
+            val subjectName: String
+        ) : PendingImageTarget()
+    }
+
     private lateinit var binding: ActivityMainBinding
     private lateinit var repository: DoubtRepository
     private lateinit var vaultRepo: VaultRepository
@@ -66,6 +90,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var vaultItemsAdapter: DoubtAdapter
     private lateinit var vaultItemsSwipeHelper: ItemTouchHelper
     private val dialogThumbExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val imageImportExecutor: ExecutorService = Executors.newSingleThreadExecutor()
 
     private var currentTab: MainTab = MainTab.RECENT
     private var currentFilter: DoubtFilter = DoubtFilter.ALL
@@ -76,11 +101,37 @@ class MainActivity : AppCompatActivity() {
     private var selectedVaultSubjectId: String? = null
     private var selectedVaultChapterId: String? = null
 
+    private var isSelectionMode = false
+    private val selectedIds = linkedSetOf<String>()
+    private var selectionScopeSessionKey: String? = null
+    private var pendingImageTarget: PendingImageTarget? = null
+
     private var pendingStartAfterPermissions = false
     private var pendingProjectionOnly = false
     private var openedForProjectionOnly = false
     private var openedForVaultPicker = false
     private var hasPromptedBatteryThisSession = false
+
+    private val pickMediaLauncher = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val target = pendingImageTarget
+        pendingImageTarget = null
+        if (uri != null && target != null) {
+            importImageFromUri(uri, target)
+        }
+    }
+
+    private val legacyPickImageLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val target = pendingImageTarget
+        pendingImageTarget = null
+        val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
+        if (uri != null && target != null) {
+            importImageFromUri(uri, target)
+        }
+    }
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -194,6 +245,13 @@ class MainActivity : AppCompatActivity() {
             selectedVaultChapterId = savedInstanceState.getString(STATE_VAULT_CHAPTER_ID)
             searchQuery = savedInstanceState.getString(STATE_SEARCH_QUERY, "").orEmpty()
             isSearchExpanded = savedInstanceState.getBoolean(STATE_SEARCH_EXPANDED, false)
+            isSelectionMode = savedInstanceState.getBoolean(STATE_SELECTION_MODE, false)
+            selectionScopeSessionKey = savedInstanceState.getString(STATE_SELECTION_SCOPE_KEY)
+            savedInstanceState.getStringArrayList(STATE_SELECTED_IDS)?.let {
+                selectedIds.clear()
+                selectedIds.addAll(it)
+            }
+            pendingImageTarget = restorePendingImageTarget(savedInstanceState)
         }
 
         setupAdaptersAndLists()
@@ -201,6 +259,7 @@ class MainActivity : AppCompatActivity() {
         setupSegmentedSwitch()
         setupFilterChips()
         setupVaultChrome()
+        setupSelectionBar()
         setupBubbleAndSessionControls()
         setupBackHandler()
         applyRestoredUiState()
@@ -217,6 +276,52 @@ class MainActivity : AppCompatActivity() {
         outState.putString(STATE_VAULT_CHAPTER_ID, selectedVaultChapterId)
         outState.putString(STATE_SEARCH_QUERY, searchQuery)
         outState.putBoolean(STATE_SEARCH_EXPANDED, isSearchExpanded)
+        outState.putBoolean(STATE_SELECTION_MODE, isSelectionMode)
+        outState.putString(STATE_SELECTION_SCOPE_KEY, selectionScopeSessionKey)
+        outState.putStringArrayList(STATE_SELECTED_IDS, ArrayList(selectedIds))
+        savePendingImageTarget(outState)
+    }
+
+    private fun savePendingImageTarget(outState: Bundle) {
+        when (val target = pendingImageTarget) {
+            is PendingImageTarget.SessionTarget -> {
+                outState.putString(STATE_PENDING_IMG_TYPE, "session")
+                outState.putString(STATE_PENDING_IMG_DATE, target.dateIso)
+                outState.putString(STATE_PENDING_IMG_SID, target.sessionId)
+                outState.putString(STATE_PENDING_IMG_LABEL, target.sessionLabel)
+                outState.putLong(STATE_PENDING_IMG_START, target.startMillis ?: 0L)
+                outState.putLong(STATE_PENDING_IMG_END, target.endMillis ?: 0L)
+            }
+            is PendingImageTarget.VaultTarget -> {
+                outState.putString(STATE_PENDING_IMG_TYPE, "vault")
+                outState.putString(STATE_PENDING_IMG_VSUB, target.subjectId)
+                outState.putString(STATE_PENDING_IMG_VCH, target.chapterId)
+                outState.putString(STATE_PENDING_IMG_VNAME, target.subjectName)
+            }
+            null -> outState.remove(STATE_PENDING_IMG_TYPE)
+        }
+    }
+
+    private fun restorePendingImageTarget(state: Bundle): PendingImageTarget? {
+        return when (state.getString(STATE_PENDING_IMG_TYPE)) {
+            "session" -> PendingImageTarget.SessionTarget(
+                dateIso = state.getString(STATE_PENDING_IMG_DATE).orEmpty(),
+                sessionId = state.getString(STATE_PENDING_IMG_SID),
+                sessionLabel = state.getString(STATE_PENDING_IMG_LABEL).orEmpty(),
+                startMillis = state.getLong(STATE_PENDING_IMG_START, 0L).takeIf { it > 0L },
+                endMillis = state.getLong(STATE_PENDING_IMG_END, 0L).takeIf { it > 0L }
+            )
+            "vault" -> {
+                val subId = state.getString(STATE_PENDING_IMG_VSUB) ?: return null
+                val chId = state.getString(STATE_PENDING_IMG_VCH) ?: return null
+                PendingImageTarget.VaultTarget(
+                    subjectId = subId,
+                    chapterId = chId,
+                    subjectName = state.getString(STATE_PENDING_IMG_VNAME).orEmpty()
+                )
+            }
+            else -> null
+        }
     }
 
     private fun applyRestoredUiState() {
@@ -265,6 +370,10 @@ class MainActivity : AppCompatActivity() {
             binding.fabVaultAdd.visibility = View.GONE
         }
         positionSegmentIndicator(animate = false)
+        if (isSelectionMode) {
+            syncSelectionToAdapters()
+            updateSelectionBarUi(animate = false)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -317,7 +426,7 @@ class MainActivity : AppCompatActivity() {
         recentAdapter = DoubtAdapter(
             onCopySession = { session -> handleCopySession(session) },
             onShareAllSession = { session -> showShareSessionFilterDialog(session) },
-            onClearSession = { session -> confirmClearSession(session) },
+            onSessionMoreClick = { anchor, session -> showSessionMoreMenu(anchor, session) },
             onItemClick = { item -> showEditDialog(item) },
             onThumbnailClick = { item ->
                 ImageViewerDialog.show(this, item) { shareDoubt(it) }
@@ -333,6 +442,16 @@ class MainActivity : AppCompatActivity() {
             onRemoveFromVaultClick = { item ->
                 repository.removeFromVault(item.id)
                 Toast.makeText(this, "Removed from Vault (kept in Recent)", Toast.LENGTH_SHORT).show()
+            },
+            onChangeMetaClick = { item ->
+                val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
+                showBulkTagDialog(listOf(item), label)
+            },
+            onItemLongClick = { item ->
+                enterSelectionMode(initialIds = setOf(item.id), scopeSessionKey = null)
+            },
+            onToggleSelect = { item ->
+                toggleItemSelection(item.id)
             },
             showVaultBadge = true,
             resolveVaultSubjectName = { subjectId -> vaultRepo.getSubjectById(subjectId)?.name },
@@ -358,7 +477,8 @@ class MainActivity : AppCompatActivity() {
             },
             onSaveToVault = { item ->
                 VaultDialogs.showSaveToVaultPicker(this, vaultRepo, repository, item)
-            }
+            },
+            isSwipeEnabled = { !isSelectionMode }
         )
         ItemTouchHelper(recentSwipeCallback).attachToRecyclerView(binding.rvDoubts)
 
@@ -411,7 +531,6 @@ class MainActivity : AppCompatActivity() {
         vaultItemsAdapter = DoubtAdapter(
             onCopySession = {},
             onShareAllSession = {},
-            onClearSession = {},
             onItemClick = { item -> showEditDialog(item) },
             onThumbnailClick = { item ->
                 ImageViewerDialog.show(this, item) { shareDoubt(it) }
@@ -427,6 +546,16 @@ class MainActivity : AppCompatActivity() {
             onRemoveFromVaultClick = { item ->
                 repository.removeFromVault(item.id)
                 Toast.makeText(this, "Removed from Vault (kept in Recent)", Toast.LENGTH_SHORT).show()
+            },
+            onChangeMetaClick = { item ->
+                val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
+                showBulkTagDialog(listOf(item), label)
+            },
+            onItemLongClick = { item ->
+                enterSelectionMode(initialIds = setOf(item.id), scopeSessionKey = null)
+            },
+            onToggleSelect = { item ->
+                toggleItemSelection(item.id)
             },
             showVaultBadge = false,
             resolveVaultSubjectName = { subjectId -> vaultRepo.getSubjectById(subjectId)?.name },
@@ -453,7 +582,8 @@ class MainActivity : AppCompatActivity() {
             onSaveToVault = { item ->
                 VaultDialogs.showSaveToVaultPicker(this, vaultRepo, repository, item)
             },
-            vaultActionLabel = "Move"
+            vaultActionLabel = "Move",
+            isSwipeEnabled = { !isSelectionMode }
         )
         vaultItemsSwipeHelper = ItemTouchHelper(vaultSwipeCallback)
         vaultItemsSwipeHelper.attachToRecyclerView(binding.rvVault)
@@ -616,6 +746,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchTab(tab: MainTab) {
         if (currentTab == tab) return
+        if (isSelectionMode) {
+            exitSelectionMode(animate = false)
+        }
         currentTab = tab
         positionSegmentIndicator(animate = true)
 
@@ -633,7 +766,7 @@ class MainActivity : AppCompatActivity() {
             binding.tabVault.setTextColor(primaryText)
             binding.layoutRecentContainer.visibility = View.GONE
             binding.layoutVaultContainer.visibility = View.VISIBLE
-            binding.fabVaultAdd.visibility = View.VISIBLE
+            binding.fabVaultAdd.visibility = if (isSelectionMode) View.GONE else View.VISIBLE
             MotionTokens.popView(binding.tabVault, 0.94f)
             MotionTokens.popView(binding.fabVaultAdd, 0.85f)
             refreshVaultView()
@@ -720,6 +853,24 @@ class MainActivity : AppCompatActivity() {
             copyText(text, "Copied ${items.size} item(s)")
         }
 
+        binding.btnVaultMore.setOnClickListener { anchor ->
+            val chapter = vaultRepo.getChapterById(selectedVaultChapterId) ?: return@setOnClickListener
+            val subject = vaultRepo.getSubjectById(selectedVaultSubjectId) ?: return@setOnClickListener
+            val popup = PopupMenu(anchor.context, anchor)
+            popup.menu.add(0, 1, 0, "Add Note")
+            popup.menu.add(0, 2, 1, "Add Image / Screenshot")
+            popup.menu.add(0, 3, 2, "Select Items")
+            popup.setOnMenuItemClickListener { menuItem ->
+                when (menuItem.itemId) {
+                    1 -> VaultDialogs.showAddVaultNoteDialog(this, repository, subject, chapter)
+                    2 -> launchImagePickerForVaultChapter(subject.id, chapter.id, subject.name)
+                    3 -> enterSelectionMode(initialIds = emptySet(), scopeSessionKey = null)
+                }
+                true
+            }
+            popup.show()
+        }
+
         binding.fabVaultAdd.setOnClickListener {
             MotionTokens.popView(binding.fabVaultAdd, 0.9f)
             val subject = vaultRepo.getSubjectById(selectedVaultSubjectId)
@@ -736,13 +887,27 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 else -> {
-                    VaultDialogs.showAddVaultNoteDialog(this, repository, subject, chapter)
+                    val options = arrayOf("Add Note", "Add Image / Screenshot")
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle("Add to ${chapter.name}")
+                        .setItems(options) { _, which ->
+                            if (which == 0) {
+                                VaultDialogs.showAddVaultNoteDialog(this, repository, subject, chapter)
+                            } else {
+                                launchImagePickerForVaultChapter(subject.id, chapter.id, subject.name)
+                            }
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
                 }
             }
         }
     }
 
     private fun navigateVaultUp(): Boolean {
+        if (isSelectionMode) {
+            exitSelectionMode(animate = false)
+        }
         return when {
             selectedVaultChapterId != null -> {
                 selectedVaultChapterId = null
@@ -755,6 +920,75 @@ class MainActivity : AppCompatActivity() {
                 true
             }
             else -> false
+        }
+    }
+
+    private fun setupSelectionBar() {
+        binding.btnSelectionCancel.setOnClickListener {
+            exitSelectionMode(animate = true)
+        }
+        binding.btnSelectionAll.setOnClickListener {
+            selectAllInScope()
+        }
+        binding.btnBulkMove.setOnClickListener {
+            val items = getSelectedItems()
+            if (items.isEmpty()) return@setOnClickListener
+            showMoveItemsDialog(items, sourceSessionKey = null, sourceDateIso = null, sourceSessionId = null) {
+                exitSelectionMode(animate = true)
+            }
+        }
+        binding.btnBulkVault.setOnClickListener {
+            val items = getSelectedItems()
+            if (items.isEmpty()) return@setOnClickListener
+            VaultDialogs.showSaveToVaultPickerForItems(
+                context = this,
+                vaultRepo = vaultRepo,
+                doubtRepo = repository,
+                items = items,
+                pickerTitle = "${items.size} selected items",
+                onFiled = { _, _ -> exitSelectionMode(animate = true) }
+            )
+        }
+        binding.btnBulkTag.setOnClickListener {
+            val items = getSelectedItems()
+            if (items.isEmpty()) return@setOnClickListener
+            showBulkTagDialog(items, "${items.size} selected item(s)") {
+                exitSelectionMode(animate = true)
+            }
+        }
+        binding.btnBulkSolved.setOnClickListener {
+            val items = getSelectedItems()
+            if (items.isEmpty()) return@setOnClickListener
+            val markSolved = !items.all { it.isEffectivelySolved }
+            val updated = repository.bulkSetSolved(items.map { it.id }.toSet(), markSolved)
+            val label = if (markSolved) "solved" else "unsolved"
+            Toast.makeText(this, "Marked $updated item(s) as $label", Toast.LENGTH_SHORT).show()
+            exitSelectionMode(animate = true)
+        }
+        binding.btnBulkShare.setOnClickListener {
+            val items = getSelectedItems().sortedBy { it.createdAtMillis }
+            if (items.isEmpty()) return@setOnClickListener
+            shareMixedItems(items, "DoubtBubble (${items.size} items)")
+        }
+        binding.btnBulkDelete.setOnClickListener {
+            val items = getSelectedItems()
+            if (items.isEmpty()) return@setOnClickListener
+            val imageCount = items.count { !it.imagePath.isNullOrBlank() }
+            val msg = if (imageCount > 0) {
+                "Delete ${items.size} selected item(s), including $imageCount private screenshot(s)? This cannot be undone."
+            } else {
+                "Delete ${items.size} selected item(s) permanently from offline storage?"
+            }
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Delete ${items.size} item(s)?")
+                .setMessage(msg)
+                .setPositiveButton("Delete") { _, _ ->
+                    val deleted = repository.bulkDeleteDoubts(items.map { it.id }.toSet())
+                    Toast.makeText(this, "Deleted $deleted item(s)", Toast.LENGTH_SHORT).show()
+                    exitSelectionMode(animate = true)
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
         }
     }
 
@@ -804,7 +1038,9 @@ class MainActivity : AppCompatActivity() {
     private fun setupBackHandler() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (isSearchExpanded) {
+                if (isSelectionMode) {
+                    exitSelectionMode(animate = true)
+                } else if (isSearchExpanded) {
                     collapseSearchBar()
                 } else if (currentTab == MainTab.VAULT && navigateVaultUp()) {
                     // Navigated up inside Vault hierarchy
@@ -846,12 +1082,19 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         dialogThumbExecutor.shutdownNow()
+        imageImportExecutor.shutdownNow()
         recentAdapter.shutdown()
         vaultItemsAdapter.shutdown()
         super.onDestroy()
     }
 
     private fun refreshAllViews() {
+        if (isSelectionMode) {
+            val validIds = repository.getAllDoubts().map { it.id }.toSet()
+            selectedIds.retainAll(validIds)
+            syncSelectionToAdapters()
+            updateSelectionBarUi(animate = false)
+        }
         refreshDoubts()
         if (currentTab == MainTab.VAULT) {
             refreshVaultView()
@@ -868,6 +1111,7 @@ class MainActivity : AppCompatActivity() {
             item.content.lowercase().contains(q) ||
             item.subject.lowercase().contains(q) ||
             item.sessionLabel.lowercase().contains(q) ||
+            item.tags.any { it.lowercase().contains(q) } ||
             vaultSubName.lowercase().contains(q) ||
             vaultChName.lowercase().contains(q)
     }
@@ -927,6 +1171,9 @@ class MainActivity : AppCompatActivity() {
                 binding.layoutVaultHeader.visibility = View.GONE
                 binding.scrollVaultFilters.visibility = View.GONE
                 binding.fabVaultAdd.text = "New Subject"
+                if (currentTab == MainTab.VAULT && !isSelectionMode) {
+                    binding.fabVaultAdd.visibility = View.VISIBLE
+                }
                 if (binding.rvVault.adapter !== vaultFolderAdapter) {
                     binding.rvVault.adapter = vaultFolderAdapter
                 }
@@ -972,8 +1219,12 @@ class MainActivity : AppCompatActivity() {
                 binding.tvVaultHeaderSubtitle.text = "$subSolved/$subTotal solved"
                 binding.btnVaultShareChapter.visibility = View.GONE
                 binding.btnVaultCopyChapter.visibility = View.GONE
+                binding.btnVaultMore.visibility = View.GONE
                 binding.scrollVaultFilters.visibility = View.GONE
                 binding.fabVaultAdd.text = "New Chapter"
+                if (currentTab == MainTab.VAULT && !isSelectionMode) {
+                    binding.fabVaultAdd.visibility = View.VISIBLE
+                }
                 if (binding.rvVault.adapter !== vaultFolderAdapter) {
                     binding.rvVault.adapter = vaultFolderAdapter
                 }
@@ -1016,8 +1267,14 @@ class MainActivity : AppCompatActivity() {
                 binding.tvVaultHeaderSubtitle.text = subject.name
                 binding.btnVaultShareChapter.visibility = View.VISIBLE
                 binding.btnVaultCopyChapter.visibility = View.VISIBLE
+                binding.btnVaultMore.visibility = View.VISIBLE
                 binding.scrollVaultFilters.visibility = View.VISIBLE
-                binding.fabVaultAdd.text = "Add Note"
+                binding.fabVaultAdd.text = "Add"
+                binding.fabVaultAdd.visibility = if (currentTab == MainTab.VAULT && !isSelectionMode) {
+                    View.VISIBLE
+                } else {
+                    View.GONE
+                }
                 if (binding.rvVault.adapter !== vaultItemsAdapter) {
                     binding.rvVault.adapter = vaultItemsAdapter
                 }
@@ -1070,6 +1327,478 @@ class MainActivity : AppCompatActivity() {
         } else {
             binding.tvMainActiveSession.text = getString(R.string.no_time_set)
             binding.btnMainResetSession.visibility = View.GONE
+        }
+    }
+
+    private fun showSessionMoreMenu(anchor: View, session: SessionGroup) {
+        val fullItems = repository.getDoubtsBySession(session.dateIso, session.sessionId)
+            .ifEmpty { session.doubts }
+        val allSolved = fullItems.isNotEmpty() && fullItems.all { it.isEffectivelySolved }
+
+        val popup = PopupMenu(anchor.context, anchor, Gravity.END)
+        popup.menu.add(0, SESS_MENU_RENAME, 0, "Rename Session")
+        popup.menu.add(0, SESS_MENU_ADD_NOTE, 1, "Add Note")
+        popup.menu.add(0, SESS_MENU_ADD_IMAGE, 2, "Add Image / Screenshot")
+        popup.menu.add(0, SESS_MENU_MOVE_ALL, 3, "Move All to Session")
+        popup.menu.add(0, SESS_MENU_VAULT_ALL, 4, "Save All to Vault")
+        popup.menu.add(0, SESS_MENU_TAG_ALL, 5, "Tag / Category All")
+        popup.menu.add(
+            0,
+            SESS_MENU_SOLVED_ALL,
+            6,
+            if (allSolved) "Mark All Unsolved" else "Mark All Solved"
+        )
+        popup.menu.add(0, SESS_MENU_SELECT, 7, "Select Items")
+        popup.menu.add(0, SESS_MENU_CLEAR, 8, "Clear Session")
+        popup.setOnMenuItemClickListener { menuItem ->
+            when (menuItem.itemId) {
+                SESS_MENU_RENAME -> showRenameSessionDialog(session)
+                SESS_MENU_ADD_NOTE -> showAddNoteToSessionDialog(session)
+                SESS_MENU_ADD_IMAGE -> launchImagePickerForSession(session)
+                SESS_MENU_MOVE_ALL -> {
+                    if (fullItems.isEmpty()) {
+                        Toast.makeText(this, "No items in this session", Toast.LENGTH_SHORT).show()
+                    } else {
+                        showMoveItemsDialog(
+                            items = fullItems,
+                            sourceSessionKey = session.sectionKey,
+                            sourceDateIso = session.dateIso,
+                            sourceSessionId = session.sessionId
+                        )
+                    }
+                }
+                SESS_MENU_VAULT_ALL -> {
+                    if (fullItems.isEmpty()) {
+                        Toast.makeText(this, "No items in this session", Toast.LENGTH_SHORT).show()
+                    } else {
+                        VaultDialogs.showSaveToVaultPickerForItems(
+                            context = this,
+                            vaultRepo = vaultRepo,
+                            doubtRepo = repository,
+                            items = fullItems,
+                            pickerTitle = session.title
+                        )
+                    }
+                }
+                SESS_MENU_TAG_ALL -> {
+                    if (fullItems.isEmpty()) {
+                        Toast.makeText(this, "No items in this session", Toast.LENGTH_SHORT).show()
+                    } else {
+                        showBulkTagDialog(fullItems, session.title)
+                    }
+                }
+                SESS_MENU_SOLVED_ALL -> {
+                    if (fullItems.isNotEmpty()) {
+                        val nextSolved = !allSolved
+                        val updated = repository.bulkSetSolved(fullItems.map { it.id }.toSet(), nextSolved)
+                        val label = if (nextSolved) "solved" else "unsolved"
+                        Toast.makeText(this, "Marked $updated item(s) as $label", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                SESS_MENU_SELECT -> {
+                    enterSelectionMode(initialIds = emptySet(), scopeSessionKey = session.sectionKey)
+                }
+                SESS_MENU_CLEAR -> confirmClearSession(session)
+            }
+            true
+        }
+        popup.show()
+    }
+
+    private fun showRenameSessionDialog(session: SessionGroup) {
+        val dialogBinding = DialogRenameSessionBinding.inflate(layoutInflater)
+        val initialLabel = when {
+            session.isGeneral -> ""
+            session.rawLabel.isNotBlank() -> session.rawLabel
+            else -> ""
+        }
+        dialogBinding.etRenameSession.setText(initialLabel)
+        dialogBinding.etRenameSession.setSelection(initialLabel.length)
+
+        val startMs = session.startMillis
+        val endMs = session.endMillis
+        if (!session.isGeneral && !session.isQuickFallback && !session.isCustom &&
+            startMs != null && endMs != null && startMs > 0L && endMs > 0L
+        ) {
+            dialogBinding.tvRenameSessionWindow.visibility = View.VISIBLE
+            dialogBinding.tvRenameSessionWindow.text =
+                "Time window preserved: ${SessionPrefs.formatTimeRange(startMs, endMs)}"
+        } else if (session.isGeneral) {
+            dialogBinding.tvRenameSessionWindow.visibility = View.VISIBLE
+            dialogBinding.tvRenameSessionWindow.text =
+                "Promotes these items to a named section (won't revert to General)."
+        } else {
+            dialogBinding.tvRenameSessionWindow.visibility = View.GONE
+        }
+
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Rename Session")
+            .setView(dialogBinding.root)
+            .setPositiveButton("Save") { _, _ ->
+                val newName = dialogBinding.etRenameSession.text?.toString().orEmpty()
+                val clean = SessionPrefs.sanitizeRenameLabel(newName)
+                if (clean.isEmpty()) {
+                    Toast.makeText(this, "Enter a session name", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val updated = repository.renameSession(session.dateIso, session.sessionId, clean)
+                if (updated > 0) {
+                    Toast.makeText(this, "Renamed to \"$clean\"", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .create()
+
+        dialog.window?.setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        )
+        dialog.setOnShowListener {
+            dialogBinding.etRenameSession.requestFocus()
+            dialogBinding.etRenameSession.post {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                imm.showSoftInput(dialogBinding.etRenameSession, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun launchImagePickerForSession(session: SessionGroup) {
+        pendingImageTarget = PendingImageTarget.SessionTarget(
+            dateIso = session.dateIso,
+            sessionId = session.sessionId,
+            sessionLabel = session.rawLabel,
+            startMillis = session.startMillis,
+            endMillis = session.endMillis
+        )
+        launchImagePicker()
+    }
+
+    private fun launchImagePickerForVaultChapter(
+        subjectId: String,
+        chapterId: String,
+        subjectName: String
+    ) {
+        pendingImageTarget = PendingImageTarget.VaultTarget(
+            subjectId = subjectId,
+            chapterId = chapterId,
+            subjectName = subjectName
+        )
+        launchImagePicker()
+    }
+
+    private fun launchImagePicker() {
+        try {
+            pickMediaLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+        } catch (_: Exception) {
+            try {
+                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    type = "image/*"
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                }
+                legacyPickImageLauncher.launch(Intent.createChooser(intent, "Pick image"))
+            } catch (_: Exception) {
+                pendingImageTarget = null
+                Toast.makeText(this, "No image picker available on this device", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun importImageFromUri(uri: Uri, target: PendingImageTarget) {
+        if (imageImportExecutor.isShutdown) return
+        Toast.makeText(this, "Importing image…", Toast.LENGTH_SHORT).show()
+        try {
+            imageImportExecutor.execute {
+                val savedPath = copyAndCompressImage(uri)
+                if (savedPath == null) {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            Toast.makeText(this, "Could not import selected image", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    return@execute
+                }
+                val added = when (target) {
+                    is PendingImageTarget.SessionTarget -> repository.addItemToSpecificSession(
+                        rawTitle = "",
+                        content = "",
+                        subject = "",
+                        category = DoubtItem.CATEGORY_DOUBT,
+                        tags = emptyList(),
+                        imagePath = savedPath,
+                        targetDateIso = target.dateIso,
+                        targetSessionId = target.sessionId,
+                        targetSessionLabel = target.sessionLabel,
+                        targetStartMillis = target.startMillis,
+                        targetEndMillis = target.endMillis
+                    )
+                    is PendingImageTarget.VaultTarget -> repository.addVaultImage(
+                        rawTitle = "",
+                        content = "",
+                        imagePath = savedPath,
+                        subjectId = target.subjectId,
+                        chapterId = target.chapterId,
+                        subjectName = target.subjectName,
+                        category = DoubtItem.CATEGORY_DOUBT,
+                        tags = emptyList()
+                    )
+                }
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        val dest = if (target is PendingImageTarget.VaultTarget) "Vault chapter" else "session"
+                        Toast.makeText(this, "Added image to $dest", Toast.LENGTH_SHORT).show()
+                        showEditDialog(added.item, focusDoubtNote = false)
+                    }
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+        }
+    }
+
+    private fun copyAndCompressImage(uri: Uri): String? {
+        val destDir = repository.capturesDir()
+        val finalFile = File(destDir, "import_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.jpg")
+        val tmpFile = File(destDir, "${finalFile.name}.tmp")
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, bounds)
+            } ?: return null
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+            var sample = 1
+            while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > MAX_IMPORT_DIM_PX) {
+                sample *= 2
+            }
+
+            var bitmap: Bitmap? = null
+            for (attempt in 0..2) {
+                try {
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = if (attempt == 0) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
+                    }
+                    bitmap = contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, opts)
+                    }
+                    if (bitmap != null) break
+                } catch (_: OutOfMemoryError) {
+                    sample *= 2
+                }
+            }
+            val decoded = bitmap ?: return null
+            try {
+                FileOutputStream(tmpFile).use { out ->
+                    if (!decoded.compress(Bitmap.CompressFormat.JPEG, IMPORT_JPEG_QUALITY, out)) {
+                        return null
+                    }
+                }
+            } finally {
+                if (!decoded.isRecycled) decoded.recycle()
+            }
+            if (!tmpFile.renameTo(finalFile)) {
+                tmpFile.copyTo(finalFile, overwrite = true)
+                tmpFile.delete()
+            }
+            finalFile.absolutePath
+        } catch (_: Exception) {
+            if (tmpFile.exists()) tmpFile.delete()
+            null
+        }
+    }
+
+    private fun enterSelectionMode(initialIds: Set<String>, scopeSessionKey: String?) {
+        isSelectionMode = true
+        selectionScopeSessionKey = scopeSessionKey
+        selectedIds.clear()
+        selectedIds.addAll(initialIds)
+        syncSelectionToAdapters()
+        updateSelectionBarUi(animate = true)
+    }
+
+    private fun exitSelectionMode(animate: Boolean) {
+        if (!isSelectionMode && selectedIds.isEmpty()) return
+        isSelectionMode = false
+        selectionScopeSessionKey = null
+        selectedIds.clear()
+        syncSelectionToAdapters()
+        updateSelectionBarUi(animate = animate)
+    }
+
+    private fun toggleItemSelection(id: String) {
+        if (!selectedIds.add(id)) {
+            selectedIds.remove(id)
+        }
+        syncSelectionToAdapters()
+        updateSelectionBarUi(animate = false)
+    }
+
+    private fun selectAllInScope() {
+        val idsInScope: List<String> = when {
+            currentTab == MainTab.VAULT && selectedVaultChapterId != null -> {
+                val chId = selectedVaultChapterId ?: return
+                repository.getDoubtsForVaultChapter(
+                    chapterId = chId,
+                    filter = currentVaultFilter,
+                    extraPredicate = if (searchQuery.isNotBlank()) { item -> matchesSearch(item, searchQuery) } else null
+                ).map { it.id }
+            }
+            selectionScopeSessionKey != null -> {
+                val groups = repository.getDayGroups(
+                    filter = currentFilter,
+                    extraPredicate = if (searchQuery.isNotBlank()) { item -> matchesSearch(item, searchQuery) } else null
+                )
+                groups.flatMap { it.sessions }
+                    .firstOrNull { it.sectionKey == selectionScopeSessionKey }
+                    ?.doubts
+                    ?.map { it.id }
+                    .orEmpty()
+            }
+            else -> {
+                repository.getDayGroups(
+                    filter = currentFilter,
+                    extraPredicate = if (searchQuery.isNotBlank()) { item -> matchesSearch(item, searchQuery) } else null
+                ).flatMap { day -> day.sessions.flatMap { s -> s.doubts.map { it.id } } }
+            }
+        }
+        if (idsInScope.isEmpty()) return
+        if (idsInScope.all { selectedIds.contains(it) }) {
+            selectedIds.removeAll(idsInScope.toSet())
+        } else {
+            selectedIds.addAll(idsInScope)
+        }
+        syncSelectionToAdapters()
+        updateSelectionBarUi(animate = false)
+    }
+
+    private fun getSelectedItems(): List<DoubtItem> {
+        if (selectedIds.isEmpty()) return emptyList()
+        return repository.getAllDoubts().filter { selectedIds.contains(it.id) }
+    }
+
+    private fun syncSelectionToAdapters() {
+        recentAdapter.setSelectionState(isSelectionMode, selectedIds)
+        vaultItemsAdapter.setSelectionState(isSelectionMode, selectedIds)
+    }
+
+    private fun updateSelectionBarUi(animate: Boolean) {
+        val bar = binding.layoutSelectionBar
+        val count = selectedIds.size
+        binding.tvSelectionCount.text = if (count == 1) "1 selected" else "$count selected"
+        val hasItems = count > 0
+        binding.btnBulkMove.isEnabled = hasItems
+        binding.btnBulkVault.isEnabled = hasItems
+        binding.btnBulkTag.isEnabled = hasItems
+        binding.btnBulkSolved.isEnabled = hasItems
+        binding.btnBulkShare.isEnabled = hasItems
+        binding.btnBulkDelete.isEnabled = hasItems
+        val alpha = if (hasItems) 1f else 0.4f
+        binding.btnBulkMove.alpha = alpha
+        binding.btnBulkVault.alpha = alpha
+        binding.btnBulkTag.alpha = alpha
+        binding.btnBulkSolved.alpha = alpha
+        binding.btnBulkShare.alpha = alpha
+        binding.btnBulkDelete.alpha = alpha
+
+        if (currentTab == MainTab.VAULT) {
+            binding.fabVaultAdd.visibility = if (isSelectionMode) View.GONE else View.VISIBLE
+        } else {
+            binding.fabVaultAdd.visibility = View.GONE
+        }
+
+        if (isSelectionMode) {
+            val wasGone = bar.visibility != View.VISIBLE
+            bar.visibility = View.VISIBLE
+            if (animate && wasGone && !MotionTokens.isReducedMotion(this)) {
+                bar.translationY = resources.displayMetrics.density * 96f
+                bar.alpha = 0f
+                MotionTokens.springTo(bar, DynamicAnimation.TRANSLATION_Y, 0f)
+                MotionTokens.springFade(bar, 1f)
+            } else {
+                bar.translationY = 0f
+                bar.alpha = 1f
+            }
+        } else {
+            if (animate && bar.visibility == View.VISIBLE && !MotionTokens.isReducedMotion(this)) {
+                MotionTokens.springFade(bar, 0f)
+                MotionTokens.springTo(
+                    bar,
+                    DynamicAnimation.TRANSLATION_Y,
+                    resources.displayMetrics.density * 96f,
+                    MotionTokens.SNAPPY_STIFFNESS,
+                    MotionTokens.SNAPPY_DAMPING
+                ) {
+                    if (!isSelectionMode) bar.visibility = View.GONE
+                }
+            } else {
+                bar.visibility = View.GONE
+                bar.translationY = 0f
+                bar.alpha = 1f
+            }
+        }
+    }
+
+    private fun shareMixedItems(items: List<DoubtItem>, subjectTitle: String) {
+        val imageItems = items.filter { item ->
+            val path = item.imagePath?.takeIf { it.isNotBlank() }
+            path != null && File(path).exists()
+        }
+        if (imageItems.isEmpty()) {
+            val body = items.mapIndexed { idx, item ->
+                val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
+                val note = item.content.trim()
+                val tagSuffix = if (item.tags.isNotEmpty()) " [${item.tags.joinToString(", ")}]" else ""
+                if (note.isNotBlank()) "${idx + 1}. $label$tagSuffix\n$note" else "${idx + 1}. $label$tagSuffix"
+            }.joinToString("\n\n")
+            shareText(body, subjectTitle)
+            return
+        }
+
+        val uris = ArrayList<Uri>()
+        for (item in imageItems) {
+            val path = item.imagePath ?: continue
+            val file = File(path)
+            if (!file.exists() || !file.isFile) continue
+            try {
+                uris.add(FileProvider.getUriForFile(this, "${packageName}.fileprovider", file))
+            } catch (_: Exception) {
+            }
+        }
+        if (uris.isEmpty()) {
+            Toast.makeText(this, "No shareable images found", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val caption = buildShareCaption(items)
+        val intent = if (uris.size == 1) {
+            val uri = uris[0]
+            Intent(Intent.ACTION_SEND).apply {
+                type = "image/jpeg"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TEXT, caption)
+                putExtra(Intent.EXTRA_SUBJECT, subjectTitle)
+                clipData = ClipData.newUri(contentResolver, "DoubtBubble screenshot", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "image/jpeg"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                putExtra(Intent.EXTRA_TEXT, caption)
+                putExtra(Intent.EXTRA_SUBJECT, subjectTitle)
+                val clip = ClipData.newUri(contentResolver, "DoubtBubble screenshot", uris[0])
+                for (i in 1 until uris.size) {
+                    clip.addItem(ClipData.Item(uris[i]))
+                }
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        try {
+            startActivity(Intent.createChooser(intent, "Share selected items"))
+        } catch (_: Exception) {
+            Toast.makeText(this, "Unable to share selected items", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -1310,11 +2039,27 @@ class MainActivity : AppCompatActivity() {
     )
 
     private fun showMoveToSessionDialog(item: DoubtItem) {
+        showMoveItemsDialog(
+            items = listOf(item),
+            sourceSessionKey = null,
+            sourceDateIso = item.dateIso,
+            sourceSessionId = item.sessionId
+        )
+    }
+
+    private fun showMoveItemsDialog(
+        items: List<DoubtItem>,
+        sourceSessionKey: String?,
+        sourceDateIso: String?,
+        sourceSessionId: String?,
+        onMoved: (() -> Unit)? = null
+    ) {
+        if (items.isEmpty()) return
         val targets = mutableListOf<MoveTarget>()
         val seenKeys = mutableSetOf<String>()
         val active = sessionPrefs.getActiveSession()
 
-        if (active != null && item.sessionId != active.id) {
+        if (active != null && (sourceSessionId == null || sourceSessionId != active.id)) {
             val activeDateIso = Instant.ofEpochMilli(active.startMillis)
                 .atZone(ZoneId.systemDefault())
                 .toLocalDate()
@@ -1337,30 +2082,22 @@ class MainActivity : AppCompatActivity() {
         val groups = repository.getDayGroups(DoubtFilter.ALL)
         for (day in groups) {
             for (session in day.sessions) {
+                if (sourceSessionKey != null && session.sectionKey == sourceSessionKey) continue
                 val sid = session.sessionId?.takeIf { it.isNotBlank() } ?: continue
                 if (active != null && sid == active.id) continue
                 val key = "$sid|${session.dateIso}"
                 if (!seenKeys.add(key)) continue
-                if (sid == item.sessionId && session.dateIso == item.dateIso) continue
+                if (sourceSessionId != null && sid == sourceSessionId && session.dateIso == sourceDateIso) continue
 
-                val firstTimed = session.doubts.firstOrNull {
-                    val start = it.sessionStartMillis
-                    val end = it.sessionEndMillis
-                    start != null && end != null && start > 0L && end > 0L
-                }
-                val storedLabel = session.doubts
-                    .firstOrNull { it.sessionLabel.isNotBlank() }
-                    ?.sessionLabel
-                    .orEmpty()
                 val displayLabel = "${session.title} • ${day.displayDate}"
                 targets.add(
                     MoveTarget(
                         displayLabel = displayLabel,
                         dateIso = day.dateIso,
                         sessionId = sid,
-                        sessionLabel = storedLabel,
-                        startMillis = firstTimed?.sessionStartMillis,
-                        endMillis = firstTimed?.sessionEndMillis
+                        sessionLabel = session.rawLabel,
+                        startMillis = session.startMillis,
+                        endMillis = session.endMillis
                     )
                 )
             }
@@ -1371,21 +2108,40 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        val title = if (items.size == 1) "Move to Session" else "Move ${items.size} items to Session"
         val labels = targets.map { it.displayLabel }.toTypedArray()
         MaterialAlertDialogBuilder(this)
-            .setTitle("Move to Session")
+            .setTitle(title)
             .setItems(labels) { _, which ->
                 val target = targets[which]
-                val moved = repository.moveDoubtToSession(
-                    id = item.id,
-                    targetSessionId = target.sessionId,
-                    targetSessionLabel = target.sessionLabel,
-                    targetStartMillis = target.startMillis,
-                    targetEndMillis = target.endMillis,
-                    targetDateIso = target.dateIso
-                )
-                if (moved) {
-                    Toast.makeText(this, "Moved to ${target.displayLabel}", Toast.LENGTH_SHORT).show()
+                val movedCount = if (sourceSessionKey != null) {
+                    repository.moveSessionToSession(
+                        sourceDateIso = sourceDateIso.orEmpty(),
+                        sourceSessionId = sourceSessionId,
+                        targetSessionId = target.sessionId,
+                        targetSessionLabel = target.sessionLabel,
+                        targetStartMillis = target.startMillis,
+                        targetEndMillis = target.endMillis,
+                        targetDateIso = target.dateIso
+                    )
+                } else {
+                    repository.moveItemsToSession(
+                        ids = items.map { it.id }.toSet(),
+                        targetSessionId = target.sessionId,
+                        targetSessionLabel = target.sessionLabel,
+                        targetStartMillis = target.startMillis,
+                        targetEndMillis = target.endMillis,
+                        targetDateIso = target.dateIso
+                    )
+                }
+                if (movedCount > 0) {
+                    val msg = if (movedCount == 1) {
+                        "Moved to ${target.displayLabel}"
+                    } else {
+                        "Moved $movedCount items to ${target.displayLabel}"
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                    onMoved?.invoke()
                 } else {
                     Toast.makeText(this, "Already in this session", Toast.LENGTH_SHORT).show()
                 }
@@ -1582,12 +2338,225 @@ class MainActivity : AppCompatActivity() {
         startActivity(Intent.createChooser(intent, subject))
     }
 
+    private fun showAddNoteToSessionDialog(session: SessionGroup) {
+        val dialogBinding = DialogEditDoubtBinding.inflate(layoutInflater)
+        dialogBinding.layoutEditScreenshotHeader.visibility = View.GONE
+        dialogBinding.tilEditContent.hint = "Doubt details"
+        dialogBinding.chipGroupEditCategory.check(R.id.chipEditCatNote)
+        val activeTags = mutableListOf<String>()
+        wireSectionAndQNumberBar(dialogBinding)
+        wireTagEditor(
+            chipGroupActive = dialogBinding.chipGroupEditActiveTags,
+            chipGroupPresets = dialogBinding.chipGroupEditPresetTags,
+            etNewTag = dialogBinding.etEditNewTag,
+            btnAddTag = dialogBinding.btnAddEditTag,
+            activeTags = activeTags
+        )
+
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Add Note • ${session.title}")
+            .setView(dialogBinding.root)
+            .setPositiveButton("Add") { _, _ ->
+                val title = dialogBinding.etEditTitle.text?.toString()?.trim().orEmpty()
+                val content = dialogBinding.etEditContent.text?.toString()?.trim().orEmpty()
+                if (title.isEmpty() && content.isEmpty()) {
+                    Toast.makeText(this, "Enter a title or note first", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val pendingTag = dialogBinding.etEditNewTag.text?.toString().orEmpty()
+                if (pendingTag.isNotBlank()) {
+                    addNormalizedTag(activeTags, pendingTag)
+                }
+                val category = when (dialogBinding.chipGroupEditCategory.checkedChipId) {
+                    R.id.chipEditCatOr -> DoubtItem.CATEGORY_SKIPPED_OR
+                    R.id.chipEditCatDoubt -> DoubtItem.CATEGORY_DOUBT
+                    else -> DoubtItem.CATEGORY_NOTE
+                }
+                val subject = when (dialogBinding.chipGroupEditSubject.checkedChipId) {
+                    R.id.chipEditMath -> "Math"
+                    R.id.chipEditScience -> "Science"
+                    R.id.chipEditSst -> "SST"
+                    R.id.chipEditEnglish -> "English"
+                    R.id.chipEditOther -> "Other"
+                    else -> ""
+                }
+                repository.addItemToSpecificSession(
+                    rawTitle = title,
+                    content = content,
+                    subject = subject,
+                    category = category,
+                    tags = activeTags,
+                    imagePath = null,
+                    targetDateIso = session.dateIso,
+                    targetSessionId = session.sessionId,
+                    targetSessionLabel = session.rawLabel,
+                    targetStartMillis = session.startMillis,
+                    targetEndMillis = session.endMillis,
+                    isSolved = dialogBinding.switchEditResolved.isChecked
+                )
+                Toast.makeText(this, "Added note to ${session.title}", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .create()
+
+        dialog.window?.setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        )
+        dialog.setOnShowListener {
+            dialogBinding.etEditContent.requestFocus()
+            dialogBinding.etEditContent.post {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                imm.showSoftInput(dialogBinding.etEditContent, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun showBulkTagDialog(
+        items: List<DoubtItem>,
+        titleLabel: String,
+        onApplied: (() -> Unit)? = null
+    ) {
+        if (items.isEmpty()) return
+        val singleItem = items.singleOrNull()
+        val dialogBinding = DialogBulkTagBinding.inflate(layoutInflater)
+        dialogBinding.tvBulkTagSubtitle.text = if (singleItem != null) {
+            "Update category, subject, or tags for \"$titleLabel\""
+        } else {
+            "Applying to ${items.size} items in \"$titleLabel\""
+        }
+
+        if (singleItem != null) {
+            val catId = when (singleItem.category) {
+                DoubtItem.CATEGORY_SKIPPED_OR -> R.id.chipBulkCatOr
+                DoubtItem.CATEGORY_DOUBT -> R.id.chipBulkCatDoubt
+                else -> R.id.chipBulkCatNote
+            }
+            dialogBinding.chipGroupBulkCategory.check(catId)
+            dialogBinding.chipBulkCatKeep.visibility = View.GONE
+
+            val subId = when (singleItem.subject) {
+                "Math" -> R.id.chipBulkSubMath
+                "Science" -> R.id.chipBulkSubScience
+                "SST" -> R.id.chipBulkSubSst
+                "English" -> R.id.chipBulkSubEnglish
+                "Other" -> R.id.chipBulkSubOther
+                else -> R.id.chipBulkSubClear
+            }
+            dialogBinding.chipGroupBulkSubject.check(subId)
+            dialogBinding.chipBulkSubKeep.visibility = View.GONE
+        }
+
+        val tagsToAdd = mutableListOf<String>()
+        wireTagEditor(
+            chipGroupActive = dialogBinding.chipGroupBulkAddTags,
+            chipGroupPresets = dialogBinding.chipGroupBulkPresetTags,
+            etNewTag = dialogBinding.etBulkNewTag,
+            btnAddTag = dialogBinding.btnBulkAddTag,
+            activeTags = tagsToAdd
+        )
+
+        val existingTags = items.flatMap { it.tags }
+            .distinctBy { it.lowercase() }
+            .sortedBy { it.lowercase() }
+        val tagsToRemove = mutableSetOf<String>()
+        if (existingTags.isNotEmpty()) {
+            dialogBinding.layoutBulkRemoveTags.visibility = View.VISIBLE
+            for (tag in existingTags) {
+                val chip = Chip(this).apply {
+                    text = tag
+                    isCheckable = true
+                    setChipBackgroundColorResource(R.color.chip_filter_bg)
+                    setTextColor(ContextCompat.getColorStateList(this@MainActivity, R.color.chip_filter_text))
+                    setOnCheckedChangeListener { _, checked ->
+                        if (checked) tagsToRemove.add(tag) else tagsToRemove.remove(tag)
+                    }
+                }
+                dialogBinding.chipGroupBulkRemoveTags.addView(chip)
+            }
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle(if (singleItem != null) "Category & Tags" else "Tag / Category All")
+            .setView(dialogBinding.root)
+            .setPositiveButton("Apply") { _, _ ->
+                val pendingTag = dialogBinding.etBulkNewTag.text?.toString().orEmpty()
+                if (pendingTag.isNotBlank()) {
+                    addNormalizedTag(tagsToAdd, pendingTag)
+                }
+                val newCategory = when (dialogBinding.chipGroupBulkCategory.checkedChipId) {
+                    R.id.chipBulkCatOr -> DoubtItem.CATEGORY_SKIPPED_OR
+                    R.id.chipBulkCatDoubt -> DoubtItem.CATEGORY_DOUBT
+                    R.id.chipBulkCatNote -> DoubtItem.CATEGORY_NOTE
+                    else -> null
+                }
+                val newSubject = when (dialogBinding.chipGroupBulkSubject.checkedChipId) {
+                    R.id.chipBulkSubMath -> "Math"
+                    R.id.chipBulkSubScience -> "Science"
+                    R.id.chipBulkSubSst -> "SST"
+                    R.id.chipBulkSubEnglish -> "English"
+                    R.id.chipBulkSubOther -> "Other"
+                    R.id.chipBulkSubClear -> ""
+                    else -> null
+                }
+                val updated = repository.bulkUpdateMeta(
+                    ids = items.map { it.id }.toSet(),
+                    category = newCategory,
+                    subject = newSubject,
+                    addTags = tagsToAdd,
+                    removeTags = tagsToRemove.toList()
+                )
+                Toast.makeText(
+                    this,
+                    if (updated > 0) "Updated $updated item(s)" else "No changes made",
+                    Toast.LENGTH_SHORT
+                ).show()
+                onApplied?.invoke()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun showEditDialog(item: DoubtItem, focusDoubtNote: Boolean = false) {
         val dialogBinding = DialogEditDoubtBinding.inflate(layoutInflater)
         val initialTitle = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
         dialogBinding.etEditTitle.setText(initialTitle)
         dialogBinding.etEditContent.setText(item.content)
         dialogBinding.switchEditResolved.isChecked = item.isEffectivelySolved
+
+        val initialCatChip = when (item.category) {
+            DoubtItem.CATEGORY_SKIPPED_OR -> R.id.chipEditCatOr
+            DoubtItem.CATEGORY_DOUBT -> R.id.chipEditCatDoubt
+            else -> R.id.chipEditCatNote
+        }
+        dialogBinding.chipGroupEditCategory.check(initialCatChip)
+
+        // Sync trailing "• OR" / "• DOUBT" suffix live when category chip changes
+        dialogBinding.chipGroupEditCategory.setOnCheckedStateChangeListener { _, checkedIds ->
+            val cat = when (checkedIds.firstOrNull()) {
+                R.id.chipEditCatOr -> DoubtItem.CATEGORY_SKIPPED_OR
+                R.id.chipEditCatDoubt -> DoubtItem.CATEGORY_DOUBT
+                else -> DoubtItem.CATEGORY_NOTE
+            }
+            val current = dialogBinding.etEditTitle.text?.toString().orEmpty()
+            val synced = DoubtItem.syncCategorySuffix(current, cat)
+            if (synced != current) {
+                dialogBinding.etEditTitle.setText(synced)
+                dialogBinding.etEditTitle.setSelection(synced.length)
+            }
+        }
+
+        wireSectionAndQNumberBar(dialogBinding)
+
+        val activeTags = item.tags.toMutableList()
+        wireTagEditor(
+            chipGroupActive = dialogBinding.chipGroupEditActiveTags,
+            chipGroupPresets = dialogBinding.chipGroupEditPresetTags,
+            etNewTag = dialogBinding.etEditNewTag,
+            btnAddTag = dialogBinding.btnAddEditTag,
+            activeTags = activeTags
+        )
 
         var dialogDismissed = false
         var dialogBitmap: Bitmap? = null
@@ -1640,8 +2609,14 @@ class MainActivity : AppCompatActivity() {
             .setTitle(dialogTitle)
             .setView(dialogBinding.root)
             .setPositiveButton("Save") { _, _ ->
-                val newTitle = dialogBinding.etEditTitle.text?.toString()?.trim().orEmpty()
+                val newCategory = when (dialogBinding.chipGroupEditCategory.checkedChipId) {
+                    R.id.chipEditCatOr -> DoubtItem.CATEGORY_SKIPPED_OR
+                    R.id.chipEditCatDoubt -> DoubtItem.CATEGORY_DOUBT
+                    else -> DoubtItem.CATEGORY_NOTE
+                }
+                val rawTitle = dialogBinding.etEditTitle.text?.toString()?.trim().orEmpty()
                     .ifEmpty { initialTitle }
+                val newTitle = DoubtItem.syncCategorySuffix(rawTitle, newCategory)
                 val newContent = dialogBinding.etEditContent.text?.toString()?.trim().orEmpty()
                 val newSubject = when (dialogBinding.chipGroupEditSubject.checkedChipId) {
                     R.id.chipEditMath -> "Math"
@@ -1651,6 +2626,10 @@ class MainActivity : AppCompatActivity() {
                     R.id.chipEditOther -> "Other"
                     else -> ""
                 }
+                val pendingTag = dialogBinding.etEditNewTag.text?.toString().orEmpty()
+                if (pendingTag.isNotBlank()) {
+                    addNormalizedTag(activeTags, pendingTag)
+                }
                 val solved = dialogBinding.switchEditResolved.isChecked
                 repository.updateDoubt(
                     item.copy(
@@ -1658,6 +2637,8 @@ class MainActivity : AppCompatActivity() {
                         questionLabel = if (item.questionLabel != null || !item.imagePath.isNullOrBlank()) newTitle else null,
                         content = newContent,
                         subject = newSubject,
+                        category = newCategory,
+                        tags = DoubtItem.normalizeTags(activeTags),
                         resolved = solved,
                         isSolved = solved
                     )
@@ -1698,6 +2679,154 @@ class MainActivity : AppCompatActivity() {
         }
 
         dialog.show()
+    }
+
+    private fun wireSectionAndQNumberBar(dialogBinding: DialogEditDoubtBinding) {
+        val secRegex = Regex("\\bSec\\s+[A-D]\\b", RegexOption.IGNORE_CASE)
+        val qRegex = Regex("(?:\\bQ\\s*\\d+\\b|#\\d+)", RegexOption.IGNORE_CASE)
+        val trailingCatRegex = Regex("(\\s*•\\s*(?:OR|DOUBT|NOTE)\\s*)$", RegexOption.IGNORE_CASE)
+
+        val applySection: (String) -> Unit = { secLabel ->
+            val current = dialogBinding.etEditTitle.text?.toString().orEmpty().trim()
+            val next = if (secRegex.containsMatchIn(current)) {
+                current.replaceFirst(secRegex, secLabel)
+            } else {
+                val trailingMatch = trailingCatRegex.find(current)
+                if (trailingMatch != null) {
+                    val head = current.removeSuffix(trailingMatch.value).trim()
+                    if (head.isEmpty()) "$secLabel${trailingMatch.value}" else "$head • $secLabel${trailingMatch.value}"
+                } else if (current.isEmpty()) {
+                    secLabel
+                } else {
+                    "$secLabel • $current"
+                }
+            }
+            dialogBinding.etEditTitle.setText(next)
+            dialogBinding.etEditTitle.setSelection(next.length)
+        }
+
+        dialogBinding.chipEditSecA.setOnClickListener { applySection("Sec A") }
+        dialogBinding.chipEditSecB.setOnClickListener { applySection("Sec B") }
+        dialogBinding.chipEditSecC.setOnClickListener { applySection("Sec C") }
+        dialogBinding.chipEditSecD.setOnClickListener { applySection("Sec D") }
+
+        val applyQNumber: () -> Unit = {
+            val digits = dialogBinding.etEditQNumber.text?.toString()?.trim().orEmpty()
+            if (digits.isNotEmpty()) {
+                val qToken = "Q$digits"
+                val current = dialogBinding.etEditTitle.text?.toString().orEmpty().trim()
+                val next = if (qRegex.containsMatchIn(current)) {
+                    current.replaceFirst(qRegex, qToken)
+                } else {
+                    val trailingMatch = trailingCatRegex.find(current)
+                    if (trailingMatch != null) {
+                        val head = current.removeSuffix(trailingMatch.value).trim()
+                        if (head.isEmpty()) "$qToken${trailingMatch.value}" else "$head • $qToken${trailingMatch.value}"
+                    } else if (current.isEmpty()) {
+                        qToken
+                    } else {
+                        "$current • $qToken"
+                    }
+                }
+                dialogBinding.etEditTitle.setText(next)
+                dialogBinding.etEditTitle.setSelection(next.length)
+                dialogBinding.etEditQNumber.setText("")
+            }
+        }
+        dialogBinding.btnApplyEditQNumber.setOnClickListener { applyQNumber() }
+        dialogBinding.etEditQNumber.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                applyQNumber()
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    private fun wireTagEditor(
+        chipGroupActive: com.google.android.material.chip.ChipGroup,
+        chipGroupPresets: com.google.android.material.chip.ChipGroup,
+        etNewTag: com.google.android.material.textfield.TextInputEditText,
+        btnAddTag: View,
+        activeTags: MutableList<String>
+    ) {
+        lateinit var renderActive: () -> Unit
+        renderActive = {
+            chipGroupActive.removeAllViews()
+            for (tag in activeTags) {
+                val chip = Chip(this).apply {
+                    text = tag
+                    isCloseIconVisible = true
+                    setChipBackgroundColorResource(R.color.primary_container)
+                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.on_primary_container))
+                    closeIconTint = ContextCompat.getColorStateList(this@MainActivity, R.color.on_primary_container)
+                    setOnCloseIconClickListener {
+                        activeTags.removeAll { it.equals(tag, ignoreCase = true) }
+                        renderActive()
+                    }
+                }
+                chipGroupActive.addView(chip)
+            }
+        }
+
+        val submitNewTag: () -> Unit = {
+            val raw = etNewTag.text?.toString().orEmpty()
+            if (raw.isNotBlank()) {
+                val added = addNormalizedTag(activeTags, raw)
+                if (added) {
+                    etNewTag.setText("")
+                    renderActive()
+                } else if (activeTags.size >= DoubtItem.MAX_TAGS) {
+                    Toast.makeText(this, "Up to ${DoubtItem.MAX_TAGS} tags per item", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        btnAddTag.setOnClickListener { submitNewTag() }
+        etNewTag.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                submitNewTag()
+                true
+            } else {
+                false
+            }
+        }
+
+        chipGroupPresets.removeAllViews()
+        for (preset in DoubtItem.PRESET_TAGS) {
+            val chip = Chip(this).apply {
+                text = preset
+                isCheckable = false
+                setChipBackgroundColorResource(R.color.chip_bg)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+                setOnClickListener {
+                    val exists = activeTags.any { it.equals(preset, ignoreCase = true) }
+                    if (exists) {
+                        activeTags.removeAll { it.equals(preset, ignoreCase = true) }
+                    } else if (!addNormalizedTag(activeTags, preset)) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Up to ${DoubtItem.MAX_TAGS} tags per item",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    renderActive()
+                    MotionTokens.popView(this, 0.92f)
+                }
+            }
+            chipGroupPresets.addView(chip)
+        }
+        renderActive()
+    }
+
+    private fun addNormalizedTag(target: MutableList<String>, raw: String): Boolean {
+        val clean = DoubtItem.normalizeTag(raw)
+        if (clean.isEmpty()) return false
+        if (target.any { it.equals(clean, ignoreCase = true) }) return false
+        if (target.size >= DoubtItem.MAX_TAGS) return false
+        target.add(clean)
+        return true
     }
 
     private fun confirmDelete(item: DoubtItem) {
@@ -1777,6 +2906,19 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_REQUEST_PROJECTION = "extra_request_projection"
         const val EXTRA_VAULT_ITEM_ID = "extra_vault_item_id"
 
+        private const val SESS_MENU_RENAME = 1
+        private const val SESS_MENU_ADD_NOTE = 2
+        private const val SESS_MENU_ADD_IMAGE = 3
+        private const val SESS_MENU_MOVE_ALL = 4
+        private const val SESS_MENU_VAULT_ALL = 5
+        private const val SESS_MENU_TAG_ALL = 6
+        private const val SESS_MENU_SOLVED_ALL = 7
+        private const val SESS_MENU_SELECT = 8
+        private const val SESS_MENU_CLEAR = 9
+
+        private const val MAX_IMPORT_DIM_PX = 2048
+        private const val IMPORT_JPEG_QUALITY = 80
+
         private const val STATE_TAB = "state_tab"
         private const val STATE_FILTER = "state_filter"
         private const val STATE_VAULT_FILTER = "state_vault_filter"
@@ -1784,5 +2926,17 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_VAULT_CHAPTER_ID = "state_vault_chapter_id"
         private const val STATE_SEARCH_QUERY = "state_search_query"
         private const val STATE_SEARCH_EXPANDED = "state_search_expanded"
+        private const val STATE_SELECTION_MODE = "state_selection_mode"
+        private const val STATE_SELECTION_SCOPE_KEY = "state_selection_scope_key"
+        private const val STATE_SELECTED_IDS = "state_selected_ids"
+        private const val STATE_PENDING_IMG_TYPE = "state_pending_img_type"
+        private const val STATE_PENDING_IMG_DATE = "state_pending_img_date"
+        private const val STATE_PENDING_IMG_SID = "state_pending_img_sid"
+        private const val STATE_PENDING_IMG_LABEL = "state_pending_img_label"
+        private const val STATE_PENDING_IMG_START = "state_pending_img_start"
+        private const val STATE_PENDING_IMG_END = "state_pending_img_end"
+        private const val STATE_PENDING_IMG_VSUB = "state_pending_img_vsub"
+        private const val STATE_PENDING_IMG_VCH = "state_pending_img_vch"
+        private const val STATE_PENDING_IMG_VNAME = "state_pending_img_vname"
     }
 }
