@@ -10,7 +10,10 @@ import android.util.AttributeSet
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.VelocityTracker
+import android.view.ViewConfiguration
 import androidx.appcompat.widget.AppCompatImageView
+import kotlin.math.abs
 
 class ZoomableImageView @JvmOverloads constructor(
     context: Context,
@@ -18,8 +21,16 @@ class ZoomableImageView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : AppCompatImageView(context, attrs, defStyleAttr) {
 
+    interface SwipeDownListener {
+        fun onSwipeDrag(deltaY: Float)
+        fun onSwipeRelease(deltaY: Float, velocityY: Float)
+    }
+
+    var swipeDownListener: SwipeDownListener? = null
+
     private val matrixValues = FloatArray(9)
     private val imgMatrix = Matrix()
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
     private var baseScale = 1f
     private var currentScaleFactor = 1f
@@ -28,7 +39,13 @@ class ZoomableImageView @JvmOverloads constructor(
     private val doubleTapScaleFactor = 2.5f
 
     private val lastTouch = PointF()
+    private var downRawX = 0f
+    private var downRawY = 0f
     private var isDragging = false
+    private var isSwipeDownActive = false
+    private var velocityTracker: VelocityTracker? = null
+
+    fun isAtBaseZoom(): Boolean = currentScaleFactor <= 1.03f
 
     private val scaleDetector = ScaleGestureDetector(
         context,
@@ -93,19 +110,51 @@ class ZoomableImageView @JvmOverloads constructor(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 lastTouch.set(event.x, event.y)
+                downRawX = event.rawX
+                downRawY = event.rawY
                 isDragging = true
+                isSwipeDownActive = false
+                velocityTracker?.recycle()
+                velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
             }
             MotionEvent.ACTION_MOVE -> {
-                if (isDragging && !scaleDetector.isInProgress && currentScaleFactor > 1.01f) {
+                velocityTracker?.addMovement(event)
+                if (scaleDetector.isInProgress) {
+                    if (isSwipeDownActive) {
+                        isSwipeDownActive = false
+                        swipeDownListener?.onSwipeRelease(0f, 0f)
+                    }
+                    return true
+                }
+                if (isDragging && currentScaleFactor > 1.01f) {
                     val dx = event.x - lastTouch.x
                     val dy = event.y - lastTouch.y
                     imgMatrix.postTranslate(dx, dy)
                     clampTranslation()
                     imageMatrix = imgMatrix
                     lastTouch.set(event.x, event.y)
+                } else if (isDragging && isAtBaseZoom() && event.pointerCount == 1 && swipeDownListener != null) {
+                    val dyRaw = event.rawY - downRawY
+                    val dxRaw = event.rawX - downRawX
+                    if (!isSwipeDownActive && dyRaw > touchSlop && abs(dyRaw) > abs(dxRaw) * 1.2f) {
+                        isSwipeDownActive = true
+                    }
+                    if (isSwipeDownActive) {
+                        swipeDownListener?.onSwipeDrag(dyRaw.coerceAtLeast(0f))
+                    }
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                velocityTracker?.addMovement(event)
+                velocityTracker?.computeCurrentVelocity(1000)
+                val vy = velocityTracker?.yVelocity ?: 0f
+                val dyRaw = event.rawY - downRawY
+                if (isSwipeDownActive) {
+                    isSwipeDownActive = false
+                    swipeDownListener?.onSwipeRelease(dyRaw.coerceAtLeast(0f), vy)
+                }
+                velocityTracker?.recycle()
+                velocityTracker = null
                 isDragging = false
             }
         }
