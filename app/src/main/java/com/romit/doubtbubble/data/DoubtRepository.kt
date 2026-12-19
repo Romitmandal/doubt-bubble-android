@@ -97,14 +97,15 @@ class DoubtRepository private constructor(context: Context) {
                 }
                 DoubtFilter.SOLVED -> doubts.filter { it.isEffectivelySolved }
             }
-            val filtered = if (extraPredicate != null) {
+            val filtered = (if (extraPredicate != null) {
                 baseFiltered.filter(extraPredicate)
             } else {
                 baseFiltered
-            }
+            }).filterNot { it.isDirectVaultNote && it.isVaulted }
             if (filtered.isEmpty()) return emptyList()
 
-            val allDatesAsc = doubts.map { effectiveDateIso(it) }.distinct().sorted()
+            val visibleDoubts = doubts.filterNot { it.isDirectVaultNote && it.isVaulted }
+            val allDatesAsc = visibleDoubts.map { effectiveDateIso(it) }.distinct().sorted()
             val dateToDayNum = allDatesAsc.withIndex().associate { (idx, date) -> date to (idx + 1) }
 
             val byDate = filtered.groupBy { effectiveDateIso(it) }
@@ -524,11 +525,12 @@ class DoubtRepository private constructor(context: Context) {
             val idx = doubts.indexOfFirst { it.id == id }
             if (idx >= 0) {
                 val cur = doubts[idx]
-                if (cur.isVaulted || cur.vaultSubjectId != null || cur.vaultChapterId != null) {
+                if (cur.isVaulted || cur.vaultSubjectId != null || cur.vaultChapterId != null || cur.isDirectVaultNote) {
                     doubts[idx] = cur.copy(
                         vaultSubjectId = null,
                         vaultChapterId = null,
-                        isVaulted = false
+                        isVaulted = false,
+                        isDirectVaultNote = false
                     )
                     saveToDiskLocked()
                     changed = true
@@ -548,7 +550,8 @@ class DoubtRepository private constructor(context: Context) {
                     doubts[i] = cur.copy(
                         vaultSubjectId = null,
                         vaultChapterId = null,
-                        isVaulted = false
+                        isVaulted = false,
+                        isDirectVaultNote = false
                     )
                     count++
                 }
@@ -568,7 +571,8 @@ class DoubtRepository private constructor(context: Context) {
                     doubts[i] = cur.copy(
                         vaultSubjectId = null,
                         vaultChapterId = null,
-                        isVaulted = false
+                        isVaulted = false,
+                        isDirectVaultNote = false
                     )
                     count++
                 }
@@ -629,7 +633,6 @@ class DoubtRepository private constructor(context: Context) {
         val today = LocalDate.now().toString()
         val trimmedTitle = rawTitle.trim()
         val trimmedContent = content.trim()
-        val captureGroup = SessionPrefs.getInstance(appContext).resolveCaptureGroup()
         val result: AddResult
         synchronized(lock) {
             val nextNum = computeNextNumberForDateLocked(today)
@@ -643,17 +646,19 @@ class DoubtRepository private constructor(context: Context) {
                 dateIso = today,
                 createdAtMillis = System.currentTimeMillis(),
                 resolved = false,
-                sessionId = captureGroup.sessionId?.takeIf { it.isNotBlank() },
-                sessionLabel = captureGroup.sessionLabel.trim(),
-                sessionStartMillis = captureGroup.startMillis?.takeIf { it > 0L },
-                sessionEndMillis = captureGroup.endMillis?.takeIf { it > 0L },
+                // Direct Vault notes live exclusively inside their Vault chapter until un-vaulted.
+                sessionId = null,
+                sessionLabel = "",
+                sessionStartMillis = null,
+                sessionEndMillis = null,
                 imagePath = null,
                 category = DoubtItem.CATEGORY_NOTE,
                 questionLabel = null,
                 isSolved = false,
                 vaultSubjectId = subjectId,
                 vaultChapterId = chapterId,
-                isVaulted = true
+                isVaulted = true,
+                isDirectVaultNote = true
             )
             doubts.add(item)
             saveToDiskLocked()
@@ -929,6 +934,7 @@ class DoubtRepository private constructor(context: Context) {
                     val isVaulted = obj.optBoolean("isVaulted", false) &&
                         !vaultSubjectId.isNullOrBlank() &&
                         !vaultChapterId.isNullOrBlank()
+                    val isDirectVaultNote = isVaulted && obj.optBoolean("isDirectVaultNote", false)
 
                     doubts.add(
                         DoubtItem(
@@ -949,7 +955,8 @@ class DoubtRepository private constructor(context: Context) {
                             isSolved = syncedSolved,
                             vaultSubjectId = if (isVaulted) vaultSubjectId else null,
                             vaultChapterId = if (isVaulted) vaultChapterId else null,
-                            isVaulted = isVaulted
+                            isVaulted = isVaulted,
+                            isDirectVaultNote = isDirectVaultNote
                         )
                     )
                 }
@@ -982,8 +989,10 @@ class DoubtRepository private constructor(context: Context) {
                     put("vaultSubjectId", item.vaultSubjectId)
                     put("vaultChapterId", item.vaultChapterId)
                     put("isVaulted", true)
+                    put("isDirectVaultNote", item.isDirectVaultNote)
                 } else {
                     put("isVaulted", false)
+                    put("isDirectVaultNote", false)
                 }
             }
             arr.put(obj)
