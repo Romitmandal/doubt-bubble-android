@@ -391,6 +391,15 @@ class RadialArcMenuView(context: Context) : View(context) {
         scrimPaint.alpha = (clamped * 110).toInt()
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrimPaint)
 
+        recomputeNodeCenters(1f)
+        var finalMinNodeTop = Float.MAX_VALUE
+        var finalMaxNodeBottom = -Float.MAX_VALUE
+        for (i in actions.indices) {
+            val maxR = nodeRadius * activeNodeScale
+            finalMinNodeTop = minOf(finalMinNodeTop, nodeCy[i] - maxR)
+            finalMaxNodeBottom = maxOf(finalMaxNodeBottom, nodeCy[i] + maxR)
+        }
+
         recomputeNodeCenters(expansion)
         val currentRadius = orbitRadius * expansion
         val (startAngle, sweepAngle) = baseStartAndSweep()
@@ -417,9 +426,6 @@ class RadialArcMenuView(context: Context) : View(context) {
             canvas.drawLine(anchorX, anchorY, nodeCx[activeIndex], nodeCy[activeIndex], rayPaint)
         }
 
-        var minNodeTop = Float.MAX_VALUE
-        var maxNodeBottom = -Float.MAX_VALUE
-
         // Draw 4 radial action nodes
         for (i in actions.indices) {
             val action = actions[i]
@@ -427,9 +433,6 @@ class RadialArcMenuView(context: Context) : View(context) {
             val cy = nodeCy[i]
             val isActive = i == activeIndex
             val r = nodeRadius * nodeScales[i] * clamped.coerceAtLeast(0.25f)
-
-            minNodeTop = minOf(minNodeTop, cy - r)
-            maxNodeBottom = maxOf(maxNodeBottom, cy + r)
 
             if (isActive) {
                 glowPaint.color = action.accentColor
@@ -474,8 +477,9 @@ class RadialArcMenuView(context: Context) : View(context) {
         val badgeH = dp(30f)
         val clearance = dp(16f)
 
-        val aboveTop = minNodeTop - clearance - badgeH
-        val belowTop = maxNodeBottom + clearance
+        // Anchor badge vertically from FINAL (expansion = 1f) bounds so it never jumps while opening.
+        val aboveTop = finalMinNodeTop - clearance - badgeH
+        val belowTop = finalMaxNodeBottom + clearance
         val minAllowedLeft = insets.left + dp(12f)
         val maxAllowedRight = (width - insets.right - dp(12f)).coerceAtLeast(minAllowedLeft + badgeW)
 
