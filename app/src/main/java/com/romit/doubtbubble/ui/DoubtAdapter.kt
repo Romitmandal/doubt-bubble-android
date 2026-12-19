@@ -9,6 +9,7 @@ import android.util.LruCache
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.PopupMenu
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
@@ -38,7 +39,10 @@ class DoubtAdapter(
     private val onSetSolved: (DoubtItem, Boolean) -> Unit,
     private val onMoveClick: (DoubtItem) -> Unit,
     private val onDeleteClick: (DoubtItem) -> Unit,
-    private val onDoubtNoteClick: (DoubtItem) -> Unit = onItemClick
+    private val onDoubtNoteClick: (DoubtItem) -> Unit = onItemClick,
+    private val onSaveToVaultClick: (DoubtItem) -> Unit = {},
+    private val onRemoveFromVaultClick: (DoubtItem) -> Unit = {},
+    private val showVaultBadge: Boolean = true
 ) : ListAdapter<DoubtAdapter.Row, RecyclerView.ViewHolder>(DIFF_CALLBACK) {
 
     sealed class Row {
@@ -71,6 +75,11 @@ class DoubtAdapter(
     fun submitGroups(groups: List<DayGroup>) {
         latestGroups = groups
         rebuildRows()
+    }
+
+    fun submitFlatItems(items: List<DoubtItem>) {
+        latestGroups = emptyList()
+        submitList(items.map { Row.DoubtRow(it) })
     }
 
     fun shutdown() {
@@ -243,10 +252,10 @@ class DoubtAdapter(
             }
             binding.tvSessionMeta.text = summaryParts.joinToString(" • ")
 
-            binding.ivSessionChevron.animate().cancel()
             binding.ivSessionChevron.rotation = if (row.isExpanded) 180f else 0f
 
             binding.cardSessionHeader.setOnClickListener {
+                MotionTokens.springRotate(binding.ivSessionChevron, if (row.isExpanded) 0f else 180f)
                 toggleSection(session.sectionKey)
             }
             binding.btnShareAllSession.setOnClickListener {
@@ -304,6 +313,12 @@ class DoubtAdapter(
                 binding.tvSubjectBadge.text = item.subject
             } else {
                 binding.tvSubjectBadge.visibility = View.GONE
+            }
+
+            binding.tvVaultBadge.visibility = if (showVaultBadge && item.isVaulted) {
+                View.VISIBLE
+            } else {
+                View.GONE
             }
 
             binding.cbSolved.setOnCheckedChangeListener(null)
@@ -373,14 +388,43 @@ class DoubtAdapter(
             binding.tvTimestamp.text = formattedTime
 
             binding.root.setOnClickListener { onItemClick(item) }
+            MotionTokens.attachPressFeedback(binding.root, 0.975f)
             binding.btnShare.setOnClickListener { onShareClick(item) }
-            binding.btnEdit.setOnClickListener { onItemClick(item) }
-            binding.btnMove.setOnClickListener { onMoveClick(item) }
-            binding.btnDelete.setOnClickListener { onDeleteClick(item) }
+            binding.btnMore.setOnClickListener { anchor ->
+                val popup = PopupMenu(anchor.context, anchor)
+                val editLabel = if (!item.imagePath.isNullOrBlank()) {
+                    if (item.content.isBlank()) "Edit / Add Doubt" else "Edit Doubt"
+                } else {
+                    "Edit"
+                }
+                popup.menu.add(0, MENU_EDIT, 0, editLabel)
+                popup.menu.add(0, MENU_VAULT, 1, if (item.isVaulted) "Move in Vault" else "Save to Vault")
+                if (item.isVaulted) {
+                    popup.menu.add(0, MENU_UNVAULT, 2, "Remove from Vault")
+                }
+                popup.menu.add(0, MENU_MOVE_SESSION, 3, "Move to Session")
+                popup.menu.add(0, MENU_DELETE, 4, "Delete")
+                popup.setOnMenuItemClickListener { menuItem ->
+                    when (menuItem.itemId) {
+                        MENU_EDIT -> onItemClick(item)
+                        MENU_VAULT -> onSaveToVaultClick(item)
+                        MENU_UNVAULT -> onRemoveFromVaultClick(item)
+                        MENU_MOVE_SESSION -> onMoveClick(item)
+                        MENU_DELETE -> onDeleteClick(item)
+                    }
+                    true
+                }
+                popup.show()
+            }
         }
     }
 
     companion object {
+        private const val MENU_EDIT = 1
+        private const val MENU_VAULT = 2
+        private const val MENU_UNVAULT = 3
+        private const val MENU_MOVE_SESSION = 4
+        private const val MENU_DELETE = 5
         private const val VIEW_TYPE_DAY_HEADER = 0
         private const val VIEW_TYPE_SESSION_HEADER = 1
         private const val VIEW_TYPE_DOUBT = 2

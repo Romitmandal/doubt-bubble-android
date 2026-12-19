@@ -164,32 +164,26 @@ class SessionPrefs private constructor(context: Context) {
     }
 
     fun resolveEffectivePrefix(activeSession: ActiveSession? = getActiveSession()): String {
-        val activeLabel = activeSession?.label?.trim().orEmpty()
-        if (activeLabel.isNotBlank()) return activeLabel
-        return sessionNamePrefix.trim()
+        return activeSession?.label?.trim().orEmpty()
     }
 
     /**
      * Resolves the exact grouping bucket for a new capture.
-     * - An active session always wins (strict binding to its id + window).
-     *   If the active session has a label, that label wins over any saved manual prefix.
-     * - With no active session, captures go to a dated/prefixed Quick Captures bucket
-     *   (or an hourly Quick Captures window when no prefix is set).
+     * - An active session always wins (strict binding to its id + window + label).
+     * - With no active session, captures go strictly into an hourly Quick Captures bucket
+     *   (manual stray prefix text is no longer used).
      */
     fun resolveCaptureGroup(nowMillis: Long = System.currentTimeMillis()): CaptureGroup {
         val active = getActiveSession(nowMillis)
-        val prefix = sessionNamePrefix.trim()
         if (active != null) {
             val activeLabel = active.label.trim()
-            val itemPrefix = activeLabel.ifBlank { prefix }
             return CaptureGroup(
                 sessionId = active.id,
-                // Strictly bind to the active session label; fall back to the saved prefix when unlabeled.
-                sessionLabel = activeLabel.ifBlank { prefix },
+                sessionLabel = activeLabel,
                 startMillis = active.startMillis,
                 endMillis = active.endMillis,
                 isQuickFallback = false,
-                itemPrefix = itemPrefix
+                itemPrefix = activeLabel
             )
         }
 
@@ -197,18 +191,6 @@ class SessionPrefs private constructor(context: Context) {
         val zonedNow = Instant.ofEpochMilli(nowMillis).atZone(zone)
         val dateLabel = zonedNow.toLocalDate().format(quickDateFormatter)
         val dateIso = zonedNow.toLocalDate().toString()
-
-        if (prefix.isNotBlank()) {
-            val prefixKey = normalizePrefixKey(prefix)
-            return CaptureGroup(
-                sessionId = "$QUICK_SECTION_ID_PREFIX$dateIso:prefix:$prefixKey",
-                sessionLabel = "Quick Captures • $dateLabel • $prefix",
-                startMillis = null,
-                endMillis = null,
-                isQuickFallback = true,
-                itemPrefix = prefix
-            )
-        }
 
         val hourStart = zonedNow.withMinute(0).withSecond(0).withNano(0)
         val hourEnd = hourStart.plusHours(1)
