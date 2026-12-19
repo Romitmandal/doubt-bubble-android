@@ -11,5 +11,18 @@ data class DoubtItem(
     val sessionId: String? = null,
     val sessionLabel: String = "",
     val sessionStartMillis: Long? = null,
-    val sessionEndMillis: Long? = null
-)
+    val sessionEndMillis: Long? = null,
+    val imagePath: String? = null,
+    val category: String = CATEGORY_NOTE,
+    val questionLabel: String? = null,
+    val isSolved: Boolean = false
+) {
+    val isEffectivelySolved: Boolean
+        get() = isSolved || resolved
+
+    companion object {
+        const val CATEGORY_NOTE = "NOTE"
+        const val CATEGORY_SKIPPED_OR = "SKIPPED_OR"
+        const val CATEGORY_DOUBT = "DOUBT"
+    }
+}

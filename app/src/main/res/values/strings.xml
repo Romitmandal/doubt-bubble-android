@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">DoubtBubble</string>
-    <string name="subtitle">Offline MCQ Doubt Capture</string>
+    <string name="subtitle">Offline MCQ &amp; Paper Capture</string>
     <string name="bubble_toggle_title">Floating Doubt Bubble</string>
     <string name="bubble_status_active">Active over other apps</string>
     <string name="bubble_status_inactive">Off • Tap switch to launch overlay</string>
     <string name="empty_title">No doubts captured yet</string>
-    <string name="empty_subtitle">Turn on the Floating Doubt Bubble above, switch to any quiz or MCQ site, and tap the bubble to record or type a doubt.</string>
+    <string name="empty_subtitle">Turn on the Floating Doubt Bubble above, switch to any sample paper or quiz, double-tap for instant OR screenshot, or single-tap for actions.</string>
     <string name="copy_all">Copy All</string>
     <string name="clear_section">Clear</string>
     <string name="new_session">+ New Session</string>
@@ -23,9 +23,15 @@
     <string name="hint_title">Title (optional, auto Doubt #N)</string>
     <string name="hint_doubt">Type or dictate doubt…</string>
     <string name="hint_doubt_mini">Speak or type doubt…</string>
+    <string name="hint_session_prefix">Session prefix (e.g. Maths SP-1)</string>
+    <string name="filter_all">All</string>
+    <string name="filter_skipped_or">Skipped (OR)</string>
+    <string name="filter_doubts">Doubts</string>
+    <string name="filter_solved">Solved</string>
+    <string name="enable_capture">Enable Capture</string>
     <string name="notification_channel_name">Floating Doubt Bubble</string>
     <string name="notification_title">DoubtBubble is active</string>
-    <string name="notification_text">Tap the floating bubble to capture an MCQ doubt</string>
+    <string name="notification_text">Double-tap bubble for instant OR capture • Single-tap for menu</string>
     <string name="action_new_doubt">New Doubt</string>
     <string name="action_stop">Stop</string>
 </resources>

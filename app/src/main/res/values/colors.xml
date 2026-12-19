@@ -23,4 +23,8 @@
     <color name="dial_dark_surface">#F2090D16</color>
     <color name="session_strip_bg">#FFF7ED</color>
     <color name="session_strip_stroke">#FED7AA</color>
+    <color name="category_or_bg">#FFEDD5</color>
+    <color name="category_or_text">#C2410C</color>
+    <color name="category_doubt_bg">#DBEAFE</color>
+    <color name="category_doubt_text">#1D4ED8</color>
 </resources>

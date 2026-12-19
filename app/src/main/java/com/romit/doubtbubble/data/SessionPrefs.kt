@@ -92,6 +92,13 @@ class SessionPrefs private constructor(context: Context) {
             notifyListeners()
         }
 
+    var sessionNamePrefix: String
+        get() = prefs.getString(KEY_SESSION_NAME_PREFIX, "").orEmpty()
+        set(value) {
+            val clean = sanitizePrefix(value)
+            prefs.edit().putString(KEY_SESSION_NAME_PREFIX, clean).apply()
+        }
+
     var isSuppressedForCurrentRun: Boolean
         get() = prefs.getBoolean(KEY_SUPPRESSED, false)
         private set(value) {
@@ -117,6 +124,12 @@ class SessionPrefs private constructor(context: Context) {
             return null
         }
         return ActiveSession(id = id, startMillis = start, endMillis = end, label = label)
+    }
+
+    fun resolveEffectivePrefix(activeSession: ActiveSession? = getActiveSession()): String {
+        val prefix = sessionNamePrefix.trim()
+        if (prefix.isNotBlank()) return prefix
+        return activeSession?.label?.trim().orEmpty()
     }
 
     fun startSession(startMillis: Long, endMillis: Long, label: String): ActiveSession {
@@ -230,6 +243,7 @@ class SessionPrefs private constructor(context: Context) {
         private const val KEY_ACTIVE_END = "active_session_end"
         private const val KEY_ACTIVE_LABEL = "active_session_label"
         private const val KEY_SUPPRESSED = "suppressed_for_current_run"
+        private const val KEY_SESSION_NAME_PREFIX = "session_name_prefix"
 
         private const val KEY_ASK_AUTO = "setting_ask_session_auto"
         private const val KEY_QUICK_DURATION = "setting_quick_duration"
@@ -258,6 +272,12 @@ class SessionPrefs private constructor(context: Context) {
             return raw.trim()
                 .replace(Regex("\\s+"), " ")
                 .take(20)
+        }
+
+        fun sanitizePrefix(raw: String): String {
+            return raw.trim()
+                .replace(Regex("\\s+"), " ")
+                .take(32)
         }
     }
 }
