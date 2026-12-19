@@ -7,7 +7,9 @@ import com.romit.doubtbubble.model.DoubtItem
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
@@ -94,10 +96,10 @@ class DoubtRepository private constructor(context: Context) {
             }
             if (filtered.isEmpty()) return emptyList()
 
-            val allDatesAsc = doubts.map { it.dateIso }.distinct().sorted()
+            val allDatesAsc = doubts.map { effectiveDateIso(it) }.distinct().sorted()
             val dateToDayNum = allDatesAsc.withIndex().associate { (idx, date) -> date to (idx + 1) }
 
-            val byDate = filtered.groupBy { it.dateIso }
+            val byDate = filtered.groupBy { effectiveDateIso(it) }
             val filteredDatesAsc = byDate.keys.sorted()
 
             return filteredDatesAsc.reversed().map { dateIso ->
@@ -129,8 +131,8 @@ class DoubtRepository private constructor(context: Context) {
                         isQuick -> label.ifBlank { "Quick Captures" }
                         firstTimed != null -> {
                             val range = SessionPrefs.formatTimeRange(
-                                firstTimed?.sessionStartMillis ?: 0L,
-                                firstTimed?.sessionEndMillis ?: 0L
+                                firstTimed.sessionStartMillis ?: 0L,
+                                firstTimed.sessionEndMillis ?: 0L
                             )
                             if (label.isNotBlank()) "$range • $label" else range
                         }
@@ -141,7 +143,7 @@ class DoubtRepository private constructor(context: Context) {
                     val sortTs = if (isGeneral || isQuick || firstTimed == null) {
                         items.maxOfOrNull { it.createdAtMillis } ?: 0L
                     } else {
-                        firstTimed?.sessionStartMillis ?: 0L
+                        firstTimed.sessionStartMillis ?: 0L
                     }
 
                     SessionGroup(
@@ -235,12 +237,17 @@ class DoubtRepository private constructor(context: Context) {
     ): AddResult {
         val today = LocalDate.now().toString()
         val tagShort = if (category == DoubtItem.CATEGORY_SKIPPED_OR) "OR" else "DOUBT"
-        val cleanPrefix = sessionNamePrefix.trim().ifBlank { session?.label.orEmpty().trim() }
+        val cleanPrefix = if (captureGroup != null) {
+            sessionNamePrefix.trim()
+        } else {
+            session?.label?.trim().orEmpty().ifBlank { sessionNamePrefix.trim() }
+        }
         val result: AddResult
         val resolvedGroup = captureGroup ?: if (session != null) {
+            val activeLabel = session.label.trim()
             SessionPrefs.CaptureGroup(
                 sessionId = session.id,
-                sessionLabel = cleanPrefix.ifBlank { session.label.trim() },
+                sessionLabel = activeLabel.ifBlank { cleanPrefix },
                 startMillis = session.startMillis,
                 endMillis = session.endMillis,
                 isQuickFallback = false,
@@ -428,17 +435,13 @@ class DoubtRepository private constructor(context: Context) {
             while (iterator.hasNext()) {
                 val item = iterator.next()
                 val itemSid = item.sessionId?.takeIf { it.isNotBlank() }
-                val start = item.sessionStartMillis
-                val end = item.sessionEndMillis
-                val itemHasTimedWindow = start != null && end != null && start > 0L && end > 0L
-                val itemIsGeneral = itemSid == null ||
-                    (itemSid?.startsWith(SessionPrefs.QUICK_SECTION_ID_PREFIX) != true && !itemHasTimedWindow)
+                val itemIsGeneral = isGeneralItem(item)
                 val matches = if (sessionId == null) {
                     itemIsGeneral
                 } else {
-                    itemSid == sessionId
+                    !itemIsGeneral && itemSid == sessionId
                 }
-                if (item.dateIso == dateIso && matches) {
+                if (effectiveDateIso(item) == dateIso && matches) {
                     item.imagePath?.let { pathsToDelete.add(it) }
                     iterator.remove()
                     count++
@@ -512,17 +515,52 @@ class DoubtRepository private constructor(context: Context) {
         }
     }
 
+    private fun isGeneralItem(item: DoubtItem): Boolean {
+        val itemSid = item.sessionId?.takeIf { it.isNotBlank() } ?: return true
+        if (itemSid.startsWith(SessionPrefs.QUICK_SECTION_ID_PREFIX)) return false
+        val start = item.sessionStartMillis
+        val end = item.sessionEndMillis
+        val hasTimedWindow = start != null && end != null && start > 0L && end > 0L
+        return !hasTimedWindow
+    }
+
+    private fun effectiveDateIso(item: DoubtItem): String {
+        val sid = item.sessionId?.takeIf { it.isNotBlank() }
+        val start = item.sessionStartMillis
+        val end = item.sessionEndMillis
+        if (
+            sid != null &&
+            !sid.startsWith(SessionPrefs.QUICK_SECTION_ID_PREFIX) &&
+            start != null && end != null && start > 0L && end > 0L
+        ) {
+            return try {
+                Instant.ofEpochMilli(start)
+                    .atZone(ZoneId.systemDefault())
+                    .toLocalDate()
+                    .toString()
+            } catch (_: Exception) {
+                item.dateIso
+            }
+        }
+        return item.dateIso
+    }
+
     private fun deleteCaptureFiles(paths: List<String>) {
         val dirCanonical = try {
             capturesDir.canonicalPath
         } catch (_: Exception) {
             capturesDir.absolutePath
         }
+        val dirPrefix = if (dirCanonical.endsWith(File.separator)) {
+            dirCanonical
+        } else {
+            dirCanonical + File.separator
+        }
         for (path in paths) {
             try {
                 val file = File(path)
                 val fileCanonical = file.canonicalPath
-                if (fileCanonical.startsWith(dirCanonical) && file.exists()) {
+                if (fileCanonical.startsWith(dirPrefix) && file.exists()) {
                     file.delete()
                 }
             } catch (_: Exception) {

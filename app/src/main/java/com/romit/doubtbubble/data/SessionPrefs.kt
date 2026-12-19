@@ -64,11 +64,13 @@ class SessionPrefs private constructor(context: Context) {
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
 
     init {
-        // Migrate a v1.6 prefix into the sticky last-non-empty slot.
-        val current = prefs.getString(KEY_SESSION_NAME_PREFIX, "").orEmpty().trim()
-        val lastSticky = prefs.getString(KEY_LAST_NONEMPTY_PREFIX, "").orEmpty().trim()
-        if (lastSticky.isBlank() && current.isNotBlank()) {
-            prefs.edit().putString(KEY_LAST_NONEMPTY_PREFIX, current).apply()
+        // One-time migration: only if KEY_SESSION_NAME_PREFIX has never been saved yet,
+        // carry over a legacy non-empty value from KEY_LAST_NONEMPTY_PREFIX.
+        if (!prefs.contains(KEY_SESSION_NAME_PREFIX)) {
+            val lastSticky = prefs.getString(KEY_LAST_NONEMPTY_PREFIX, "").orEmpty().trim()
+            if (lastSticky.isNotBlank()) {
+                prefs.edit().putString(KEY_SESSION_NAME_PREFIX, sanitizePrefix(lastSticky)).apply()
+            }
         }
     }
 
@@ -117,13 +119,22 @@ class SessionPrefs private constructor(context: Context) {
             val editor = prefs.edit().putString(KEY_SESSION_NAME_PREFIX, clean)
             if (clean.isNotBlank()) {
                 editor.putString(KEY_LAST_NONEMPTY_PREFIX, clean)
+            } else {
+                editor.remove(KEY_LAST_NONEMPTY_PREFIX)
             }
             editor.apply()
         }
 
+    fun clearSessionNamePrefix() {
+        prefs.edit()
+            .putString(KEY_SESSION_NAME_PREFIX, "")
+            .remove(KEY_LAST_NONEMPTY_PREFIX)
+            .apply()
+        notifyListeners()
+    }
+
     val stickyPrefix: String
         get() = sessionNamePrefix.trim()
-            .ifBlank { prefs.getString(KEY_LAST_NONEMPTY_PREFIX, "").orEmpty().trim() }
 
     var isSuppressedForCurrentRun: Boolean
         get() = prefs.getBoolean(KEY_SUPPRESSED, false)
@@ -153,23 +164,24 @@ class SessionPrefs private constructor(context: Context) {
     }
 
     fun resolveEffectivePrefix(activeSession: ActiveSession? = getActiveSession()): String {
-        val prefix = stickyPrefix
-        if (prefix.isNotBlank()) return prefix
-        return activeSession?.label?.trim().orEmpty()
+        val activeLabel = activeSession?.label?.trim().orEmpty()
+        if (activeLabel.isNotBlank()) return activeLabel
+        return sessionNamePrefix.trim()
     }
 
     /**
      * Resolves the exact grouping bucket for a new capture.
      * - An active session always wins (strict binding to its id + window).
+     *   If the active session has a label, that label wins over any saved manual prefix.
      * - With no active session, captures go to a dated/prefixed Quick Captures bucket
-     *   instead of a shared General bucket.
+     *   (or an hourly Quick Captures window when no prefix is set).
      */
     fun resolveCaptureGroup(nowMillis: Long = System.currentTimeMillis()): CaptureGroup {
         val active = getActiveSession(nowMillis)
-        val prefix = stickyPrefix
+        val prefix = sessionNamePrefix.trim()
         if (active != null) {
             val activeLabel = active.label.trim()
-            val itemPrefix = prefix.ifBlank { activeLabel }
+            val itemPrefix = activeLabel.ifBlank { prefix }
             return CaptureGroup(
                 sessionId = active.id,
                 // Strictly bind to the active session label; fall back to the saved prefix when unlabeled.
@@ -187,8 +199,9 @@ class SessionPrefs private constructor(context: Context) {
         val dateIso = zonedNow.toLocalDate().toString()
 
         if (prefix.isNotBlank()) {
+            val prefixKey = normalizePrefixKey(prefix)
             return CaptureGroup(
-                sessionId = "$QUICK_SECTION_ID_PREFIX$dateIso:prefix:$prefix",
+                sessionId = "$QUICK_SECTION_ID_PREFIX$dateIso:prefix:$prefixKey",
                 sessionLabel = "Quick Captures • $dateLabel • $prefix",
                 startMillis = null,
                 endMillis = null,
@@ -197,15 +210,12 @@ class SessionPrefs private constructor(context: Context) {
             )
         }
 
-        val bucketHour = zonedNow.hour
-        val bucketMinute = zonedNow.minute
-        val timeLabel = zonedNow
-            .withSecond(0)
-            .withNano(0)
-            .format(quickTimeFormatter)
+        val hourStart = zonedNow.withMinute(0).withSecond(0).withNano(0)
+        val hourEnd = hourStart.plusHours(1)
+        val windowLabel = "${hourStart.format(quickTimeFormatter)} – ${hourEnd.format(quickTimeFormatter)}"
         return CaptureGroup(
-            sessionId = "$QUICK_SECTION_ID_PREFIX$dateIso:${bucketHour}h${bucketMinute}m",
-            sessionLabel = "Quick Captures • $dateLabel • $timeLabel",
+            sessionId = "$QUICK_SECTION_ID_PREFIX$dateIso:hour:${hourStart.hour}",
+            sessionLabel = "Quick Captures • $dateLabel • $windowLabel",
             startMillis = null,
             endMillis = null,
             isQuickFallback = true,
@@ -363,6 +373,12 @@ class SessionPrefs private constructor(context: Context) {
             return raw.trim()
                 .replace(Regex("\\s+"), " ")
                 .take(32)
+        }
+
+        fun normalizePrefixKey(prefix: String): String {
+            return prefix.trim()
+                .replace(Regex("\\s+"), " ")
+                .lowercase(Locale.US)
         }
     }
 }

@@ -37,7 +37,8 @@ class DoubtAdapter(
     private val onShareClick: (DoubtItem) -> Unit,
     private val onSetSolved: (DoubtItem, Boolean) -> Unit,
     private val onMoveClick: (DoubtItem) -> Unit,
-    private val onDeleteClick: (DoubtItem) -> Unit
+    private val onDeleteClick: (DoubtItem) -> Unit,
+    private val onDoubtNoteClick: (DoubtItem) -> Unit = onItemClick
 ) : ListAdapter<DoubtAdapter.Row, RecyclerView.ViewHolder>(DIFF_CALLBACK) {
 
     sealed class Row {
@@ -122,7 +123,11 @@ class DoubtAdapter(
         try {
             thumbExecutor.execute {
                 val bitmap = decodeThumbnail(path)
-                if (bitmap != null && !thumbExecutor.isShutdown) {
+                if (bitmap != null) {
+                    if (thumbExecutor.isShutdown) {
+                        if (!bitmap.isRecycled) bitmap.recycle()
+                        return@execute
+                    }
                     thumbnailCache.put(path, bitmap)
                     thumbHandler.post {
                         if (target.tag == path && !bitmap.isRecycled) {
@@ -141,6 +146,7 @@ class DoubtAdapter(
             if (!file.exists()) return null
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
             var sample = 1
             while (bounds.outWidth / sample > THUMB_MAX_WIDTH_PX) {
                 sample *= 2
@@ -336,10 +342,11 @@ class DoubtAdapter(
                     binding.btnEditDoubtNote.text = "Add Doubt"
                 }
                 binding.btnEditDoubtNote.visibility = View.VISIBLE
-                binding.btnEditDoubtNote.setOnClickListener { onItemClick(item) }
+                binding.btnEditDoubtNote.setOnClickListener { onDoubtNoteClick(item) }
                 binding.tvDoubtContent.visibility = View.GONE
             } else {
                 binding.cardThumbnail.visibility = View.GONE
+                binding.cardThumbnail.setOnClickListener(null)
                 binding.ivThumbnail.tag = null
                 binding.ivThumbnail.setImageDrawable(null)
                 binding.tvDoubtNotePreview.visibility = View.GONE
