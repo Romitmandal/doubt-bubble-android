@@ -15,7 +15,10 @@ data class DoubtItem(
     val imagePath: String? = null,
     val category: String = CATEGORY_NOTE,
     val questionLabel: String? = null,
-    val isSolved: Boolean = false
+    val isSolved: Boolean = false,
+    val vaultSubjectId: String? = null,
+    val vaultChapterId: String? = null,
+    val isVaulted: Boolean = false
 ) {
     val isEffectivelySolved: Boolean
         get() = isSolved || resolved
