@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/cardDoubtRoot"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_marginStart="6dp"
     android:layout_marginBottom="10dp"
     android:clickable="true"
     android:focusable="true"
+    android:longClickable="true"
     app:cardBackgroundColor="@color/card_surface"
     app:cardCornerRadius="@dimen/radius_lg"
     app:cardElevation="0dp"
@@ -89,12 +91,52 @@
                         android:id="@+id/tvResolvedBadge"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
+                        android:layout_marginEnd="6dp"
                         android:background="@drawable/bg_resolved_badge"
                         android:paddingHorizontal="8dp"
                         android:paddingVertical="3dp"
                         android:text="Solved"
                         android:textColor="@color/success"
                         android:textSize="11sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/tvTag1"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="5dp"
+                        android:background="@drawable/bg_tag_chip"
+                        android:maxLines="1"
+                        android:paddingHorizontal="7dp"
+                        android:paddingVertical="2dp"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="10.5sp"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/tvTag2"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="5dp"
+                        android:background="@drawable/bg_tag_chip"
+                        android:maxLines="1"
+                        android:paddingHorizontal="7dp"
+                        android:paddingVertical="2dp"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="10.5sp"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/tvTagMore"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_tag_chip"
+                        android:maxLines="1"
+                        android:paddingHorizontal="7dp"
+                        android:paddingVertical="2dp"
+                        android:textColor="@color/primary"
+                        android:textSize="10.5sp"
                         android:textStyle="bold"
                         android:visibility="gone" />
                 </LinearLayout>
@@ -109,6 +151,24 @@
                 android:gravity="center"
                 android:minWidth="@dimen/touch_target_min"
                 android:minHeight="@dimen/touch_target_min" />
+
+            <FrameLayout
+                android:id="@+id/layoutSelectCheck"
+                android:layout_width="@dimen/touch_target_min"
+                android:layout_height="@dimen/touch_target_min"
+                android:visibility="gone">
+
+                <ImageView
+                    android:id="@+id/ivSelectCheck"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/bg_select_unchecked"
+                    android:contentDescription="Select item"
+                    android:padding="5dp"
+                    android:src="@drawable/ic_check"
+                    app:tint="@color/on_primary" />
+            </FrameLayout>
         </LinearLayout>
 
         <!-- Row 2: Full-width Title -->
