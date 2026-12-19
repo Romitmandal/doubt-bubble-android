@@ -1,26 +1,88 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="primary">#60A5FA</color>
-    <color name="on_primary">#0F172A</color>
-    <color name="primary_container">#1E3A8A</color>
-    <color name="on_primary_container">#DBEAFE</color>
-    <color name="surface">#0F172A</color>
-    <color name="card_surface">#1E293B</color>
-    <color name="card_stroke">#334155</color>
-    <color name="input_bg">#0F172A</color>
-    <color name="text_primary">#F8FAFC</color>
-    <color name="text_secondary">#94A3B8</color>
-    <color name="danger">#F87171</color>
-    <color name="danger_container">#450A0A</color>
-    <color name="success">#4ADE80</color>
-    <color name="success_container">#052E16</color>
-    <color name="chip_bg">#334155</color>
-    <color name="chip_selected_bg">#3B82F6</color>
-    <color name="close_target_bg">#CC0F172A</color>
-    <color name="close_target_active">#E6EF4444</color>
-    <color name="drag_pill">#475569</color>
-    <color name="category_or_bg">#431407</color>
-    <color name="category_or_text">#FDBA74</color>
-    <color name="category_doubt_bg">#1E3A8A</color>
-    <color name="category_doubt_text">#93C5FD</color>
+    <!-- Primary Accent: Calm Academic Cobalt -->
+    <color name="primary">#76A9FA</color>
+    <color name="on_primary">#0B1220</color>
+    <color name="primary_container">#1B2D49</color>
+    <color name="on_primary_container">#CBE0FF</color>
+
+    <!-- Surface Hierarchy (Deep Obsidian Charcoal — No Harsh #000000) -->
+    <color name="surface">#0E1116</color>
+    <color name="surface_container_low">#13171F</color>
+    <color name="card_surface">#181D26</color>
+    <color name="surface_container_high">#202733</color>
+    <color name="card_stroke">#283140</color>
+    <color name="divider_subtle">#222936</color>
+    <color name="input_bg">#11151C</color>
+
+    <!-- Typography Hierarchy (WCAG AA/AAA Verified) -->
+    <color name="text_primary">#ECEFF4</color>
+    <color name="text_secondary">#A6B1C2</color>
+    <color name="text_tertiary">#8491A6</color>
+
+    <!-- Semantic States -->
+    <color name="danger">#F28383</color>
+    <color name="danger_container">#2F1518</color>
+    <color name="success">#63D69A</color>
+    <color name="success_container">#10291D</color>
+    <color name="success_stroke">#21533B</color>
+
+    <!-- Category Badges -->
+    <color name="category_or_bg">#2D2011</color>
+    <color name="category_or_stroke">#593D1C</color>
+    <color name="category_or_text">#F6BC73</color>
+
+    <color name="category_doubt_bg">#15253D</color>
+    <color name="category_doubt_stroke">#294A78</color>
+    <color name="category_doubt_text">#8FC0FF</color>
+
+    <color name="category_note_bg">#122929</color>
+    <color name="category_note_stroke">#245050</color>
+    <color name="category_note_text">#7FD6CE</color>
+
+    <!-- Legacy / Shared Interactive Tokens -->
+    <color name="chip_bg">#202733</color>
+    <color name="chip_selected_bg">#2B4C7E</color>
+    <color name="ripple_subtle">#24ECEFF4</color>
+    <color name="close_target_bg">#D912161E</color>
+    <color name="close_target_active">#E6D94B4B</color>
+    <color name="drag_pill">#4A5568</color>
+
+    <!-- Session Dial & Strip (Dark-Fixed!) -->
+    <color name="dial_orange">#F59E42</color>
+    <color name="dial_dark_surface">#F20C1016</color>
+    <color name="session_strip_bg">#241C14</color>
+    <color name="session_strip_stroke">#4E3720</color>
+
+    <!-- Dark-Glass Floating Overlays -->
+    <color name="overlay_glass_bg">#E612161E</color>
+    <color name="overlay_glass_stroke">#40D0DAE8</color>
+    <color name="overlay_chip_bg">#22E8EEF7</color>
+    <color name="overlay_chip_pressed">#3CE8EEF7</color>
+    <color name="overlay_chip_stroke">#33D0DAE8</color>
+    <color name="overlay_text_primary">#ECEFF4</color>
+    <color name="overlay_text_secondary">#B4C0D2</color>
+
+    <color name="overlay_or_bg">#33F6BC73</color>
+    <color name="overlay_or_stroke">#73F6BC73</color>
+    <color name="overlay_or_text">#F6BC73</color>
+    <color name="overlay_doubt_bg">#2E76A9FA</color>
+    <color name="overlay_doubt_stroke">#7376A9FA</color>
+    <color name="overlay_doubt_text">#9BC5FF</color>
+    <color name="overlay_success">#63D69A</color>
+    <color name="overlay_ripple">#33FFFFFF</color>
+
+    <!-- Fullscreen Image Viewer -->
+    <color name="viewer_scrim">#F50A0D12</color>
+    <color name="viewer_chrome_bg">#CC10141C</color>
+    <color name="viewer_chrome_divider">#2EFFFFFF</color>
+    <color name="viewer_text_primary">#ECEFF4</color>
+    <color name="viewer_text_secondary">#A6B1C2</color>
+
+    <!-- Status Dots -->
+    <color name="status_inactive">#6E7B90</color>
+    <color name="status_warn">#F59E42</color>
+
+    <!-- System Chrome -->
+    <color name="system_bar_bg">#0E1116</color>
 </resources>
