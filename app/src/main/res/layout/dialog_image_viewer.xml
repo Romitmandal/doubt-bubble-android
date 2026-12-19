@@ -3,54 +3,102 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#F5000000"
+    android:background="@color/viewer_scrim"
     android:fitsSystemWindows="true">
 
     <com.romit.doubtbubble.ui.ZoomableImageView
         android:id="@+id/ivFullImage"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:contentDescription="Captured question screenshot" />
+        android:contentDescription="Captured question screenshot"
+        android:paddingTop="64dp"
+        android:paddingBottom="80dp" />
 
+    <!-- Top Dark-Glass Chrome Bar -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="top"
-        android:background="#99000000"
+        android:background="@color/viewer_chrome_bg"
+        android:orientation="vertical">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:minHeight="56dp"
+            android:orientation="horizontal"
+            android:paddingStart="@dimen/space_4"
+            android:paddingTop="4dp"
+            android:paddingEnd="@dimen/space_2"
+            android:paddingBottom="4dp">
+
+            <TextView
+                android:id="@+id/tvViewerTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="@dimen/space_2"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/viewer_text_primary"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <ImageButton
+                android:id="@+id/btnViewerClose"
+                android:layout_width="@dimen/touch_target_min"
+                android:layout_height="@dimen/touch_target_min"
+                android:background="@drawable/bg_viewer_pill_glass"
+                android:contentDescription="Close viewer"
+                android:padding="12dp"
+                android:src="@drawable/ic_close"
+                app:tint="@color/viewer_text_primary" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/viewer_chrome_divider" />
+    </LinearLayout>
+
+    <!-- Bottom Floating Hint & Dark-Glass Share Pill -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="12dp"
-        android:paddingVertical="10dp">
+        android:paddingHorizontal="@dimen/space_4"
+        android:paddingVertical="@dimen/space_4">
 
         <TextView
-            android:id="@+id/tvViewerTitle"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
+            android:layout_marginEnd="@dimen/space_3"
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
-            android:textColor="#FFFFFF"
-            android:textSize="15sp"
-            android:textStyle="bold" />
+            android:text="@string/viewer_zoom_hint"
+            android:textColor="@color/viewer_text_secondary"
+            android:textSize="12sp" />
 
-        <ImageButton
-            android:id="@+id/btnViewerClose"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Close viewer"
-            android:padding="8dp"
-            android:src="@drawable/ic_close"
-            app:tint="#FFFFFF" />
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnViewerShare"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:minHeight="48dp"
+            android:paddingHorizontal="20dp"
+            android:text="Share"
+            android:textColor="@color/viewer_text_primary"
+            android:textSize="13.5sp"
+            app:backgroundTint="@color/viewer_chrome_bg"
+            app:cornerRadius="999dp"
+            app:icon="@drawable/ic_share"
+            app:iconSize="18dp"
+            app:iconTint="@color/primary"
+            app:strokeColor="@color/overlay_glass_stroke"
+            app:strokeWidth="1dp" />
     </LinearLayout>
-
-    <com.google.android.material.button.MaterialButton
-        android:id="@+id/btnViewerShare"
-        style="@style/Widget.Material3.Button"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="bottom|end"
-        android:layout_margin="18dp"
-        android:text="Share"
-        app:icon="@drawable/ic_share" />
 </FrameLayout>

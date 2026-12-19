@@ -1,138 +1,137 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:orientation="vertical"
-    android:padding="20dp">
+    android:layout_height="wrap_content">
 
-    <com.google.android.material.textfield.TextInputLayout
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:hint="Title">
+        android:orientation="vertical"
+        android:paddingHorizontal="@dimen/space_5"
+        android:paddingTop="@dimen/space_2"
+        android:paddingBottom="@dimen/space_3">
 
-        <com.google.android.material.textfield.TextInputEditText
-            android:id="@+id/etEditTitle"
+        <com.google.android.material.textfield.TextInputLayout
+            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:inputType="textCapSentences"
-            android:maxLines="1" />
-    </com.google.android.material.textfield.TextInputLayout>
+            android:hint="Title"
+            app:boxBackgroundColor="@color/input_bg"
+            app:boxCornerRadiusBottomEnd="@dimen/radius_md"
+            app:boxCornerRadiusBottomStart="@dimen/radius_md"
+            app:boxCornerRadiusTopEnd="@dimen/radius_md"
+            app:boxCornerRadiusTopStart="@dimen/radius_md"
+            app:boxStrokeColor="@color/card_stroke">
 
-    <com.google.android.material.textfield.TextInputLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:hint="Doubt details">
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/etEditTitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:inputType="textCapSentences"
+                android:maxLines="1"
+                android:textColor="@color/text_primary" />
+        </com.google.android.material.textfield.TextInputLayout>
 
-        <com.google.android.material.textfield.TextInputEditText
-            android:id="@+id/etEditContent"
+        <com.google.android.material.textfield.TextInputLayout
+            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="top|start"
-            android:inputType="textMultiLine|textCapSentences"
-            android:maxLines="8"
-            android:minLines="4" />
-    </com.google.android.material.textfield.TextInputLayout>
+            android:layout_marginTop="12dp"
+            android:hint="Doubt details"
+            app:boxBackgroundColor="@color/input_bg"
+            app:boxCornerRadiusBottomEnd="@dimen/radius_md"
+            app:boxCornerRadiusBottomStart="@dimen/radius_md"
+            app:boxCornerRadiusTopEnd="@dimen/radius_md"
+            app:boxCornerRadiusTopStart="@dimen/radius_md"
+            app:boxStrokeColor="@color/card_stroke">
 
-    <HorizontalScrollView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:overScrollMode="never"
-        android:scrollbars="none">
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/etEditContent"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="top|start"
+                android:inputType="textMultiLine|textCapSentences"
+                android:maxLines="8"
+                android:minLines="4"
+                android:textColor="@color/text_primary" />
+        </com.google.android.material.textfield.TextInputLayout>
 
-        <com.google.android.material.chip.ChipGroup
-            android:id="@+id/chipGroupEditSubject"
+        <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            app:chipSpacingHorizontal="4dp"
-            app:selectionRequired="false"
-            app:singleLine="true"
-            app:singleSelection="true">
+            android:layout_marginTop="14dp"
+            android:text="SUBJECT"
+            android:textAppearance="@style/TextAppearance.DoubtBubble.Overline" />
 
-            <com.google.android.material.chip.Chip
-                android:id="@+id/chipEditMath"
-                style="@style/Widget.Material3.Chip.Filter"
+        <HorizontalScrollView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:overScrollMode="never"
+            android:scrollbars="none">
+
+            <com.google.android.material.chip.ChipGroup
+                android:id="@+id/chipGroupEditSubject"
                 android:layout_width="wrap_content"
-                android:layout_height="34dp"
-                android:minWidth="0dp"
-                android:text="@string/subject_math"
-                android:textSize="12sp"
-                app:chipEndPadding="6dp"
-                app:chipMinHeight="34dp"
-                app:chipStartPadding="6dp"
-                app:ensureMinTouchTargetSize="false"
-                app:textEndPadding="2dp"
-                app:textStartPadding="2dp" />
+                android:layout_height="wrap_content"
+                app:chipSpacingHorizontal="6dp"
+                app:selectionRequired="false"
+                app:singleLine="true"
+                app:singleSelection="true">
 
-            <com.google.android.material.chip.Chip
-                android:id="@+id/chipEditScience"
-                style="@style/Widget.Material3.Chip.Filter"
-                android:layout_width="wrap_content"
-                android:layout_height="34dp"
-                android:minWidth="0dp"
-                android:text="@string/subject_science"
-                android:textSize="12sp"
-                app:chipEndPadding="6dp"
-                app:chipMinHeight="34dp"
-                app:chipStartPadding="6dp"
-                app:ensureMinTouchTargetSize="false"
-                app:textEndPadding="2dp"
-                app:textStartPadding="2dp" />
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipEditMath"
+                    style="@style/Widget.DoubtBubble.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/subject_math"
+                    android:textSize="12.5sp" />
 
-            <com.google.android.material.chip.Chip
-                android:id="@+id/chipEditSst"
-                style="@style/Widget.Material3.Chip.Filter"
-                android:layout_width="wrap_content"
-                android:layout_height="34dp"
-                android:minWidth="0dp"
-                android:text="@string/subject_sst"
-                android:textSize="12sp"
-                app:chipEndPadding="6dp"
-                app:chipMinHeight="34dp"
-                app:chipStartPadding="6dp"
-                app:ensureMinTouchTargetSize="false"
-                app:textEndPadding="2dp"
-                app:textStartPadding="2dp" />
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipEditScience"
+                    style="@style/Widget.DoubtBubble.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/subject_science"
+                    android:textSize="12.5sp" />
 
-            <com.google.android.material.chip.Chip
-                android:id="@+id/chipEditEnglish"
-                style="@style/Widget.Material3.Chip.Filter"
-                android:layout_width="wrap_content"
-                android:layout_height="34dp"
-                android:minWidth="0dp"
-                android:text="@string/subject_english"
-                android:textSize="12sp"
-                app:chipEndPadding="6dp"
-                app:chipMinHeight="34dp"
-                app:chipStartPadding="6dp"
-                app:ensureMinTouchTargetSize="false"
-                app:textEndPadding="2dp"
-                app:textStartPadding="2dp" />
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipEditSst"
+                    style="@style/Widget.DoubtBubble.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/subject_sst"
+                    android:textSize="12.5sp" />
 
-            <com.google.android.material.chip.Chip
-                android:id="@+id/chipEditOther"
-                style="@style/Widget.Material3.Chip.Filter"
-                android:layout_width="wrap_content"
-                android:layout_height="34dp"
-                android:minWidth="0dp"
-                android:text="@string/subject_other"
-                android:textSize="12sp"
-                app:chipEndPadding="6dp"
-                app:chipMinHeight="34dp"
-                app:chipStartPadding="6dp"
-                app:ensureMinTouchTargetSize="false"
-                app:textEndPadding="2dp"
-                app:textStartPadding="2dp" />
-        </com.google.android.material.chip.ChipGroup>
-    </HorizontalScrollView>
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipEditEnglish"
+                    style="@style/Widget.DoubtBubble.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/subject_english"
+                    android:textSize="12.5sp" />
 
-    <com.google.android.material.materialswitch.MaterialSwitch
-        android:id="@+id/switchEditResolved"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:text="Mark as resolved" />
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipEditOther"
+                    style="@style/Widget.DoubtBubble.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/subject_other"
+                    android:textSize="12.5sp" />
+            </com.google.android.material.chip.ChipGroup>
+        </HorizontalScrollView>
 
-</LinearLayout>
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchEditResolved"
+            style="@style/Widget.DoubtBubble.Switch"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:minHeight="48dp"
+            android:text="Mark as solved"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp" />
+
+    </LinearLayout>
+</ScrollView>

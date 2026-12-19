@@ -3,29 +3,44 @@
     android:id="@+id/captureBarRoot"
     android:layout_width="wrap_content"
     android:layout_height="wrap_content"
-    android:background="@drawable/bg_pill_glass"
-    android:elevation="6dp"
+    android:background="@drawable/bg_capture_bar_glass"
+    android:elevation="8dp"
     android:gravity="center_horizontal"
     android:orientation="vertical"
     android:paddingHorizontal="12dp"
-    android:paddingVertical="8dp">
+    android:paddingVertical="10dp">
 
-    <TextView
-        android:id="@+id/tvCaptureSaved"
+    <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:ellipsize="end"
-        android:maxLines="1"
-        android:text="Saved #01 • OR"
-        android:textColor="#F8FAFC"
-        android:textSize="12sp"
-        android:textStyle="bold" />
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:layout_width="16dp"
+            android:layout_height="16dp"
+            android:layout_marginEnd="6dp"
+            android:contentDescription="Saved"
+            android:src="@drawable/ic_check"
+            android:tint="@color/overlay_success" />
+
+        <TextView
+            android:id="@+id/tvCaptureSaved"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="Saved #01 • OR"
+            android:textColor="@color/overlay_text_primary"
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
+    </LinearLayout>
 
     <HorizontalScrollView
         android:id="@+id/scrollCaptureChips"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="8dp"
         android:overScrollMode="never"
         android:scrollbars="none">
 
@@ -39,75 +54,80 @@
             <TextView
                 android:id="@+id/chipSecA"
                 android:layout_width="wrap_content"
-                android:layout_height="28dp"
-                android:background="@drawable/bg_capture_chip"
+                android:layout_height="36dp"
+                android:background="@drawable/bg_pill_btn_neutral"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:paddingHorizontal="9dp"
+                android:minWidth="48dp"
+                android:paddingHorizontal="11dp"
                 android:text="Sec A"
-                android:textColor="#E2E8F0"
-                android:textSize="11sp"
+                android:textColor="@color/overlay_text_primary"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/chipSecB"
                 android:layout_width="wrap_content"
-                android:layout_height="28dp"
-                android:layout_marginStart="5dp"
-                android:background="@drawable/bg_capture_chip"
+                android:layout_height="36dp"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_pill_btn_neutral"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:paddingHorizontal="9dp"
+                android:minWidth="48dp"
+                android:paddingHorizontal="11dp"
                 android:text="Sec B"
-                android:textColor="#E2E8F0"
-                android:textSize="11sp"
+                android:textColor="@color/overlay_text_primary"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/chipSecC"
                 android:layout_width="wrap_content"
-                android:layout_height="28dp"
-                android:layout_marginStart="5dp"
-                android:background="@drawable/bg_capture_chip"
+                android:layout_height="36dp"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_pill_btn_neutral"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:paddingHorizontal="9dp"
+                android:minWidth="48dp"
+                android:paddingHorizontal="11dp"
                 android:text="Sec C"
-                android:textColor="#E2E8F0"
-                android:textSize="11sp"
+                android:textColor="@color/overlay_text_primary"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/chipSecD"
                 android:layout_width="wrap_content"
-                android:layout_height="28dp"
-                android:layout_marginStart="5dp"
-                android:background="@drawable/bg_capture_chip"
+                android:layout_height="36dp"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_pill_btn_neutral"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:paddingHorizontal="9dp"
+                android:minWidth="48dp"
+                android:paddingHorizontal="11dp"
                 android:text="Sec D"
-                android:textColor="#E2E8F0"
-                android:textSize="11sp"
+                android:textColor="@color/overlay_text_primary"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/chipAddQ"
                 android:layout_width="wrap_content"
-                android:layout_height="28dp"
-                android:layout_marginStart="5dp"
-                android:background="@drawable/bg_capture_chip"
+                android:layout_height="36dp"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_pill_btn_or"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:paddingHorizontal="9dp"
+                android:minWidth="48dp"
+                android:paddingHorizontal="11dp"
                 android:text="+Q#"
-                android:textColor="#FDBA74"
-                android:textSize="11sp"
+                android:textColor="@color/overlay_or_text"
+                android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
     </HorizontalScrollView>
@@ -116,53 +136,54 @@
         android:id="@+id/layoutQNumberInput"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="8dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:visibility="gone">
 
         <EditText
             android:id="@+id/etQuickQNumber"
-            android:layout_width="110dp"
-            android:layout_height="34dp"
-            android:background="@drawable/bg_capture_chip"
+            android:layout_width="124dp"
+            android:layout_height="40dp"
+            android:background="@drawable/bg_q_input_box"
             android:hint="Q# (e.g. 14)"
             android:imeOptions="actionDone"
             android:importantForAutofill="no"
             android:inputType="number"
             android:maxLength="4"
-            android:paddingHorizontal="10dp"
+            android:paddingHorizontal="12dp"
             android:singleLine="true"
-            android:textColor="#FFFFFF"
-            android:textColorHint="#94A3B8"
-            android:textSize="12sp" />
+            android:textColor="@color/overlay_text_primary"
+            android:textColorHint="@color/overlay_text_secondary"
+            android:textSize="13sp" />
 
         <TextView
             android:id="@+id/btnQuickQDone"
             android:layout_width="wrap_content"
-            android:layout_height="32dp"
-            android:layout_marginStart="6dp"
-            android:background="@drawable/bg_capture_chip"
+            android:layout_height="40dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_pill_btn_doubt"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
-            android:paddingHorizontal="12dp"
+            android:minWidth="56dp"
+            android:paddingHorizontal="14dp"
             android:text="Set"
-            android:textColor="#93C5FD"
-            android:textSize="12sp"
+            android:textColor="@color/overlay_doubt_text"
+            android:textSize="12.5sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/btnQuickQCancel"
-            android:layout_width="wrap_content"
-            android:layout_height="32dp"
-            android:layout_marginStart="4dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_pill_btn_neutral"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
-            android:paddingHorizontal="8dp"
             android:text="✕"
-            android:textColor="#CBD5E1"
+            android:textColor="@color/overlay_text_secondary"
             android:textSize="13sp" />
     </LinearLayout>
 </LinearLayout>

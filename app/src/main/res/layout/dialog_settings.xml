@@ -1,112 +1,188 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
-    android:layout_height="wrap_content">
+    android:layout_height="wrap_content"
+    android:clipToPadding="false">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="20dp">
+        android:paddingHorizontal="@dimen/space_5"
+        android:paddingTop="@dimen/space_2"
+        android:paddingBottom="@dimen/space_4">
+
+        <!-- Section 1: Session Prompt -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/settings_section_prompt"
+            android:textAppearance="@style/TextAppearance.DoubtBubble.Overline" />
 
         <com.google.android.material.materialswitch.MaterialSwitch
             android:id="@+id/switchAutoSessionPrompt"
+            style="@style/Widget.DoubtBubble.Switch"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Ask for session time automatically" />
+            android:layout_marginTop="4dp"
+            android:minHeight="48dp"
+            android:text="Ask for session time automatically"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
+            android:layout_marginTop="10dp"
             android:text="Default quick duration"
-            android:textColor="@color/text_primary"
-            android:textSize="13sp"
+            android:textColor="@color/text_secondary"
+            android:textSize="12.5sp"
             android:textStyle="bold" />
 
         <RadioGroup
             android:id="@+id/rgQuickDuration"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp">
+            android:layout_marginTop="6dp"
+            android:background="@drawable/bg_settings_group"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="4dp">
 
             <RadioButton
                 android:id="@+id/rbDuration30m"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="30 min" />
+                android:buttonTint="@color/primary"
+                android:minHeight="48dp"
+                android:text="30 min"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp" />
 
             <RadioButton
                 android:id="@+id/rbDuration1h"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="1 hr" />
+                android:buttonTint="@color/primary"
+                android:minHeight="48dp"
+                android:text="1 hr"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp" />
 
             <RadioButton
                 android:id="@+id/rbDurationAsk"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Ask every time" />
+                android:buttonTint="@color/primary"
+                android:minHeight="48dp"
+                android:text="Ask every time"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp" />
         </RadioGroup>
 
         <View
             android:layout_width="match_parent"
             android:layout_height="1dp"
-            android:layout_marginVertical="10dp"
-            android:background="@color/card_stroke" />
+            android:layout_marginVertical="@dimen/space_4"
+            android:background="@color/divider_subtle" />
+
+        <!-- Section 2: Cleanup & Safety -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/settings_section_cleanup"
+            android:textAppearance="@style/TextAppearance.DoubtBubble.Overline" />
 
         <com.google.android.material.materialswitch.MaterialSwitch
             android:id="@+id/switchAskClearAfterCopy"
+            style="@style/Widget.DoubtBubble.Switch"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Ask to clear session after Copy All" />
+            android:layout_marginTop="4dp"
+            android:minHeight="48dp"
+            android:text="Ask to clear session after Copy All"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
+            android:layout_marginTop="10dp"
             android:text="Auto-delete old doubts"
-            android:textColor="@color/text_primary"
-            android:textSize="13sp"
+            android:textColor="@color/text_secondary"
+            android:textSize="12.5sp"
             android:textStyle="bold" />
 
         <RadioGroup
             android:id="@+id/rgAutoDelete"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp">
+            android:layout_marginTop="6dp"
+            android:background="@drawable/bg_settings_group"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="4dp">
 
             <RadioButton
                 android:id="@+id/rbDeleteOff"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Off" />
+                android:buttonTint="@color/primary"
+                android:minHeight="48dp"
+                android:text="Off"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp" />
 
             <RadioButton
                 android:id="@+id/rbDelete3d"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Older than 3 days" />
+                android:buttonTint="@color/primary"
+                android:minHeight="48dp"
+                android:text="Older than 3 days"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp" />
 
             <RadioButton
                 android:id="@+id/rbDelete7d"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Older than 7 days" />
+                android:buttonTint="@color/primary"
+                android:minHeight="48dp"
+                android:text="Older than 7 days"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp" />
         </RadioGroup>
 
         <View
             android:layout_width="match_parent"
             android:layout_height="1dp"
-            android:layout_marginVertical="10dp"
-            android:background="@color/card_stroke" />
+            android:layout_marginVertical="@dimen/space_4"
+            android:background="@color/divider_subtle" />
+
+        <!-- Section 3: Tools -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/settings_section_tools"
+            android:textAppearance="@style/TextAppearance.DoubtBubble.Overline" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnSettingsExport"
             style="@style/Widget.Material3.Button.OutlinedButton"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Export / Backup All Doubts" />
+            android:layout_marginTop="10dp"
+            android:gravity="start|center_vertical"
+            android:minHeight="48dp"
+            android:paddingHorizontal="14dp"
+            android:text="Export / Backup All Doubts"
+            android:textColor="@color/text_primary"
+            app:cornerRadius="@dimen/radius_md"
+            app:icon="@drawable/ic_copy"
+            app:iconPadding="12dp"
+            app:iconSize="18dp"
+            app:iconTint="@color/primary"
+            app:strokeColor="@color/card_stroke" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnSettingsBattery"
@@ -114,7 +190,17 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:text="Battery Optimization Check" />
+            android:gravity="start|center_vertical"
+            android:minHeight="48dp"
+            android:paddingHorizontal="14dp"
+            android:text="Battery Optimization Check"
+            android:textColor="@color/text_primary"
+            app:cornerRadius="@dimen/radius_md"
+            app:icon="@drawable/ic_settings"
+            app:iconPadding="12dp"
+            app:iconSize="18dp"
+            app:iconTint="@color/primary"
+            app:strokeColor="@color/card_stroke" />
 
     </LinearLayout>
 </ScrollView>
