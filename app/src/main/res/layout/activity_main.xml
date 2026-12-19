@@ -6,250 +6,336 @@
     android:background="@color/surface"
     android:fitsSystemWindows="true"
     android:orientation="vertical"
-    android:paddingHorizontal="16dp"
-    android:paddingTop="12dp">
+    android:paddingHorizontal="@dimen/space_4"
+    android:paddingTop="@dimen/space_2">
 
+    <!-- Top App Bar -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
+        android:minHeight="52dp"
         android:orientation="horizontal"
-        android:paddingBottom="12dp">
+        android:paddingBottom="@dimen/space_2">
 
         <ImageView
-            android:layout_width="40dp"
-            android:layout_height="40dp"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
             android:contentDescription="@string/app_name"
             android:src="@drawable/ic_app_icon" />
 
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
+            android:layout_marginStart="@dimen/space_3"
             android:layout_weight="1"
             android:orientation="vertical">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:letterSpacing="-0.02"
+                android:maxLines="1"
                 android:text="@string/app_name"
                 android:textColor="@color/text_primary"
-                android:textSize="22sp"
+                android:textSize="20sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
                 android:text="@string/subtitle"
                 android:textColor="@color/text_secondary"
-                android:textSize="13sp" />
+                android:textSize="12sp" />
         </LinearLayout>
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnExportAll"
             style="@style/Widget.Material3.Button.TonalButton"
             android:layout_width="wrap_content"
-            android:layout_height="38dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:minHeight="0dp"
+            android:layout_height="48dp"
+            android:insetTop="6dp"
+            android:insetBottom="6dp"
+            android:minWidth="0dp"
+            android:minHeight="48dp"
             android:paddingHorizontal="12dp"
             android:text="Export"
-            android:textSize="12sp"
+            android:textColor="@color/on_primary_container"
+            android:textSize="12.5sp"
+            app:backgroundTint="@color/surface_container_high"
+            app:cornerRadius="999dp"
             app:icon="@drawable/ic_copy"
-            app:iconSize="16dp" />
+            app:iconSize="16dp"
+            app:iconTint="@color/primary"
+            app:strokeColor="@color/card_stroke"
+            app:strokeWidth="1dp" />
 
         <ImageButton
             android:id="@+id/btnSettings"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginStart="6dp"
+            android:layout_width="@dimen/touch_target_min"
+            android:layout_height="@dimen/touch_target_min"
+            android:layout_marginStart="2dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="Settings"
-            android:padding="8dp"
+            android:padding="12dp"
             android:src="@drawable/ic_settings"
             app:tint="@color/text_primary" />
     </LinearLayout>
 
+    <!-- Control Cockpit Card -->
     <com.google.android.material.card.MaterialCardView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="10dp"
+        android:layout_marginBottom="@dimen/space_3"
         app:cardBackgroundColor="@color/card_surface"
-        app:cardCornerRadius="16dp"
-        app:cardElevation="1dp"
+        app:cardCornerRadius="@dimen/radius_xl"
+        app:cardElevation="0dp"
         app:strokeColor="@color/card_stroke"
-        app:strokeWidth="1dp">
+        app:strokeWidth="@dimen/stroke_hairline">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical">
 
+            <!-- Section 1: Floating Bubble Toggle -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingHorizontal="16dp"
-                android:paddingVertical="12dp">
+                android:orientation="vertical"
+                android:paddingHorizontal="@dimen/space_4"
+                android:paddingTop="@dimen/space_3"
+                android:paddingBottom="@dimen/space_3">
 
                 <LinearLayout
-                    android:layout_width="0dp"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
+                    android:gravity="center_vertical"
+                    android:minHeight="48dp"
+                    android:orientation="horizontal">
 
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/bubble_toggle_title"
-                        android:textColor="@color/text_primary"
-                        android:textSize="16sp"
-                        android:textStyle="bold" />
+                    <View
+                        android:id="@+id/vBubbleStatusDot"
+                        android:layout_width="9dp"
+                        android:layout_height="9dp"
+                        android:layout_marginEnd="10dp"
+                        android:background="@drawable/bg_status_dot" />
 
-                    <TextView
-                        android:id="@+id/tvBubbleStatus"
-                        android:layout_width="wrap_content"
+                    <LinearLayout
+                        android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:text="@string/bubble_status_inactive"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="12sp" />
+                        android:layout_marginEnd="@dimen/space_2"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="@string/bubble_toggle_title"
+                            android:textColor="@color/text_primary"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvBubbleStatus"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:ellipsize="end"
+                            android:maxLines="2"
+                            android:text="@string/bubble_status_inactive"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchBubble"
+                        style="@style/Widget.DoubtBubble.Switch"
+                        android:layout_width="wrap_content"
+                        android:layout_height="48dp"
+                        android:minHeight="48dp" />
                 </LinearLayout>
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnEnableCapture"
                     style="@style/Widget.Material3.Button.TonalButton"
                     android:layout_width="wrap_content"
-                    android:layout_height="32dp"
-                    android:layout_marginEnd="8dp"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
+                    android:layout_height="48dp"
+                    android:layout_marginStart="19dp"
+                    android:layout_marginTop="2dp"
+                    android:insetTop="6dp"
+                    android:insetBottom="6dp"
                     android:minWidth="0dp"
-                    android:minHeight="0dp"
-                    android:paddingHorizontal="10dp"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="14dp"
                     android:text="@string/enable_capture"
-                    android:textSize="11sp"
+                    android:textColor="@color/on_primary_container"
+                    android:textSize="12sp"
                     android:visibility="gone"
+                    app:backgroundTint="@color/primary_container"
+                    app:cornerRadius="10dp"
                     app:icon="@drawable/ic_camera"
-                    app:iconSize="14dp" />
-
-                <com.google.android.material.materialswitch.MaterialSwitch
-                    android:id="@+id/switchBubble"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content" />
+                    app:iconSize="15dp"
+                    app:iconTint="@color/primary" />
             </LinearLayout>
 
             <View
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
-                android:background="@color/card_stroke" />
+                android:layout_marginHorizontal="@dimen/space_4"
+                android:background="@color/divider_subtle" />
 
+            <!-- Section 2: Active Session -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingHorizontal="16dp"
-                android:paddingVertical="9dp">
+                android:orientation="vertical"
+                android:paddingHorizontal="@dimen/space_4"
+                android:paddingTop="@dimen/space_2"
+                android:paddingBottom="@dimen/space_2">
 
-                <ImageView
-                    android:layout_width="18dp"
-                    android:layout_height="18dp"
-                    android:contentDescription="Session timer"
-                    android:src="@drawable/ic_timer"
-                    app:tint="@color/dial_orange" />
-
-                <TextView
-                    android:id="@+id/tvMainActiveSession"
-                    android:layout_width="0dp"
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:text="@string/no_time_set"
-                    android:textColor="@color/text_primary"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingTop="2dp">
 
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnMainResetSession"
-                    style="@style/Widget.Material3.Button.TextButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="32dp"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:minWidth="0dp"
-                    android:minHeight="0dp"
-                    android:paddingHorizontal="8dp"
-                    android:text="Reset"
-                    android:textColor="@color/danger"
-                    android:textSize="12sp"
-                    android:visibility="gone" />
+                    <FrameLayout
+                        android:layout_width="34dp"
+                        android:layout_height="34dp"
+                        android:background="@drawable/bg_icon_tile_amber">
 
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnNewSession"
-                    style="@style/Widget.Material3.Button.TonalButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="34dp"
-                    android:layout_marginStart="4dp"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:minHeight="0dp"
-                    android:paddingHorizontal="10dp"
-                    android:text="@string/new_session"
-                    android:textSize="12sp"
-                    app:icon="@drawable/ic_timer"
-                    app:iconSize="15dp" />
+                        <ImageView
+                            android:layout_width="18dp"
+                            android:layout_height="18dp"
+                            android:layout_gravity="center"
+                            android:contentDescription="Session timer"
+                            android:src="@drawable/ic_timer"
+                            app:tint="@color/dial_orange" />
+                    </FrameLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="10dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/active_session_label"
+                            android:textColor="@color/text_tertiary"
+                            android:textSize="11sp" />
+
+                        <TextView
+                            android:id="@+id/tvMainActiveSession"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="@string/no_time_set"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="end|center_vertical"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnMainResetSession"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="48dp"
+                        android:insetTop="8dp"
+                        android:insetBottom="8dp"
+                        android:minWidth="0dp"
+                        android:minHeight="48dp"
+                        android:paddingHorizontal="10dp"
+                        android:text="Reset"
+                        android:textColor="@color/danger"
+                        android:textSize="12.5sp"
+                        android:visibility="gone" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnNewSession"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="@dimen/space_1"
+                        android:insetTop="7dp"
+                        android:insetBottom="7dp"
+                        android:minHeight="48dp"
+                        android:paddingHorizontal="14dp"
+                        android:text="@string/new_session"
+                        android:textColor="@color/on_primary_container"
+                        android:textSize="12.5sp"
+                        app:backgroundTint="@color/primary_container"
+                        app:cornerRadius="999dp"
+                        app:icon="@drawable/ic_timer"
+                        app:iconSize="15dp"
+                        app:iconTint="@color/primary" />
+                </LinearLayout>
             </LinearLayout>
 
             <View
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
-                android:background="@color/card_stroke" />
+                android:layout_marginHorizontal="@dimen/space_4"
+                android:background="@color/divider_subtle" />
 
-            <LinearLayout
+            <!-- Section 3: Session Prefix Input Pill -->
+            <FrameLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingHorizontal="16dp"
-                android:paddingVertical="8dp">
-
-                <ImageView
-                    android:layout_width="18dp"
-                    android:layout_height="18dp"
-                    android:contentDescription="Session prefix"
-                    android:src="@drawable/ic_camera"
-                    app:tint="@color/text_secondary" />
+                android:paddingHorizontal="@dimen/space_4"
+                android:paddingVertical="@dimen/space_3">
 
                 <EditText
                     android:id="@+id/etSessionPrefix"
-                    android:layout_width="0dp"
-                    android:layout_height="36dp"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
                     android:background="@drawable/bg_input_box"
                     android:hint="@string/hint_session_prefix"
                     android:imeOptions="actionDone"
                     android:importantForAutofill="no"
                     android:inputType="textCapWords"
                     android:maxLength="32"
-                    android:paddingHorizontal="10dp"
+                    android:paddingStart="40dp"
+                    android:paddingEnd="14dp"
                     android:singleLine="true"
                     android:textColor="@color/text_primary"
-                    android:textColorHint="@color/text_secondary"
-                    android:textSize="13sp" />
-            </LinearLayout>
+                    android:textColorHint="@color/text_tertiary"
+                    android:textSize="13.5sp" />
+
+                <ImageView
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:layout_gravity="center_vertical|start"
+                    android:layout_marginStart="12dp"
+                    android:contentDescription="Session prefix"
+                    android:src="@drawable/ic_camera"
+                    app:tint="@color/text_tertiary" />
+            </FrameLayout>
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 
+    <!-- Filter Chips Row -->
     <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="8dp"
+        android:layout_marginBottom="@dimen/space_1"
         android:overScrollMode="never"
         android:scrollbars="none">
 
@@ -257,54 +343,47 @@
             android:id="@+id/chipGroupFilter"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            app:chipSpacingHorizontal="6dp"
+            app:chipSpacingHorizontal="8dp"
             app:selectionRequired="true"
             app:singleLine="true"
             app:singleSelection="true">
 
             <com.google.android.material.chip.Chip
                 android:id="@+id/chipFilterAll"
-                style="@style/Widget.Material3.Chip.Filter"
+                style="@style/Widget.DoubtBubble.Chip.Filter"
                 android:layout_width="wrap_content"
-                android:layout_height="34dp"
+                android:layout_height="wrap_content"
                 android:checked="true"
                 android:text="@string/filter_all"
-                android:textSize="12sp"
-                app:chipMinHeight="34dp"
-                app:ensureMinTouchTargetSize="false" />
+                android:textSize="12.5sp" />
 
             <com.google.android.material.chip.Chip
                 android:id="@+id/chipFilterSkipped"
-                style="@style/Widget.Material3.Chip.Filter"
+                style="@style/Widget.DoubtBubble.Chip.Filter"
                 android:layout_width="wrap_content"
-                android:layout_height="34dp"
+                android:layout_height="wrap_content"
                 android:text="@string/filter_skipped_or"
-                android:textSize="12sp"
-                app:chipMinHeight="34dp"
-                app:ensureMinTouchTargetSize="false" />
+                android:textSize="12.5sp" />
 
             <com.google.android.material.chip.Chip
                 android:id="@+id/chipFilterDoubts"
-                style="@style/Widget.Material3.Chip.Filter"
+                style="@style/Widget.DoubtBubble.Chip.Filter"
                 android:layout_width="wrap_content"
-                android:layout_height="34dp"
+                android:layout_height="wrap_content"
                 android:text="@string/filter_doubts"
-                android:textSize="12sp"
-                app:chipMinHeight="34dp"
-                app:ensureMinTouchTargetSize="false" />
+                android:textSize="12.5sp" />
 
             <com.google.android.material.chip.Chip
                 android:id="@+id/chipFilterSolved"
-                style="@style/Widget.Material3.Chip.Filter"
+                style="@style/Widget.DoubtBubble.Chip.Filter"
                 android:layout_width="wrap_content"
-                android:layout_height="34dp"
+                android:layout_height="wrap_content"
                 android:text="@string/filter_solved"
-                android:textSize="12sp"
-                app:chipMinHeight="34dp"
-                app:ensureMinTouchTargetSize="false" />
+                android:textSize="12.5sp" />
         </com.google.android.material.chip.ChipGroup>
     </HorizontalScrollView>
 
+    <!-- Feed & Empty State -->
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
@@ -315,7 +394,7 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:clipToPadding="false"
-            android:paddingBottom="24dp" />
+            android:paddingBottom="@dimen/space_6" />
 
         <LinearLayout
             android:id="@+id/layoutEmpty"
@@ -323,13 +402,30 @@
             android:layout_height="match_parent"
             android:gravity="center"
             android:orientation="vertical"
-            android:padding="32dp"
+            android:paddingHorizontal="32dp"
+            android:paddingVertical="24dp"
             android:visibility="gone">
+
+            <FrameLayout
+                android:layout_width="64dp"
+                android:layout_height="64dp"
+                android:layout_marginBottom="@dimen/space_4"
+                android:background="@drawable/bg_empty_icon">
+
+                <ImageView
+                    android:layout_width="30dp"
+                    android:layout_height="30dp"
+                    android:layout_gravity="center"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_bubble"
+                    app:tint="@color/primary" />
+            </FrameLayout>
 
             <TextView
                 android:id="@+id/tvEmptyTitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:gravity="center"
                 android:text="@string/empty_title"
                 android:textColor="@color/text_primary"
                 android:textSize="17sp"
@@ -339,11 +435,12 @@
                 android:id="@+id/tvEmptySubtitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="@dimen/space_2"
                 android:gravity="center"
+                android:lineSpacingExtra="3dp"
                 android:text="@string/empty_subtitle"
                 android:textColor="@color/text_secondary"
-                android:textSize="14sp" />
+                android:textSize="13.5sp" />
         </LinearLayout>
     </FrameLayout>
 

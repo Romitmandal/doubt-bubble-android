@@ -3,125 +3,163 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginStart="8dp"
-    android:layout_marginBottom="8dp"
+    android:layout_marginStart="10dp"
+    android:layout_marginBottom="10dp"
+    android:clickable="true"
+    android:focusable="true"
     app:cardBackgroundColor="@color/card_surface"
-    app:cardCornerRadius="14dp"
+    app:cardCornerRadius="@dimen/radius_lg"
     app:cardElevation="0dp"
+    app:rippleColor="@color/ripple_subtle"
     app:strokeColor="@color/card_stroke"
-    app:strokeWidth="1dp">
+    app:strokeWidth="@dimen/stroke_hairline">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="12dp">
+        android:paddingStart="14dp"
+        android:paddingTop="4dp"
+        android:paddingEnd="6dp"
+        android:paddingBottom="4dp">
 
+        <!-- Row 1: Semantic Badges (OR / DOUBT / NOTE / Subject / Solved) + 48dp Checkbox -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
+            android:minHeight="44dp"
             android:orientation="horizontal">
 
-            <CheckBox
-                android:id="@+id/cbSolved"
-                android:layout_width="32dp"
-                android:layout_height="32dp"
-                android:layout_marginEnd="4dp"
-                android:buttonTint="@color/success"
-                android:contentDescription="Mark as solved"
-                android:minWidth="0dp"
-                android:minHeight="0dp" />
-
-            <TextView
-                android:id="@+id/tvDoubtTitle"
+            <HorizontalScrollView
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:textColor="@color/text_primary"
-                android:textSize="14sp"
-                android:textStyle="bold" />
+                android:overScrollMode="never"
+                android:scrollbars="none">
 
-            <TextView
-                android:id="@+id/tvCategoryBadge"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:background="@drawable/bg_category_or"
-                android:paddingHorizontal="7dp"
-                android:paddingVertical="2dp"
-                android:textColor="@color/category_or_text"
-                android:textSize="10sp"
-                android:textStyle="bold"
-                android:visibility="gone" />
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-            <TextView
-                android:id="@+id/tvSubjectBadge"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:background="@drawable/bg_subject_badge"
-                android:paddingHorizontal="7dp"
-                android:paddingVertical="2dp"
-                android:textColor="@color/on_primary_container"
-                android:textSize="10sp"
-                android:textStyle="bold"
-                android:visibility="gone" />
+                    <TextView
+                        android:id="@+id/tvCategoryBadge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="6dp"
+                        android:background="@drawable/bg_category_or"
+                        android:letterSpacing="0.04"
+                        android:paddingHorizontal="8dp"
+                        android:paddingVertical="3dp"
+                        android:textColor="@color/category_or_text"
+                        android:textSize="11sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
 
-            <TextView
-                android:id="@+id/tvResolvedBadge"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:background="@drawable/bg_resolved_badge"
-                android:paddingHorizontal="7dp"
-                android:paddingVertical="2dp"
-                android:text="Solved"
-                android:textColor="@color/success"
-                android:textSize="10sp"
-                android:textStyle="bold"
-                android:visibility="gone" />
+                    <TextView
+                        android:id="@+id/tvSubjectBadge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="6dp"
+                        android:background="@drawable/bg_subject_badge"
+                        android:paddingHorizontal="8dp"
+                        android:paddingVertical="3dp"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="11sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/tvResolvedBadge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_resolved_badge"
+                        android:paddingHorizontal="8dp"
+                        android:paddingVertical="3dp"
+                        android:text="Solved"
+                        android:textColor="@color/success"
+                        android:textSize="11sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+                </LinearLayout>
+            </HorizontalScrollView>
+
+            <CheckBox
+                android:id="@+id/cbSolved"
+                android:layout_width="@dimen/touch_target_min"
+                android:layout_height="@dimen/touch_target_min"
+                android:buttonTint="@color/success"
+                android:contentDescription="Mark as solved"
+                android:gravity="center"
+                android:minWidth="@dimen/touch_target_min"
+                android:minHeight="@dimen/touch_target_min" />
         </LinearLayout>
 
+        <!-- Row 2: Full-width Title (Never Crushed by Badges) -->
+        <TextView
+            android:id="@+id/tvDoubtTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="8dp"
+            android:ellipsize="end"
+            android:maxLines="2"
+            android:textColor="@color/text_primary"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <!-- Row 3: Screenshot Thumbnail -->
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/cardThumbnail"
             android:layout_width="match_parent"
-            android:layout_height="156dp"
-            android:layout_marginTop="8dp"
+            android:layout_height="@dimen/card_thumb_height"
+            android:layout_marginTop="10dp"
+            android:layout_marginEnd="8dp"
             android:clickable="true"
             android:focusable="true"
-            android:foreground="?attr/selectableItemBackground"
             android:visibility="gone"
             app:cardBackgroundColor="@color/input_bg"
-            app:cardCornerRadius="10dp"
+            app:cardCornerRadius="@dimen/radius_thumb"
             app:cardElevation="0dp"
+            app:cardPreventCornerOverlap="false"
+            app:rippleColor="@color/ripple_subtle"
             app:strokeColor="@color/card_stroke"
-            app:strokeWidth="1dp">
+            app:strokeWidth="@dimen/stroke_hairline">
 
-            <ImageView
+            <com.google.android.material.imageview.ShapeableImageView
                 android:id="@+id/ivThumbnail"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:contentDescription="Question screenshot preview"
-                android:scaleType="centerCrop" />
+                android:scaleType="centerCrop"
+                app:shapeAppearanceOverlay="@style/ShapeAppearanceOverlay.DoubtBubble.Thumbnail" />
         </com.google.android.material.card.MaterialCardView>
 
+        <!-- Row 4: Text Body Preview -->
         <TextView
             android:id="@+id/tvDoubtContent"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
+            android:layout_marginEnd="8dp"
             android:ellipsize="end"
+            android:lineSpacingExtra="3dp"
             android:maxLines="4"
             android:textColor="@color/text_secondary"
             android:textSize="14sp" />
 
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="10dp"
+            android:layout_marginEnd="8dp"
+            android:background="@color/divider_subtle" />
+
+        <!-- Row 5: Timestamp + Spaced 48dp Actions -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
@@ -130,38 +168,38 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:textColor="@color/text_secondary"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/text_tertiary"
                 android:textSize="12sp" />
 
             <ImageButton
                 android:id="@+id/btnShare"
-                android:layout_width="34dp"
-                android:layout_height="34dp"
+                android:layout_width="@dimen/touch_target_min"
+                android:layout_height="@dimen/touch_target_min"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Share question"
-                android:padding="6dp"
+                android:padding="13dp"
                 android:src="@drawable/ic_share"
                 app:tint="@color/primary" />
 
             <ImageButton
                 android:id="@+id/btnEdit"
-                android:layout_width="34dp"
-                android:layout_height="34dp"
-                android:layout_marginStart="4dp"
+                android:layout_width="@dimen/touch_target_min"
+                android:layout_height="@dimen/touch_target_min"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Edit doubt"
-                android:padding="6dp"
+                android:padding="13dp"
                 android:src="@drawable/ic_edit"
                 app:tint="@color/text_secondary" />
 
             <ImageButton
                 android:id="@+id/btnDelete"
-                android:layout_width="34dp"
-                android:layout_height="34dp"
-                android:layout_marginStart="4dp"
+                android:layout_width="@dimen/touch_target_min"
+                android:layout_height="@dimen/touch_target_min"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Delete doubt"
-                android:padding="6dp"
+                android:padding="13dp"
                 android:src="@drawable/ic_delete"
                 app:tint="@color/danger" />
         </LinearLayout>
