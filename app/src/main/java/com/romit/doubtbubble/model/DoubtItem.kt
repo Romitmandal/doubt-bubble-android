@@ -35,7 +35,14 @@ data class DoubtItem(
         val PRESET_TAGS = listOf("Hard", "Formula", "Silly Mistake", "Revise")
 
         private val TRAILING_TAG_REGEX = Regex("\\s*•\\s*(?:OR|DOUBT|NOTE)\\s*$", RegexOption.IGNORE_CASE)
+        private val CAPTURE_NUM_REGEX = Regex("#\\d+")
         private val WHITESPACE_REGEX = Regex("\\s+")
+
+        fun hasCategorySuffix(label: String): Boolean =
+            TRAILING_TAG_REGEX.containsMatchIn(label)
+
+        fun isCaptureLikeLabel(label: String): Boolean =
+            CAPTURE_NUM_REGEX.containsMatchIn(label)
 
         fun normalizeTag(raw: String): String {
             return raw.trim()
@@ -60,11 +67,18 @@ data class DoubtItem(
         }
 
         /**
-         * Keeps a trailing "• OR" / "• DOUBT" / "• NOTE" suffix synchronized when category changes.
-         * Leaves custom titles without such a suffix completely untouched.
+         * Keeps a trailing "• OR" / "• DOUBT" suffix synchronized when category changes.
+         * When [forceAppendForCapture] is true (e.g., screenshot/questionLabel items or labels
+         * that previously carried a suffix), switching OR -> NOTE -> DOUBT cleanly re-attaches
+         * the suffix instead of irreversibly stripping it.
          */
-        fun syncCategorySuffix(label: String, category: String): String {
-            if (!TRAILING_TAG_REGEX.containsMatchIn(label)) return label
+        fun syncCategorySuffix(
+            label: String,
+            category: String,
+            forceAppendForCapture: Boolean = false
+        ): String {
+            val hadSuffix = TRAILING_TAG_REGEX.containsMatchIn(label)
+            if (!hadSuffix && !forceAppendForCapture) return label
             val base = label.replace(TRAILING_TAG_REGEX, "").trim()
             if (base.isEmpty()) return label
             return when (category) {
