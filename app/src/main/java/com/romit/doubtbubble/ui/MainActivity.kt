@@ -45,6 +45,7 @@ class MainActivity : AppCompatActivity() {
     private var currentFilter: DoubtFilter = DoubtFilter.ALL
     private var pendingStartAfterPermissions = false
     private var pendingProjectionOnly = false
+    private var openedForProjectionOnly = false
     private var hasPromptedBatteryThisSession = false
 
     private val overlayPermissionLauncher = registerForActivityResult(
@@ -85,12 +86,16 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         val wasProjectionOnly = pendingProjectionOnly
+        val shouldReturnToPaper = openedForProjectionOnly
         pendingProjectionOnly = false
+        openedForProjectionOnly = false
 
         if (wasProjectionOnly) {
             if (result.resultCode == Activity.RESULT_OK && result.data != null) {
                 sendProjectionToService(result.resultCode, result.data!!)
-                Toast.makeText(this, "Screenshot capture ready", Toast.LENGTH_SHORT).show()
+                if (shouldReturnToPaper) {
+                    moveTaskToBack(true)
+                }
             } else {
                 Toast.makeText(this, "Screenshot permission declined", Toast.LENGTH_SHORT).show()
             }
@@ -219,6 +224,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnEnableCapture.setOnClickListener {
+            openedForProjectionOnly = false
             requestMediaProjection(projectionOnly = true)
         }
 
@@ -246,8 +252,10 @@ class MainActivity : AppCompatActivity() {
         if (intent?.getBooleanExtra(EXTRA_REQUEST_PROJECTION, false) == true) {
             intent.removeExtra(EXTRA_REQUEST_PROJECTION)
             if (OverlayService.isRunning) {
+                openedForProjectionOnly = true
                 requestMediaProjection(projectionOnly = true)
             } else {
+                openedForProjectionOnly = false
                 startOverlayFlow()
             }
         }
@@ -424,6 +432,7 @@ class MainActivity : AppCompatActivity() {
             mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
         } catch (_: Exception) {
             pendingProjectionOnly = false
+            openedForProjectionOnly = false
             if (!projectionOnly) {
                 pendingStartAfterPermissions = false
                 launchOverlayService(null, null)

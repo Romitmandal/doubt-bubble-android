@@ -25,6 +25,7 @@ object ImageViewerDialog {
         }
 
         val bitmap = decodeSampledBitmap(file, MAX_DIMENSION_PX)
+            ?: decodeSampledBitmap(file, FALLBACK_DIMENSION_PX)
         if (bitmap == null) {
             Toast.makeText(context, "Could not load screenshot", Toast.LENGTH_SHORT).show()
             return
@@ -72,10 +73,13 @@ object ImageViewerDialog {
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
             BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+        } catch (_: OutOfMemoryError) {
+            null
         } catch (_: Exception) {
             null
         }
     }
 
     private const val MAX_DIMENSION_PX = 2048
+    private const val FALLBACK_DIMENSION_PX = 1280
 }

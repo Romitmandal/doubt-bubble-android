@@ -125,6 +125,7 @@ class OverlayService : Service() {
 
         screenCaptureHelper = ScreenCaptureHelper(this) {
             hasActiveProjection = false
+            startForegroundCompat(includeMediaProjection = false)
             notifyRunningChanged(isRunning)
             Toast.makeText(
                 this,
@@ -162,11 +163,22 @@ class OverlayService : Service() {
                     intent.getParcelableExtra(EXTRA_PROJECTION_DATA)
                 }
                 if (resultCode == Activity.RESULT_OK && projData != null) {
-                    startForegroundCompat(includeMediaProjection = true)
-                    val ok = screenCaptureHelper.setProjection(resultCode, projData)
+                    val fgsReady = startForegroundCompat(includeMediaProjection = true)
+                    val ok = if (fgsReady) {
+                        screenCaptureHelper.setProjection(resultCode, projData)
+                    } else {
+                        false
+                    }
                     hasActiveProjection = ok
                     notifyRunningChanged(isRunning)
-                    if (!ok) {
+                    if (ok) {
+                        Toast.makeText(
+                            this,
+                            "Private screenshot capture ready",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        startForegroundCompat(includeMediaProjection = false)
                         Toast.makeText(
                             this,
                             "Could not start screen capture — try again",
@@ -193,7 +205,7 @@ class OverlayService : Service() {
             snapAnimator?.cancel()
             bubbleParams.x = bubbleParams.x.coerceIn(0, (screenW - dp(52)).coerceAtLeast(0))
             bubbleParams.y = bubbleParams.y.coerceIn(0, (screenH - dp(68)).coerceAtLeast(0))
-            windowManager.updateViewLayout(bubbleBinding.root, bubbleParams)
+            updateViewLayoutSafe(bubbleBinding.root, bubbleParams)
         }
         if (isCardAttached) {
             cardParams.y = cardParams.y.coerceIn(0, (screenH - dp(80)).coerceAtLeast(0))
@@ -221,7 +233,7 @@ class OverlayService : Service() {
         notifyRunningChanged(false)
     }
 
-    private fun startForegroundCompat(includeMediaProjection: Boolean) {
+    private fun startForegroundCompat(includeMediaProjection: Boolean): Boolean {
         val channel = NotificationChannel(
             CHANNEL_ID,
             getString(R.string.notification_channel_name),
@@ -269,7 +281,7 @@ class OverlayService : Service() {
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             if (hasAudio) {
                 fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
@@ -279,6 +291,7 @@ class OverlayService : Service() {
             }
             try {
                 startForeground(NOTIFICATION_ID, notification, fgsType)
+                true
             } catch (_: SecurityException) {
                 val fallbackType = if (hasAudio) {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
@@ -286,10 +299,15 @@ class OverlayService : Service() {
                 } else {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
                 }
-                startForeground(NOTIFICATION_ID, notification, fallbackType)
+                try {
+                    startForeground(NOTIFICATION_ID, notification, fallbackType)
+                } catch (_: SecurityException) {
+                }
+                false
             }
         } else {
             startForeground(NOTIFICATION_ID, notification)
+            true
         }
     }
 
@@ -325,7 +343,8 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -435,7 +454,7 @@ class OverlayService : Service() {
                         bubbleParams.x = (startX + dx).coerceIn(0, (screenW - dp(50)).coerceAtLeast(0))
                         bubbleParams.y = (startY + dy).coerceIn(0, (screenH - dp(68)).coerceAtLeast(0))
                         if (isBubbleAttached) {
-                            windowManager.updateViewLayout(bubbleBinding.root, bubbleParams)
+                            updateViewLayoutSafe(bubbleBinding.root, bubbleParams)
                         }
                         closeTargetBinding.ivCloseTarget.getLocationOnScreen(targetLoc)
                         val targetW = closeTargetBinding.ivCloseTarget.width.takeIf { it > 0 } ?: dp(60)
@@ -505,7 +524,14 @@ class OverlayService : Service() {
         pendingSingleTapRunnable = null
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun setupActionPillControls() {
+        actionPillBinding.root.setOnTouchListener { _, event ->
+            if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                hideActionPill()
+            }
+            false
+        }
         actionPillBinding.btnPillSkipOr.setOnClickListener {
             hideActionPill()
             triggerScreenshotCapture(DoubtItem.CATEGORY_SKIPPED_OR)
@@ -551,7 +577,7 @@ class OverlayService : Service() {
             windowManager.addView(actionPillBinding.root, actionPillParams)
             isActionPillAttached = true
         } else {
-            windowManager.updateViewLayout(actionPillBinding.root, actionPillParams)
+            updateViewLayoutSafe(actionPillBinding.root, actionPillParams)
         }
 
         uiHandler.removeCallbacks(actionPillAutoDismissRunnable)
@@ -585,9 +611,12 @@ class OverlayService : Service() {
 
         captureBarBinding.chipAddQ.setOnClickListener {
             uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
-            captureBarBinding.layoutCaptureChips.visibility = View.GONE
+            captureBarBinding.scrollCaptureChips.visibility = View.GONE
             captureBarBinding.layoutQNumberInput.visibility = View.VISIBLE
             captureBarBinding.etQuickQNumber.setText("")
+            // Place near top so no soft keyboard overlaps the input bar
+            captureBarParams.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            captureBarParams.y = dp(96)
             setCaptureBarFocusable(true)
             captureBarBinding.etQuickQNumber.requestFocus()
             captureBarBinding.etQuickQNumber.post {
@@ -595,6 +624,8 @@ class OverlayService : Service() {
                     imm.showSoftInput(captureBarBinding.etQuickQNumber, InputMethodManager.SHOW_IMPLICIT)
                 }
             }
+            // Safety timeout so focusable overlay can never stay stranded indefinitely
+            uiHandler.postDelayed(captureBarAutoDismissRunnable, Q_INPUT_IDLE_DISMISS_MS)
         }
 
         val submitQNumber: () -> Unit = {
@@ -651,10 +682,7 @@ class OverlayService : Service() {
             captureBarParams.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         }
         if (isCaptureBarAttached) {
-            try {
-                windowManager.updateViewLayout(captureBarBinding.root, captureBarParams)
-            } catch (_: Exception) {
-            }
+            updateViewLayoutSafe(captureBarBinding.root, captureBarParams)
         }
     }
 
@@ -669,15 +697,17 @@ class OverlayService : Service() {
         val catShort = if (category == DoubtItem.CATEGORY_SKIPPED_OR) "OR" else "DOUBT"
         val padded = captureNumber.toString().padStart(2, '0')
         captureBarBinding.tvCaptureSaved.text = "Saved #$padded • $catShort"
-        captureBarBinding.layoutCaptureChips.visibility = View.VISIBLE
+        captureBarBinding.scrollCaptureChips.visibility = View.VISIBLE
         captureBarBinding.layoutQNumberInput.visibility = View.GONE
+        captureBarParams.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        captureBarParams.y = dp(48)
         setCaptureBarFocusable(false)
 
         if (!isCaptureBarAttached) {
             windowManager.addView(captureBarBinding.root, captureBarParams)
             isCaptureBarAttached = true
         } else {
-            windowManager.updateViewLayout(captureBarBinding.root, captureBarParams)
+            updateViewLayoutSafe(captureBarBinding.root, captureBarParams)
         }
 
         uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
@@ -687,6 +717,8 @@ class OverlayService : Service() {
     private fun dismissCaptureBar() {
         uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
         captureBarBinding.etQuickQNumber.clearFocus()
+        captureBarParams.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        captureBarParams.y = dp(48)
         if (isCaptureBarAttached) {
             try {
                 imm.hideSoftInputFromWindow(captureBarBinding.root.windowToken, 0)
@@ -752,6 +784,12 @@ class OverlayService : Service() {
                         )
                     }
                     is ScreenCaptureHelper.CaptureResult.Error -> {
+                        val failHaptic = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            HapticFeedbackConstants.REJECT
+                        } else {
+                            HapticFeedbackConstants.LONG_PRESS
+                        }
+                        bubbleBinding.root.performHapticFeedback(failHaptic)
                         Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
                         if (result.needsPermission) {
                             hasActiveProjection = false
@@ -792,7 +830,7 @@ class OverlayService : Service() {
             addUpdateListener { anim ->
                 if (isBubbleAttached) {
                     bubbleParams.x = anim.animatedValue as Int
-                    windowManager.updateViewLayout(bubbleBinding.root, bubbleParams)
+                    updateViewLayoutSafe(bubbleBinding.root, bubbleParams)
                 }
             }
             start()
@@ -837,7 +875,7 @@ class OverlayService : Service() {
                         if (isMiniBarMode) {
                             userDraggedMiniBar = true
                         }
-                        windowManager.updateViewLayout(cardBinding.root, cardParams)
+                        updateViewLayoutSafe(cardBinding.root, cardParams)
                     }
                     true
                 }
@@ -1154,7 +1192,7 @@ class OverlayService : Service() {
                 val targetY = (imeTop - cardH - dp(6)).coerceAtLeast(dp(8))
                 if (abs(cardParams.y - targetY) > dp(2)) {
                     cardParams.y = targetY
-                    windowManager.updateViewLayout(cardBinding.root, cardParams)
+                    updateViewLayoutSafe(cardBinding.root, cardParams)
                 }
             }
         } else {
@@ -1164,7 +1202,7 @@ class OverlayService : Service() {
                     preKeyboardCardY = cardParams.y
                 }
                 cardParams.y = maxAllowedY
-                windowManager.updateViewLayout(cardBinding.root, cardParams)
+                updateViewLayoutSafe(cardBinding.root, cardParams)
             }
         }
     }
@@ -1255,7 +1293,7 @@ class OverlayService : Service() {
             windowManager.addView(cardBinding.root, cardParams)
             isCardAttached = true
         } else {
-            windowManager.updateViewLayout(cardBinding.root, cardParams)
+            updateViewLayoutSafe(cardBinding.root, cardParams)
         }
 
         requestFocusAndShowImeWhenReady(cardBinding.etDoubt)
@@ -1284,7 +1322,7 @@ class OverlayService : Service() {
             windowManager.addView(cardBinding.root, cardParams)
             isCardAttached = true
         } else {
-            windowManager.updateViewLayout(cardBinding.root, cardParams)
+            updateViewLayoutSafe(cardBinding.root, cardParams)
         }
 
         requestFocusAndShowImeWhenReady(cardBinding.etDoubt)
@@ -1409,7 +1447,7 @@ class OverlayService : Service() {
     private fun applyCardSize() {
         applyCardSizeParamsOnly()
         if (isCardAttached) {
-            windowManager.updateViewLayout(cardBinding.root, cardParams)
+            updateViewLayoutSafe(cardBinding.root, cardParams)
         }
     }
 
@@ -1466,7 +1504,7 @@ class OverlayService : Service() {
         applyCardSizeParamsOnly()
 
         if (isCardAttached) {
-            windowManager.updateViewLayout(cardBinding.root, cardParams)
+            updateViewLayoutSafe(cardBinding.root, cardParams)
         }
 
         if (showKeyboard && targetEditText != null && isCardAttached) {
@@ -1556,6 +1594,13 @@ class OverlayService : Service() {
         collapseToBubble(clearDraft = true)
     }
 
+    private fun updateViewLayoutSafe(view: View, params: WindowManager.LayoutParams) {
+        try {
+            windowManager.updateViewLayout(view, params)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun removeViewImmediateSafe(view: View, attached: Boolean) {
         if (attached || view.isAttachedToWindow) {
             try {
@@ -1590,6 +1635,7 @@ class OverlayService : Service() {
         private const val ACTION_PILL_AUTO_DISMISS_MS = 4500L
         private const val CAPTURE_BAR_AUTO_DISMISS_MS = 2500L
         private const val TAGGED_CONFIRM_DISMISS_MS = 650L
+        private const val Q_INPUT_IDLE_DISMISS_MS = 15_000L
 
         @Volatile
         var isRunning: Boolean = false

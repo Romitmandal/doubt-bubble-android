@@ -26,6 +26,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 class DoubtAdapter(
     private val onCopySession: (SessionGroup) -> Unit,
@@ -70,6 +71,7 @@ class DoubtAdapter(
     }
 
     fun shutdown() {
+        thumbHandler.removeCallbacksAndMessages(null)
         thumbExecutor.shutdownNow()
         thumbnailCache.evictAll()
     }
@@ -114,16 +116,20 @@ class DoubtAdapter(
             return
         }
         target.setImageDrawable(null)
-        thumbExecutor.execute {
-            val bitmap = decodeThumbnail(path)
-            if (bitmap != null) {
-                thumbnailCache.put(path, bitmap)
-                thumbHandler.post {
-                    if (target.tag == path) {
-                        target.setImageBitmap(bitmap)
+        if (thumbExecutor.isShutdown) return
+        try {
+            thumbExecutor.execute {
+                val bitmap = decodeThumbnail(path)
+                if (bitmap != null && !thumbExecutor.isShutdown) {
+                    thumbnailCache.put(path, bitmap)
+                    thumbHandler.post {
+                        if (target.tag == path && !bitmap.isRecycled) {
+                            target.setImageBitmap(bitmap)
+                        }
                     }
                 }
             }
+        } catch (_: RejectedExecutionException) {
         }
     }
 
@@ -142,6 +148,8 @@ class DoubtAdapter(
                 inPreferredConfig = Bitmap.Config.RGB_565
             }
             BitmapFactory.decodeFile(path, opts)
+        } catch (_: OutOfMemoryError) {
+            null
         } catch (_: Exception) {
             null
         }

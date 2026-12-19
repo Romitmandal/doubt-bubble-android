@@ -18,6 +18,7 @@ import com.romit.doubtbubble.data.DoubtRepository
 import com.romit.doubtbubble.model.DoubtItem
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -57,6 +58,8 @@ class ScreenCaptureHelper(
 
     @Volatile
     private var isCapturing: Boolean = false
+
+    private var activeCancelDeliver: ((CaptureResult) -> Unit)? = null
 
     fun setProjection(resultCode: Int, data: Intent): Boolean {
         release()
@@ -136,12 +139,15 @@ class ScreenCaptureHelper(
         onAfterHideComplete: () -> Unit,
         onResult: (CaptureResult) -> Unit
     ) {
+        if (isCapturing) {
+            return
+        }
+        // Keep virtual display synced with current rotation/window size before grabbing a frame
+        updateDisplaySize()
+
         val reader = imageReader
         if (!isReady || mediaProjection == null || reader == null) {
             onResult(CaptureResult.Error("Enable screenshot capture in DoubtBubble first", needsPermission = true))
-            return
-        }
-        if (isCapturing) {
             return
         }
         isCapturing = true
@@ -158,10 +164,13 @@ class ScreenCaptureHelper(
         val deliver: (CaptureResult) -> Unit = { result ->
             restoreUi()
             if (finished.compareAndSet(false, true)) {
+                activeCancelDeliver = null
                 isCapturing = false
                 mainHandler.post { onResult(result) }
             }
         }
+
+        activeCancelDeliver = deliver
 
         // Hide floating overlay immediately before capturing
         try {
@@ -185,6 +194,7 @@ class ScreenCaptureHelper(
                     return
                 }
 
+                var oomOccurred = false
                 val bitmap = try {
                     val image = activeReader.acquireLatestImage()
                     if (image != null) {
@@ -196,18 +206,28 @@ class ScreenCaptureHelper(
                     } else {
                         null
                     }
-                } catch (_: Exception) {
+                } catch (_: OutOfMemoryError) {
+                    oomOccurred = true
+                    null
+                } catch (_: Throwable) {
                     null
                 }
 
-                if (bitmap != null) {
-                    // Restore bubble right away once pixels are safely copied
-                    restoreUi()
-                    saveBitmapAsync(bitmap, categoryTag, filePrefix, sequenceNumber, deliver)
-                } else if (System.currentTimeMillis() < deadlineMs) {
-                    mainHandler.postDelayed(this, RETRY_INTERVAL_MS)
-                } else {
-                    deliver(CaptureResult.Error("No screen frame received — try again"))
+                when {
+                    oomOccurred -> {
+                        deliver(CaptureResult.Error("Not enough memory for screenshot"))
+                    }
+                    bitmap != null -> {
+                        // Restore bubble right away once pixels are safely copied
+                        restoreUi()
+                        saveBitmapAsync(bitmap, categoryTag, filePrefix, sequenceNumber, deliver)
+                    }
+                    System.currentTimeMillis() < deadlineMs -> {
+                        mainHandler.postDelayed(this, RETRY_INTERVAL_MS)
+                    }
+                    else -> {
+                        deliver(CaptureResult.Error("No screen frame received — try again"))
+                    }
                 }
             }
         }
@@ -225,17 +245,46 @@ class ScreenCaptureHelper(
         if (width <= 0 || height <= 0 || pixelStride <= 0) return null
 
         buffer.rewind()
-        val rowPadding = (rowStride - pixelStride * width).coerceAtLeast(0)
+        val rowBytes = width * pixelStride
+        val rowPadding = (rowStride - rowBytes).coerceAtLeast(0)
         val rawWidth = width + rowPadding / pixelStride
-        val fullBitmap = Bitmap.createBitmap(rawWidth, height, Bitmap.Config.ARGB_8888)
-        fullBitmap.copyPixelsFromBuffer(buffer)
+        val requiredFullBytes = rawWidth.toLong() * height.toLong() * 4L
 
-        return if (rawWidth != width) {
-            Bitmap.createBitmap(fullBitmap, 0, 0, width, height).also {
-                fullBitmap.recycle()
+        return if (
+            rowPadding % pixelStride == 0 &&
+            pixelStride == 4 &&
+            buffer.remaining().toLong() >= requiredFullBytes
+        ) {
+            val fullBitmap = Bitmap.createBitmap(rawWidth, height, Bitmap.Config.ARGB_8888)
+            fullBitmap.copyPixelsFromBuffer(buffer)
+            if (rawWidth != width) {
+                try {
+                    Bitmap.createBitmap(fullBitmap, 0, 0, width, height)
+                } finally {
+                    fullBitmap.recycle()
+                }
+            } else {
+                fullBitmap
             }
         } else {
-            fullBitmap
+            // Safe row-by-row copy for hardware buffers with tight last row or irregular stride
+            val packed = ByteArray(width * height * 4)
+            val rowScratch = ByteArray(minOf(rowStride, buffer.remaining().coerceAtLeast(0)))
+            for (y in 0 until height) {
+                val srcPos = y * rowStride
+                if (srcPos >= buffer.limit()) break
+                buffer.position(srcPos)
+                val toRead = minOf(rowBytes, buffer.remaining())
+                if (toRead > 0) {
+                    buffer.get(rowScratch, 0, minOf(toRead, rowScratch.size))
+                    val destPos = y * width * 4
+                    val copyLen = minOf(width * 4, toRead, rowScratch.size)
+                    System.arraycopy(rowScratch, 0, packed, destPos, copyLen)
+                }
+            }
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(packed))
+            bitmap
         }
     }
 
@@ -246,38 +295,45 @@ class ScreenCaptureHelper(
         sequenceNumber: Int,
         deliver: (CaptureResult) -> Unit
     ) {
-        ioExecutor.execute {
-            try {
-                if (!captureDir.exists()) {
-                    captureDir.mkdirs()
-                }
-                val cleanPrefix = filePrefix
-                    .replace(Regex("[^A-Za-z0-9_-]+"), "_")
-                    .trim('_')
-                    .take(20)
-                    .ifBlank { "Paper" }
-                val catTag = if (categoryTag == DoubtItem.CATEGORY_SKIPPED_OR) "OR" else "DOUBT"
-                val numStr = sequenceNumber.toString().padStart(2, '0')
-                val ts = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
-                val outFile = File(captureDir, "${cleanPrefix}_${numStr}_${catTag}_${ts}.jpg")
+        try {
+            ioExecutor.execute {
+                try {
+                    if (!captureDir.exists()) {
+                        captureDir.mkdirs()
+                    }
+                    val cleanPrefix = filePrefix
+                        .replace(Regex("[^A-Za-z0-9_-]+"), "_")
+                        .trim('_')
+                        .take(20)
+                        .ifBlank { "Paper" }
+                    val catTag = if (categoryTag == DoubtItem.CATEGORY_SKIPPED_OR) "OR" else "DOUBT"
+                    val numStr = sequenceNumber.toString().padStart(2, '0')
+                    val ts = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+                    val outFile = File(captureDir, "${cleanPrefix}_${numStr}_${catTag}_${ts}.jpg")
 
-                FileOutputStream(outFile).use { fos ->
-                    val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, fos)
-                    fos.flush()
-                    if (!ok) {
-                        outFile.delete()
-                        deliver(CaptureResult.Error("Failed to encode screenshot"))
-                        return@execute
+                    FileOutputStream(outFile).use { fos ->
+                        val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, fos)
+                        fos.flush()
+                        if (!ok) {
+                            outFile.delete()
+                            deliver(CaptureResult.Error("Failed to encode screenshot"))
+                            return@execute
+                        }
+                    }
+                    deliver(CaptureResult.Success(outFile.absolutePath))
+                } catch (_: Throwable) {
+                    deliver(CaptureResult.Error("Failed to save screenshot"))
+                } finally {
+                    if (!bitmap.isRecycled) {
+                        bitmap.recycle()
                     }
                 }
-                deliver(CaptureResult.Success(outFile.absolutePath))
-            } catch (e: Exception) {
-                deliver(CaptureResult.Error("Failed to save screenshot"))
-            } finally {
-                if (!bitmap.isRecycled) {
-                    bitmap.recycle()
-                }
             }
+        } catch (_: Exception) {
+            if (!bitmap.isRecycled) {
+                bitmap.recycle()
+            }
+            deliver(CaptureResult.Error("Screenshot service shutting down"))
         }
     }
 
@@ -307,8 +363,15 @@ class ScreenCaptureHelper(
 
     private fun releaseInternal(stopProjection: Boolean) {
         isReady = false
-        isCapturing = false
         mainHandler.removeCallbacksAndMessages(null)
+
+        // Guarantee any in-flight capture restores bubble visibility & clears isCapturing
+        val pendingCancel = activeCancelDeliver
+        activeCancelDeliver = null
+        isCapturing = false
+        pendingCancel?.invoke(
+            CaptureResult.Error("Screen capture stopped", needsPermission = !stopProjection)
+        )
 
         val display = virtualDisplay
         virtualDisplay = null
@@ -351,7 +414,7 @@ class ScreenCaptureHelper(
 
     companion object {
         private const val VIRTUAL_DISPLAY_NAME = "DoubtBubbleCapture"
-        private const val HIDE_DELAY_MS = 110L
+        private const val HIDE_DELAY_MS = 140L
         private const val RETRY_INTERVAL_MS = 35L
         private const val MAX_WAIT_MS = 520L
         private const val JPEG_QUALITY = 80
