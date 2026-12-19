@@ -6,6 +6,7 @@ import android.graphics.Paint
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
+import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -32,7 +33,8 @@ import java.util.concurrent.RejectedExecutionException
 class DoubtAdapter(
     private val onCopySession: (SessionGroup) -> Unit,
     private val onShareAllSession: (SessionGroup) -> Unit,
-    private val onClearSession: (SessionGroup) -> Unit,
+    private val onClearSession: (SessionGroup) -> Unit = {},
+    private val onSessionMoreClick: (View, SessionGroup) -> Unit = { _, _ -> },
     private val onItemClick: (DoubtItem) -> Unit,
     private val onThumbnailClick: (DoubtItem) -> Unit,
     private val onShareClick: (DoubtItem) -> Unit,
@@ -42,6 +44,9 @@ class DoubtAdapter(
     private val onDoubtNoteClick: (DoubtItem) -> Unit = onItemClick,
     private val onSaveToVaultClick: (DoubtItem) -> Unit = {},
     private val onRemoveFromVaultClick: (DoubtItem) -> Unit = {},
+    private val onChangeMetaClick: (DoubtItem) -> Unit = {},
+    private val onItemLongClick: (DoubtItem) -> Unit = {},
+    private val onToggleSelect: (DoubtItem) -> Unit = {},
     private val showVaultBadge: Boolean = true,
     private val resolveVaultSubjectName: (String?) -> String? = { null },
     private val isVaultOrphaned: (DoubtItem) -> Boolean = { false }
@@ -61,12 +66,19 @@ class DoubtAdapter(
             val isExpanded: Boolean
         ) : Row()
 
-        data class DoubtRow(val doubt: DoubtItem) : Row()
+        data class DoubtRow(
+            val doubt: DoubtItem,
+            val isSelected: Boolean = false
+        ) : Row()
     }
 
     private val timeFormatter = DateTimeFormatter.ofPattern("hh:mm a", Locale.getDefault())
     private var latestGroups: List<DayGroup> = emptyList()
+    private var latestFlatItems: List<DoubtItem> = emptyList()
+    private var isFlatMode = false
     private val collapsedSectionKeys = mutableSetOf<String>()
+    private var selectionMode = false
+    private var selectedIds: Set<String> = emptySet()
 
     private val thumbHandler = Handler(Looper.getMainLooper())
     private val thumbExecutor = Executors.newFixedThreadPool(2)
@@ -75,13 +87,30 @@ class DoubtAdapter(
     }
 
     fun submitGroups(groups: List<DayGroup>) {
+        isFlatMode = false
         latestGroups = groups
+        latestFlatItems = emptyList()
         rebuildRows()
     }
 
     fun submitFlatItems(items: List<DoubtItem>) {
+        isFlatMode = true
         latestGroups = emptyList()
-        submitList(items.map { Row.DoubtRow(it) })
+        latestFlatItems = items
+        rebuildRows()
+    }
+
+    fun setSelectionState(enabled: Boolean, ids: Set<String>) {
+        val nextIds = if (enabled) ids.toSet() else emptySet()
+        if (selectionMode == enabled && selectedIds == nextIds) return
+        val modeChanged = selectionMode != enabled
+        selectionMode = enabled
+        selectedIds = nextIds
+        rebuildRows()
+        if (modeChanged) {
+            // Ensure checkbox/check-circle chrome updates on all visible DoubtRows immediately
+            notifyDataSetChanged()
+        }
     }
 
     fun shutdown() {
@@ -98,6 +127,17 @@ class DoubtAdapter(
     }
 
     private fun rebuildRows() {
+        if (isFlatMode) {
+            submitList(
+                latestFlatItems.map { item ->
+                    Row.DoubtRow(
+                        doubt = item,
+                        isSelected = selectionMode && selectedIds.contains(item.id)
+                    )
+                }
+            )
+            return
+        }
         val newRows = buildList {
             for (day in latestGroups) {
                 add(
@@ -114,7 +154,12 @@ class DoubtAdapter(
                     add(Row.SessionHeader(session = session, isExpanded = expanded))
                     if (expanded) {
                         for (doubt in session.doubts) {
-                            add(Row.DoubtRow(doubt))
+                            add(
+                                Row.DoubtRow(
+                                    doubt = doubt,
+                                    isSelected = selectionMode && selectedIds.contains(doubt.id)
+                                )
+                            )
                         }
                     }
                 }
@@ -199,7 +244,7 @@ class DoubtAdapter(
         when (val row = getItem(position)) {
             is Row.DayHeader -> (holder as DayHeaderViewHolder).bind(row)
             is Row.SessionHeader -> (holder as SessionHeaderViewHolder).bind(row)
-            is Row.DoubtRow -> (holder as DoubtViewHolder).bind(row.doubt)
+            is Row.DoubtRow -> (holder as DoubtViewHolder).bind(row.doubt, row.isSelected)
         }
     }
 
@@ -234,6 +279,7 @@ class DoubtAdapter(
             binding.tvSessionEmoji.text = when {
                 session.isGeneral -> "📂"
                 session.isQuickFallback -> "⚡"
+                session.isCustom -> "🏷"
                 else -> "⏱"
             }
             binding.tvSessionTitle.text = session.title
@@ -266,8 +312,8 @@ class DoubtAdapter(
             binding.btnCopySession.setOnClickListener {
                 onCopySession(session)
             }
-            binding.btnClearSession.setOnClickListener {
-                onClearSession(session)
+            binding.btnSessionMore.setOnClickListener { anchor ->
+                onSessionMoreClick(anchor, session)
             }
         }
     }
@@ -280,10 +326,11 @@ class DoubtAdapter(
             MotionTokens.attachPressFeedback(binding.root, 0.975f)
         }
 
-        fun bind(item: DoubtItem) {
+        fun bind(item: DoubtItem, isSelected: Boolean) {
             binding.root.scaleX = 1f
             binding.root.scaleY = 1f
             val ctx = binding.root.context
+            val density = ctx.resources.displayMetrics.density
             val displayLabel = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
             val isSolved = item.isEffectivelySolved
 
@@ -336,17 +383,71 @@ class DoubtAdapter(
                 binding.tvVaultBadge.visibility = View.GONE
             }
 
-            binding.cbSolved.setOnCheckedChangeListener(null)
-            binding.cbSolved.isChecked = isSolved
-            binding.cbSolved.setOnCheckedChangeListener { _, checked ->
-                onSetSolved(item, checked)
+            // Custom tags (up to 2 compact chips + overflow "+N")
+            val tags = item.tags
+            if (tags.isNotEmpty()) {
+                binding.tvTag1.visibility = View.VISIBLE
+                binding.tvTag1.text = tags[0]
+            } else {
+                binding.tvTag1.visibility = View.GONE
+            }
+            if (tags.size >= 2) {
+                binding.tvTag2.visibility = View.VISIBLE
+                binding.tvTag2.text = tags[1]
+            } else {
+                binding.tvTag2.visibility = View.GONE
+            }
+            if (tags.size > 2) {
+                binding.tvTagMore.visibility = View.VISIBLE
+                binding.tvTagMore.text = "+${tags.size - 2}"
+            } else {
+                binding.tvTagMore.visibility = View.GONE
+            }
+
+            // Selection highlight chrome
+            if (selectionMode) {
+                binding.cbSolved.visibility = View.GONE
+                binding.cbSolved.setOnCheckedChangeListener(null)
+                binding.layoutSelectCheck.visibility = View.VISIBLE
+                if (isSelected) {
+                    binding.ivSelectCheck.setBackgroundResource(R.drawable.bg_select_checked)
+                    binding.ivSelectCheck.imageTintList =
+                        ContextCompat.getColorStateList(ctx, R.color.on_primary)
+                    binding.cardDoubtRoot.strokeColor = ContextCompat.getColor(ctx, R.color.primary)
+                    binding.cardDoubtRoot.strokeWidth = (2f * density).toInt()
+                    binding.cardDoubtRoot.setCardBackgroundColor(
+                        ContextCompat.getColor(ctx, R.color.primary_container)
+                    )
+                } else {
+                    binding.ivSelectCheck.setBackgroundResource(R.drawable.bg_select_unchecked)
+                    binding.ivSelectCheck.imageTintList =
+                        ContextCompat.getColorStateList(ctx, android.R.color.transparent)
+                    binding.cardDoubtRoot.strokeColor = ContextCompat.getColor(ctx, R.color.card_stroke)
+                    binding.cardDoubtRoot.strokeWidth = density.toInt().coerceAtLeast(1)
+                    binding.cardDoubtRoot.setCardBackgroundColor(
+                        ContextCompat.getColor(ctx, R.color.card_surface)
+                    )
+                }
+            } else {
+                binding.layoutSelectCheck.visibility = View.GONE
+                binding.cbSolved.visibility = View.VISIBLE
+                binding.cbSolved.setOnCheckedChangeListener(null)
+                binding.cbSolved.isChecked = isSolved
+                binding.cbSolved.setOnCheckedChangeListener { _, checked ->
+                    onSetSolved(item, checked)
+                }
+                binding.cardDoubtRoot.strokeColor = ContextCompat.getColor(ctx, R.color.card_stroke)
+                binding.cardDoubtRoot.strokeWidth = density.toInt().coerceAtLeast(1)
+                binding.cardDoubtRoot.setCardBackgroundColor(
+                    ContextCompat.getColor(ctx, R.color.card_surface)
+                )
             }
 
             if (isSolved) {
                 binding.tvResolvedBadge.visibility = View.VISIBLE
                 binding.tvDoubtTitle.paintFlags =
                     binding.tvDoubtTitle.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
-                binding.root.alpha = 0.78f
+                binding.root.alpha = if (selectionMode && isSelected) 0.94f else 0.78f
             } else {
                 binding.tvResolvedBadge.visibility = View.GONE
                 binding.tvDoubtTitle.paintFlags =
@@ -359,7 +460,9 @@ class DoubtAdapter(
                 binding.cardThumbnail.visibility = View.VISIBLE
                 binding.ivThumbnail.tag = imgPath
                 loadThumbnailAsync(imgPath, binding.ivThumbnail)
-                binding.cardThumbnail.setOnClickListener { onThumbnailClick(item) }
+                binding.cardThumbnail.setOnClickListener {
+                    if (selectionMode) onToggleSelect(item) else onThumbnailClick(item)
+                }
 
                 val notePreview = item.content.trim()
                 if (notePreview.isNotBlank()) {
@@ -371,8 +474,10 @@ class DoubtAdapter(
                     binding.tvDoubtNotePreview.text = ""
                     binding.btnEditDoubtNote.text = "Add Doubt"
                 }
-                binding.btnEditDoubtNote.visibility = View.VISIBLE
-                binding.btnEditDoubtNote.setOnClickListener { onDoubtNoteClick(item) }
+                binding.btnEditDoubtNote.visibility = if (selectionMode) View.GONE else View.VISIBLE
+                binding.btnEditDoubtNote.setOnClickListener {
+                    if (!selectionMode) onDoubtNoteClick(item)
+                }
                 binding.tvDoubtContent.visibility = View.GONE
             } else {
                 binding.cardThumbnail.visibility = View.GONE
@@ -402,9 +507,27 @@ class DoubtAdapter(
             }
             binding.tvTimestamp.text = formattedTime
 
-            binding.root.setOnClickListener { onItemClick(item) }
-            binding.btnShare.setOnClickListener { onShareClick(item) }
+            binding.root.setOnClickListener {
+                if (selectionMode) onToggleSelect(item) else onItemClick(item)
+            }
+            binding.root.setOnLongClickListener { v ->
+                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                if (selectionMode) {
+                    onToggleSelect(item)
+                } else {
+                    onItemLongClick(item)
+                }
+                true
+            }
+            binding.btnShare.isEnabled = !selectionMode
+            binding.btnMore.isEnabled = !selectionMode
+            binding.btnShare.alpha = if (selectionMode) 0.35f else 1f
+            binding.btnMore.alpha = if (selectionMode) 0.35f else 1f
+            binding.btnShare.setOnClickListener {
+                if (!selectionMode) onShareClick(item)
+            }
             binding.btnMore.setOnClickListener { anchor ->
+                if (selectionMode) return@setOnClickListener
                 val popup = PopupMenu(anchor.context, anchor)
                 val editLabel = if (!item.imagePath.isNullOrBlank()) {
                     if (item.content.isBlank()) "Edit / Add Doubt" else "Edit Doubt"
@@ -412,15 +535,17 @@ class DoubtAdapter(
                     "Edit"
                 }
                 popup.menu.add(0, MENU_EDIT, 0, editLabel)
-                popup.menu.add(0, MENU_VAULT, 1, if (item.isVaulted) "Move in Vault" else "Save to Vault")
+                popup.menu.add(0, MENU_META, 1, "Change Category / Tags")
+                popup.menu.add(0, MENU_VAULT, 2, if (item.isVaulted) "Move in Vault" else "Save to Vault")
                 if (item.isVaulted) {
-                    popup.menu.add(0, MENU_UNVAULT, 2, "Remove from Vault")
+                    popup.menu.add(0, MENU_UNVAULT, 3, "Remove from Vault")
                 }
-                popup.menu.add(0, MENU_MOVE_SESSION, 3, "Move to Session")
-                popup.menu.add(0, MENU_DELETE, 4, "Delete")
+                popup.menu.add(0, MENU_MOVE_SESSION, 4, "Move to Session")
+                popup.menu.add(0, MENU_DELETE, 5, "Delete")
                 popup.setOnMenuItemClickListener { menuItem ->
                     when (menuItem.itemId) {
                         MENU_EDIT -> onItemClick(item)
+                        MENU_META -> onChangeMetaClick(item)
                         MENU_VAULT -> onSaveToVaultClick(item)
                         MENU_UNVAULT -> onRemoveFromVaultClick(item)
                         MENU_MOVE_SESSION -> onMoveClick(item)
@@ -435,10 +560,11 @@ class DoubtAdapter(
 
     companion object {
         private const val MENU_EDIT = 1
-        private const val MENU_VAULT = 2
-        private const val MENU_UNVAULT = 3
-        private const val MENU_MOVE_SESSION = 4
-        private const val MENU_DELETE = 5
+        private const val MENU_META = 2
+        private const val MENU_VAULT = 3
+        private const val MENU_UNVAULT = 4
+        private const val MENU_MOVE_SESSION = 5
+        private const val MENU_DELETE = 6
         private const val VIEW_TYPE_DAY_HEADER = 0
         private const val VIEW_TYPE_SESSION_HEADER = 1
         private const val VIEW_TYPE_DOUBT = 2
