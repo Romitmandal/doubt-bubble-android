@@ -8,8 +8,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.method.ScrollingMovementMethod
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -45,7 +49,12 @@ class ReviseActivity : AppCompatActivity() {
     private var previousMasteredDisplay = 0
     private var isAnswerRevealed = false
     private var isPeeking = false
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private var peekRunnable: Runnable? = null
+    private var downRawX = 0f
+    private var downRawY = 0f
     private var downTimeMs = 0L
+    private var touchSlop = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -84,9 +93,45 @@ class ReviseActivity : AppCompatActivity() {
 
         initialItems.addAll(loaded)
         totalUniqueCount = initialItems.size
+        touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        binding.tvReviseAnswerContent.movementMethod = ScrollingMovementMethod.getInstance()
 
         setupControls()
+        if (savedInstanceState != null) {
+            val savedIds = savedInstanceState.getStringArrayList(STATE_REMAINING_IDS)
+            if (savedIds != null) {
+                val restoredQueue = savedIds.mapNotNull { id -> repository.getDoubtById(id) }
+                queue.clear()
+                queue.addAll(restoredQueue)
+                masteredCount = savedInstanceState.getInt(STATE_MASTERED_COUNT, 0)
+                totalUniqueCount = savedInstanceState.getInt(STATE_TOTAL_COUNT, initialItems.size)
+                    .coerceAtLeast(restoredQueue.size)
+                previousMasteredDisplay = masteredCount
+                val restoredRevealed = savedInstanceState.getBoolean(STATE_ANSWER_REVEALED, false)
+                binding.layoutReviseComplete.visibility = View.GONE
+                binding.layoutReviseDeck.visibility = View.VISIBLE
+                binding.layoutReviseActions.visibility = View.VISIBLE
+                if (queue.isEmpty()) {
+                    showCompletionSummary()
+                } else {
+                    showCurrentCard(animateEntrance = false)
+                    if (restoredRevealed) {
+                        isAnswerRevealed = true
+                        setCurtainVisible(visible = false, animate = false)
+                    }
+                }
+                return
+            }
+        }
         startDeck()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putStringArrayList(STATE_REMAINING_IDS, ArrayList(queue.map { it.id }))
+        outState.putInt(STATE_MASTERED_COUNT, masteredCount)
+        outState.putInt(STATE_TOTAL_COUNT, totalUniqueCount)
+        outState.putBoolean(STATE_ANSWER_REVEALED, isAnswerRevealed)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -113,34 +158,58 @@ class ReviseActivity : AppCompatActivity() {
         }
         binding.btnReviseGotIt.setOnClickListener {
             MotionTokens.popView(it, 0.93f)
-            binding.confettiRevise.burstFromView(it, count = 20)
             binding.reviseCard.launchOut(toRight = true)
         }
 
-        // Tap toggles curtain; press-and-hold peeks temporarily and re-veils on release
+        // Delayed peek (~120ms) prevents horizontal card swipes starting on the reveal area from flashing the answer.
         binding.layoutReviseRevealArea.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downTimeMs = event.eventTime
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    cancelPeekTimer()
                     if (!isAnswerRevealed) {
-                        isPeeking = true
-                        setCurtainVisible(visible = false, animate = true)
+                        val task = Runnable {
+                            peekRunnable = null
+                            if (!isAnswerRevealed) {
+                                isPeeking = true
+                                setCurtainVisible(visible = false, animate = true)
+                            }
+                        }
+                        peekRunnable = task
+                        uiHandler.postDelayed(task, PEEK_HOLD_DELAY_MS)
                     }
                     true
                 }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = kotlin.math.abs(event.rawX - downRawX)
+                    val dy = kotlin.math.abs(event.rawY - downRawY)
+                    if (dx > touchSlop || dy > touchSlop) {
+                        cancelPeekTimer()
+                        if (isPeeking && !isAnswerRevealed) {
+                            isPeeking = false
+                            setCurtainVisible(visible = true, animate = true)
+                        }
+                    }
+                    false
+                }
                 MotionEvent.ACTION_UP -> {
+                    cancelPeekTimer()
                     val elapsed = event.eventTime - downTimeMs
+                    val moved = kotlin.math.hypot(
+                        (event.rawX - downRawX).toDouble(),
+                        (event.rawY - downRawY).toDouble()
+                    ) > touchSlop
                     if (isPeeking) {
                         isPeeking = false
-                        if (elapsed < 260L) {
-                            // Quick tap -> permanently reveal for this card
+                        if (elapsed < 260L && !moved) {
                             isAnswerRevealed = true
                             setCurtainVisible(visible = false, animate = true)
                         } else {
-                            // Hold release -> re-veil curtain
                             setCurtainVisible(visible = true, animate = true)
                         }
-                    } else if (elapsed < 260L) {
+                    } else if (elapsed < 260L && !moved) {
                         isAnswerRevealed = !isAnswerRevealed
                         setCurtainVisible(visible = !isAnswerRevealed, animate = true)
                     }
@@ -148,6 +217,7 @@ class ReviseActivity : AppCompatActivity() {
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    cancelPeekTimer()
                     if (isPeeking && !isAnswerRevealed) {
                         isPeeking = false
                         setCurtainVisible(visible = true, animate = true)
@@ -160,8 +230,9 @@ class ReviseActivity : AppCompatActivity() {
 
         binding.cardReviseThumb.setOnClickListener { thumb ->
             val current = queue.firstOrNull() ?: return@setOnClickListener
-            val rect = Rect()
-            thumb.getGlobalVisibleRect(rect)
+            val loc = IntArray(2)
+            thumb.getLocationOnScreen(loc)
+            val rect = Rect(loc[0], loc[1], loc[0] + thumb.width, loc[1] + thumb.height)
             ImageViewerDialog.show(this, current, rect) { shareItem(it) }
         }
     }
@@ -252,10 +323,16 @@ class ReviseActivity : AppCompatActivity() {
         }
     }
 
+    private fun cancelPeekTimer() {
+        peekRunnable?.let { uiHandler.removeCallbacks(it) }
+        peekRunnable = null
+    }
+
     private fun handleGotIt() {
         val current = queue.removeFirstOrNull() ?: return
         repository.setSolved(current.id, true)
         masteredCount = (masteredCount + 1).coerceAtMost(totalUniqueCount)
+        binding.confettiRevise.burstFromView(binding.layoutReviseDeck, count = 22)
         if (queue.isNotEmpty()) {
             showCurrentCard(animateEntrance = true)
         } else {
@@ -309,6 +386,7 @@ class ReviseActivity : AppCompatActivity() {
     private fun setCurtainVisible(visible: Boolean, animate: Boolean) {
         val curtain = binding.layoutReviseCurtain
         if (!animate || MotionTokens.isReducedMotion(this)) {
+            MotionTokens.cancelViewSprings(curtain, DynamicAnimation.ALPHA, DynamicAnimation.SCALE_Y)
             curtain.visibility = if (visible) View.VISIBLE else View.INVISIBLE
             curtain.alpha = if (visible) 1f else 0f
             curtain.scaleY = 1f
@@ -373,6 +451,7 @@ class ReviseActivity : AppCompatActivity() {
     }
 
     private fun clearCurrentBitmap() {
+        binding.ivReviseThumb.tag = null
         binding.ivReviseThumb.setImageDrawable(null)
         val old = currentBitmap
         currentBitmap = null
@@ -401,6 +480,8 @@ class ReviseActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        cancelPeekTimer()
+        uiHandler.removeCallbacksAndMessages(null)
         imageExecutor.shutdownNow()
         clearCurrentBitmap()
         super.onDestroy()
@@ -411,6 +492,12 @@ class ReviseActivity : AppCompatActivity() {
         const val EXTRA_SUBJECT_ID = "extra_revise_subject_id"
         const val EXTRA_CHAPTER_ID = "extra_revise_chapter_id"
         const val EXTRA_UNSOLVED_ONLY = "extra_revise_unsolved_only"
+
+        private const val PEEK_HOLD_DELAY_MS = 120L
+        private const val STATE_REMAINING_IDS = "state_revise_remaining_ids"
+        private const val STATE_MASTERED_COUNT = "state_revise_mastered_count"
+        private const val STATE_TOTAL_COUNT = "state_revise_total_count"
+        private const val STATE_ANSWER_REVEALED = "state_revise_answer_revealed"
 
         fun createIntent(
             context: Context,
