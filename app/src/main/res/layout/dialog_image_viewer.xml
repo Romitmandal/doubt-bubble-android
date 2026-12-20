@@ -19,7 +19,7 @@
         android:layout_height="match_parent"
         android:contentDescription="Captured question screenshot"
         android:paddingTop="64dp"
-        android:paddingBottom="80dp" />
+        android:paddingBottom="96dp" />
 
     <!-- Top Dark-Glass Chrome Bar -->
     <LinearLayout
@@ -70,44 +70,74 @@
             android:background="@color/viewer_chrome_divider" />
     </LinearLayout>
 
-    <!-- Bottom Floating Hint & Dark-Glass Share Pill -->
+    <!-- Bottom Floating Hint & Dark-Glass Action Pill Row -->
     <LinearLayout
         android:id="@+id/viewerChromeBottom"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
+        android:background="@color/viewer_chrome_bg"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
         android:paddingHorizontal="@dimen/space_4"
-        android:paddingVertical="@dimen/space_4">
+        android:paddingTop="8dp"
+        android:paddingBottom="12dp">
 
         <TextView
-            android:layout_width="0dp"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="@dimen/space_3"
-            android:layout_weight="1"
+            android:layout_marginBottom="6dp"
             android:ellipsize="end"
             android:maxLines="1"
             android:text="@string/viewer_zoom_hint"
             android:textColor="@color/viewer_text_secondary"
-            android:textSize="12sp" />
+            android:textSize="11.5sp" />
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnViewerShare"
-            style="@style/Widget.Material3.Button.OutlinedButton"
+        <LinearLayout
             android:layout_width="wrap_content"
-            android:layout_height="48dp"
-            android:minHeight="48dp"
-            android:paddingHorizontal="20dp"
-            android:text="Share"
-            android:textColor="@color/viewer_text_primary"
-            android:textSize="13.5sp"
-            app:backgroundTint="@color/viewer_chrome_bg"
-            app:cornerRadius="999dp"
-            app:icon="@drawable/ic_share"
-            app:iconSize="18dp"
-            app:iconTint="@color/primary"
-            app:strokeColor="@color/overlay_glass_stroke"
-            app:strokeWidth="1dp" />
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageButton
+                android:id="@+id/btnViewerRotate"
+                android:layout_width="@dimen/touch_target_min"
+                android:layout_height="@dimen/touch_target_min"
+                android:layout_marginEnd="10dp"
+                android:background="@drawable/bg_viewer_pill_glass"
+                android:contentDescription="Rotate screenshot 90 degrees"
+                android:padding="12dp"
+                android:src="@drawable/ic_rotate_right"
+                app:tint="@color/viewer_text_primary" />
+
+            <ImageButton
+                android:id="@+id/btnViewerEdit"
+                android:layout_width="@dimen/touch_target_min"
+                android:layout_height="@dimen/touch_target_min"
+                android:layout_marginEnd="10dp"
+                android:background="@drawable/bg_viewer_pill_glass"
+                android:contentDescription="Edit doubt note"
+                android:padding="12dp"
+                android:src="@drawable/ic_edit"
+                app:tint="@color/viewer_text_primary" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnViewerShare"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:minHeight="48dp"
+                android:paddingHorizontal="20dp"
+                android:text="Share"
+                android:textColor="@color/viewer_text_primary"
+                android:textSize="13.5sp"
+                app:backgroundTint="@color/viewer_chrome_bg"
+                app:cornerRadius="999dp"
+                app:icon="@drawable/ic_share"
+                app:iconSize="18dp"
+                app:iconTint="@color/primary"
+                app:strokeColor="@color/overlay_glass_stroke"
+                app:strokeWidth="1dp" />
+        </LinearLayout>
     </LinearLayout>
 </FrameLayout>

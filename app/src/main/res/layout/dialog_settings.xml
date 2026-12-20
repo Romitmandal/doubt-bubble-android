@@ -202,5 +202,23 @@
             app:iconTint="@color/primary"
             app:strokeColor="@color/card_stroke" />
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnSettingsGestureGuide"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="start|center_vertical"
+            android:minHeight="48dp"
+            android:paddingHorizontal="14dp"
+            android:text="Gesture Guide"
+            android:textColor="@color/text_primary"
+            app:cornerRadius="@dimen/radius_md"
+            app:icon="@drawable/ic_help"
+            app:iconPadding="12dp"
+            app:iconSize="18dp"
+            app:iconTint="@color/primary"
+            app:strokeColor="@color/card_stroke" />
+
     </LinearLayout>
 </ScrollView>
