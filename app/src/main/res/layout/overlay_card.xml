@@ -76,53 +76,57 @@
                 android:id="@+id/btnQuick30m"
                 style="@style/Widget.Material3.Button.TonalButton"
                 android:layout_width="wrap_content"
-                android:layout_height="28dp"
+                android:layout_height="30dp"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:minWidth="0dp"
                 android:minHeight="0dp"
                 android:paddingHorizontal="10dp"
                 android:text="+30m"
+                android:textColor="@color/on_primary_container"
                 android:textSize="11sp"
-                app:cornerRadius="8dp" />
+                app:backgroundTint="@color/primary_container"
+                app:cornerRadius="999dp" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnQuick1h"
                 style="@style/Widget.Material3.Button.TonalButton"
                 android:layout_width="wrap_content"
-                android:layout_height="28dp"
-                android:layout_marginStart="4dp"
+                android:layout_height="30dp"
+                android:layout_marginStart="5dp"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:minWidth="0dp"
                 android:minHeight="0dp"
                 android:paddingHorizontal="10dp"
                 android:text="+1h"
+                android:textColor="@color/on_primary_container"
                 android:textSize="11sp"
-                app:cornerRadius="8dp" />
+                app:backgroundTint="@color/primary_container"
+                app:cornerRadius="999dp" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnQuickDial"
-                style="@style/Widget.Material3.Button.OutlinedButton"
+                style="@style/Widget.Material3.Button.TonalButton"
                 android:layout_width="wrap_content"
-                android:layout_height="28dp"
-                android:layout_marginStart="4dp"
+                android:layout_height="30dp"
+                android:layout_marginStart="5dp"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:minWidth="0dp"
                 android:minHeight="0dp"
                 android:paddingHorizontal="10dp"
                 android:text="Custom Dial"
-                android:textColor="@color/dial_orange"
+                android:textColor="@color/category_or_text"
                 android:textSize="11sp"
-                app:cornerRadius="8dp"
-                app:strokeColor="@color/dial_orange" />
+                app:backgroundTint="@color/category_or_bg"
+                app:cornerRadius="999dp" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnQuickSkip"
                 style="@style/Widget.Material3.Button.TextButton"
                 android:layout_width="wrap_content"
-                android:layout_height="28dp"
+                android:layout_height="30dp"
                 android:layout_marginStart="4dp"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
@@ -204,15 +208,17 @@
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnMiniSave"
                 android:layout_width="wrap_content"
-                android:layout_height="34dp"
+                android:layout_height="36dp"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:minWidth="0dp"
                 android:minHeight="0dp"
-                android:paddingHorizontal="10dp"
+                android:paddingHorizontal="12dp"
                 android:text="@string/btn_save"
+                android:textColor="@color/on_primary"
                 android:textSize="12sp"
-                app:cornerRadius="10dp" />
+                app:backgroundTint="@color/primary"
+                app:cornerRadius="999dp" />
 
             <ImageButton
                 android:id="@+id/btnMiniExpand"
@@ -313,35 +319,43 @@
             android:id="@+id/btnCancel"
             style="@style/Widget.Material3.Button.TextButton"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="38dp"
             android:insetTop="0dp"
             android:insetBottom="0dp"
             android:minHeight="0dp"
             android:text="@string/btn_cancel"
-            android:textSize="13sp" />
+            android:textColor="@color/text_secondary"
+            android:textSize="13sp"
+            app:cornerRadius="999dp" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnClear"
-            style="@style/Widget.Material3.Button.OutlinedButton"
+            style="@style/Widget.Material3.Button.TonalButton"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="38dp"
             android:layout_marginStart="6dp"
             android:insetTop="0dp"
             android:insetBottom="0dp"
             android:minHeight="0dp"
             android:text="@string/btn_clear"
-            android:textSize="13sp" />
+            android:textColor="@color/text_primary"
+            android:textSize="13sp"
+            app:backgroundTint="@color/surface_container_high"
+            app:cornerRadius="999dp" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnSave"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="38dp"
             android:layout_marginStart="8dp"
             android:insetTop="0dp"
             android:insetBottom="0dp"
             android:minHeight="0dp"
             android:text="@string/btn_save"
-            android:textSize="13sp" />
+            android:textColor="@color/on_primary"
+            android:textSize="13sp"
+            app:backgroundTint="@color/primary"
+            app:cornerRadius="999dp" />
     </LinearLayout>
 
 </LinearLayout>

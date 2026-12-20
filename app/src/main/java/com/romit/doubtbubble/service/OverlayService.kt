@@ -118,6 +118,15 @@ class OverlayService : Service() {
     private var lastCapturePrefix: String = ""
     private var lastCaptureSection: String = ""
     private var lastCaptureQNum: String = ""
+    private var lastAppliedThemeMode: SessionPrefs.ThemeMode = SessionPrefs.ThemeMode.SYSTEM
+
+    private val sessionPrefsThemeListener: () -> Unit = {
+        val currentMode = sessionPrefs.themeMode
+        if (currentMode != lastAppliedThemeMode) {
+            lastAppliedThemeMode = currentMode
+            applyCardThemeColors()
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -141,6 +150,8 @@ class OverlayService : Service() {
         }
 
         startForegroundCompat(includeMediaProjection = false)
+        lastAppliedThemeMode = sessionPrefs.themeMode
+        sessionPrefs.addListener(sessionPrefsThemeListener)
         initOverlayViews()
         showBubble()
 
@@ -220,6 +231,7 @@ class OverlayService : Service() {
         hideActionPill()
         dismissRadialArcMenu()
         screenCaptureHelper.updateDisplaySize()
+        applyCardThemeColors()
 
         if (isBubbleAttached) {
             snapAnimator?.cancel()
@@ -239,6 +251,7 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        sessionPrefs.removeListener(sessionPrefsThemeListener)
         snapAnimator?.cancel()
         cancelPendingArcHold()
         clearPendingFocusListener()
@@ -342,7 +355,7 @@ class OverlayService : Service() {
 
     @SuppressLint("ClickableViewAccessibility")
     private fun initOverlayViews() {
-        val themedContext = ContextThemeWrapper(this, R.style.Theme_DoubtBubble)
+        val themedContext = ContextThemeWrapper(sessionPrefs.createThemedContext(this), R.style.Theme_DoubtBubble)
         val inflater = LayoutInflater.from(themedContext)
 
         bubbleBinding = OverlayBubbleBinding.inflate(inflater)
@@ -1876,6 +1889,62 @@ class OverlayService : Service() {
         if (content.isNotEmpty()) cardBinding.etDoubt.setText(content)
     }
 
+    private fun applyCardThemeColors() {
+        if (!::cardBinding.isInitialized) return
+        val themedCtx = ContextThemeWrapper(sessionPrefs.createThemedContext(this), R.style.Theme_DoubtBubble)
+        val textPrimary = ContextCompat.getColor(themedCtx, R.color.text_primary)
+        val textSecondary = ContextCompat.getColor(themedCtx, R.color.text_secondary)
+        val primary = ContextCompat.getColor(themedCtx, R.color.primary)
+        val onPrimary = ContextCompat.getColor(themedCtx, R.color.on_primary)
+        val primaryContainer = ContextCompat.getColorStateList(themedCtx, R.color.primary_container)
+        val onPrimaryContainer = ContextCompat.getColor(themedCtx, R.color.on_primary_container)
+        val secondaryTint = ContextCompat.getColorStateList(themedCtx, R.color.text_secondary)
+        val primaryTint = ContextCompat.getColorStateList(themedCtx, R.color.primary)
+        val onPrimaryContainerTint = ContextCompat.getColorStateList(themedCtx, R.color.on_primary_container)
+        val danger = ContextCompat.getColor(themedCtx, R.color.danger)
+        val categoryOrBg = ContextCompat.getColorStateList(themedCtx, R.color.category_or_bg)
+        val categoryOrText = ContextCompat.getColor(themedCtx, R.color.category_or_text)
+        val surfaceHigh = ContextCompat.getColorStateList(themedCtx, R.color.surface_container_high)
+
+        cardBinding.cardRoot.background = ContextCompat.getDrawable(themedCtx, R.drawable.bg_overlay_card)
+        cardBinding.tvCardHeader.setTextColor(textPrimary)
+        cardBinding.btnMiniBar.imageTintList = secondaryTint
+        cardBinding.btnMinimize.imageTintList = secondaryTint
+
+        cardBinding.etTitle.background = ContextCompat.getDrawable(themedCtx, R.drawable.bg_input_box)
+        cardBinding.etTitle.setTextColor(textPrimary)
+        cardBinding.etTitle.setHintTextColor(textSecondary)
+
+        cardBinding.etDoubt.background = ContextCompat.getDrawable(themedCtx, R.drawable.bg_input_box)
+        cardBinding.etDoubt.setTextColor(textPrimary)
+        cardBinding.etDoubt.setHintTextColor(textSecondary)
+
+        cardBinding.btnMiniSave.backgroundTintList = primaryTint
+        cardBinding.btnMiniSave.setTextColor(onPrimary)
+        cardBinding.btnMiniExpand.background = ContextCompat.getDrawable(themedCtx, R.drawable.bg_rail_btn)
+        cardBinding.btnMiniExpand.imageTintList = onPrimaryContainerTint
+        cardBinding.btnMiniClose.imageTintList = secondaryTint
+
+        cardBinding.btnQuick30m.backgroundTintList = primaryContainer
+        cardBinding.btnQuick30m.setTextColor(onPrimaryContainer)
+        cardBinding.btnQuick1h.backgroundTintList = primaryContainer
+        cardBinding.btnQuick1h.setTextColor(onPrimaryContainer)
+        cardBinding.btnQuickDial.backgroundTintList = categoryOrBg
+        cardBinding.btnQuickDial.setTextColor(categoryOrText)
+        cardBinding.btnQuickSkip.setTextColor(textSecondary)
+
+        cardBinding.layoutSessionStrip.background = ContextCompat.getDrawable(themedCtx, R.drawable.bg_icon_tile_amber)
+        cardBinding.tvSessionStripText.setTextColor(textPrimary)
+        cardBinding.btnSessionReset.setTextColor(danger)
+        cardBinding.btnSessionEdit.setTextColor(primary)
+
+        cardBinding.btnCancel.setTextColor(textSecondary)
+        cardBinding.btnClear.backgroundTintList = surfaceHigh
+        cardBinding.btnClear.setTextColor(textPrimary)
+        cardBinding.btnSave.backgroundTintList = primaryTint
+        cardBinding.btnSave.setTextColor(onPrimary)
+    }
+
     private fun clearCardFields() {
         cardBinding.etTitle.setText("")
         cardBinding.etDoubt.setText("")
@@ -1886,7 +1955,7 @@ class OverlayService : Service() {
         val title = cardBinding.etTitle.text?.toString().orEmpty()
         val content = cardBinding.etDoubt.text?.toString().orEmpty()
         if (title.isBlank() && content.isBlank()) {
-            Toast.makeText(this, "Enter or dictate a doubt first", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Enter a doubt first", Toast.LENGTH_SHORT).show()
             return
         }
 

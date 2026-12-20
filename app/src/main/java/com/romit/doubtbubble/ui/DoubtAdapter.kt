@@ -79,6 +79,7 @@ class DoubtAdapter(
     private var latestFlatItems: List<DoubtItem> = emptyList()
     private var isFlatMode = false
     private val collapsedSectionKeys = mutableSetOf<String>()
+    private val openActionMenuKeys = mutableSetOf<String>()
     private var selectionMode = false
     private var selectedIds: Set<String> = emptySet()
 
@@ -313,11 +314,18 @@ class DoubtAdapter(
         private val binding: ItemSessionHeaderBinding
     ) : RecyclerView.ViewHolder(binding.root) {
 
+        private var boundSectionKey: String? = null
+
         fun bind(row: Row.SessionHeader) {
             MotionTokens.cancelAllSprings(binding.root)
+            MotionTokens.cancelAllSprings(binding.layoutSessionActionsExpanded)
+            MotionTokens.cancelAllSprings(binding.layoutSessionInfo)
+            MotionTokens.cancelAllSprings(binding.btnSessionActionToggle)
             binding.root.translationY = 0f
             binding.root.alpha = 1f
+            val ctx = binding.root.context
             val session = row.session
+            boundSectionKey = session.sectionKey
             val count = session.doubts.size
             val orCount = session.doubts.count { it.category == DoubtItem.CATEGORY_SKIPPED_OR }
             val doubtCount = session.doubts.count { it.category == DoubtItem.CATEGORY_DOUBT }
@@ -325,12 +333,15 @@ class DoubtAdapter(
             val resolved = session.doubts.count { it.isEffectivelySolved }
             val countLabel = if (count == 1) "1 item" else "$count items"
 
-            binding.tvSessionEmoji.text = when {
-                session.isGeneral -> "📂"
-                session.isQuickFallback -> "⚡"
-                session.isCustom -> "🏷"
-                else -> "⏱"
+            val (iconRes, iconTintRes, tileBgRes) = when {
+                session.isGeneral -> Triple(R.drawable.ic_folder, R.color.text_secondary, R.color.surface_container_high)
+                session.isQuickFallback -> Triple(R.drawable.ic_bolt, R.color.dial_orange, R.color.session_strip_bg)
+                session.isCustom -> Triple(R.drawable.ic_tag, R.color.vault_accent, R.color.vault_container)
+                else -> Triple(R.drawable.ic_timer, R.color.primary, R.color.primary_container)
             }
+            binding.ivSessionIcon.setImageResource(iconRes)
+            binding.ivSessionIcon.imageTintList = ContextCompat.getColorStateList(ctx, iconTintRes)
+            binding.layoutSessionIconTile.backgroundTintList = ContextCompat.getColorStateList(ctx, tileBgRes)
             binding.tvSessionTitle.text = session.title
 
             val summaryParts = mutableListOf<String>()
@@ -351,18 +362,116 @@ class DoubtAdapter(
 
             binding.ivSessionChevron.rotation = if (row.isExpanded) 180f else 0f
 
+            // Restore action menu state immediately without spurious animation on bind/recycle
+            val isMenuOpen = openActionMenuKeys.contains(session.sectionKey)
+            applyActionMenuState(isMenuOpen, animate = false)
+
+            binding.btnShareAllSession.tooltipText = ctx.getString(R.string.share_all)
+            binding.btnCopySession.tooltipText = ctx.getString(R.string.copy_all)
+            binding.btnSessionMore.tooltipText = "More options"
+
+            binding.btnSessionActionToggle.setOnClickListener {
+                val nowOpen = if (openActionMenuKeys.contains(session.sectionKey)) {
+                    openActionMenuKeys.remove(session.sectionKey)
+                    false
+                } else {
+                    openActionMenuKeys.add(session.sectionKey)
+                    true
+                }
+                it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                applyActionMenuState(nowOpen, animate = true)
+            }
+
             binding.cardSessionHeader.setOnClickListener {
+                if (openActionMenuKeys.remove(session.sectionKey)) {
+                    applyActionMenuState(open = false, animate = true)
+                }
                 MotionTokens.springRotate(binding.ivSessionChevron, if (row.isExpanded) 0f else 180f)
                 toggleSection(session.sectionKey)
             }
             binding.btnShareAllSession.setOnClickListener {
+                openActionMenuKeys.remove(session.sectionKey)
+                applyActionMenuState(open = false, animate = true)
                 onShareAllSession(session)
             }
             binding.btnCopySession.setOnClickListener {
+                openActionMenuKeys.remove(session.sectionKey)
+                applyActionMenuState(open = false, animate = true)
                 onCopySession(session)
             }
             binding.btnSessionMore.setOnClickListener { anchor ->
                 onSessionMoreClick(anchor, session)
+            }
+        }
+
+        private fun applyActionMenuState(open: Boolean, animate: Boolean) {
+            val actions = binding.layoutSessionActionsExpanded
+            val info = binding.layoutSessionInfo
+            val toggle = binding.btnSessionActionToggle
+            val ctx = binding.root.context
+            val density = ctx.resources.displayMetrics.density
+            val slideDist = 28f * density
+            val currentKey = boundSectionKey
+
+            MotionTokens.cancelAllSprings(actions)
+            MotionTokens.cancelAllSprings(info)
+            MotionTokens.cancelAllSprings(toggle)
+
+            toggle.setImageResource(if (open) R.drawable.ic_close else R.drawable.ic_more_horiz)
+            toggle.imageTintList = ContextCompat.getColorStateList(
+                ctx,
+                if (open) R.color.primary else R.color.text_secondary
+            )
+            toggle.contentDescription = if (open) "Close session actions" else "Session actions"
+
+            val shouldAnimate = animate && !MotionTokens.isReducedMotion(ctx)
+            if (open) {
+                actions.visibility = View.VISIBLE
+                if (shouldAnimate) {
+                    actions.alpha = 0f
+                    actions.translationX = slideDist
+                    MotionTokens.springTo(
+                        view = actions,
+                        property = androidx.dynamicanimation.animation.DynamicAnimation.TRANSLATION_X,
+                        finalValue = 0f,
+                        stiffness = MotionTokens.SNAPPY_STIFFNESS,
+                        dampingRatio = MotionTokens.SNAPPY_DAMPING
+                    )
+                    MotionTokens.springFade(actions, 1f)
+                    MotionTokens.springFade(info, 0.12f)
+                    toggle.rotation = -90f
+                    MotionTokens.springRotate(toggle, 0f)
+                } else {
+                    actions.alpha = 1f
+                    actions.translationX = 0f
+                    info.alpha = 0.12f
+                    toggle.rotation = 0f
+                }
+            } else {
+                if (shouldAnimate && actions.visibility == View.VISIBLE) {
+                    MotionTokens.springFade(info, 1f)
+                    MotionTokens.springTo(
+                        view = actions,
+                        property = androidx.dynamicanimation.animation.DynamicAnimation.TRANSLATION_X,
+                        finalValue = slideDist,
+                        stiffness = MotionTokens.SNAPPY_STIFFNESS,
+                        dampingRatio = MotionTokens.EFFECTS_DAMPING
+                    )
+                    MotionTokens.springFade(actions, 0f) {
+                        if (boundSectionKey == currentKey && (currentKey == null || !openActionMenuKeys.contains(currentKey))) {
+                            actions.visibility = View.GONE
+                            actions.translationX = 0f
+                        }
+                    }
+                    toggle.rotation = 90f
+                    MotionTokens.springRotate(toggle, 0f)
+                } else {
+                    actions.visibility = View.GONE
+                    actions.alpha = 0f
+                    actions.translationX = 0f
+                    info.alpha = 1f
+                    toggle.rotation = 0f
+                }
             }
         }
     }

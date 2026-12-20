@@ -24,8 +24,8 @@
     <string name="btn_clear">Clear</string>
     <string name="btn_cancel">Cancel</string>
     <string name="hint_title">Title (optional, auto Doubt #N)</string>
-    <string name="hint_doubt">Type or dictate doubt…</string>
-    <string name="hint_doubt_mini">Speak or type doubt…</string>
+    <string name="hint_doubt">Type your doubt…</string>
+    <string name="hint_doubt_mini">Type a quick doubt…</string>
     <string name="hint_session_prefix">Session prefix (e.g. Maths SP-1)</string>
     <string name="filter_all">All</string>
     <string name="filter_skipped_or">Skipped (OR)</string>
@@ -33,7 +33,11 @@
     <string name="filter_solved">Solved</string>
     <string name="enable_capture">Enable Capture</string>
     <string name="viewer_zoom_hint">Pinch to zoom • Double-tap reset</string>
-    <string name="settings_section_prompt">SESSION PROMPT</string>
+    <string name="settings_section_appearance">APPEARANCE</string>
+    <string name="settings_section_prompt">SESSION PREFERENCES</string>
+    <string name="settings_section_behaviour">APP BEHAVIOUR</string>
+    <string name="settings_section_storage">DATA &amp; STORAGE</string>
+    <string name="settings_section_device">DEVICE &amp; HELP</string>
     <string name="settings_section_cleanup">CLEANUP &amp; SAFETY</string>
     <string name="settings_section_tools">TOOLS</string>
     <string name="notification_channel_name">Floating Doubt Bubble</string>

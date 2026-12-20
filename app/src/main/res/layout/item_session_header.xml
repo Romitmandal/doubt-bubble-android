@@ -4,7 +4,7 @@
     android:id="@+id/cardSessionHeader"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginTop="4dp"
+    android:layout_marginTop="6dp"
     android:layout_marginBottom="8dp"
     android:clickable="true"
     android:focusable="true"
@@ -13,130 +13,141 @@
     app:cardElevation="0dp"
     app:rippleColor="@color/ripple_subtle"
     app:strokeColor="@color/card_stroke"
-    app:strokeWidth="@dimen/stroke_hairline">
+    app:strokeWidth="0dp">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:paddingTop="@dimen/space_3"
-        android:paddingBottom="2dp">
+        android:gravity="center_vertical"
+        android:minHeight="62dp"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingTop="7dp"
+        android:paddingEnd="4dp"
+        android:paddingBottom="7dp">
 
-        <!-- Row 1: Icon + Session Title + Chevron (Full width so labels never clip) -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="14dp"
-            android:paddingBottom="8dp">
-
-            <FrameLayout
-                android:layout_width="30dp"
-                android:layout_height="30dp"
-                android:background="@drawable/bg_session_icon_tile">
-
-                <TextView
-                    android:id="@+id/tvSessionEmoji"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="center"
-                    android:text="⏱"
-                    android:textSize="13sp" />
-            </FrameLayout>
-
-            <TextView
-                android:id="@+id/tvSessionTitle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
-                android:layout_weight="1"
-                android:ellipsize="end"
-                android:maxLines="2"
-                android:textColor="@color/text_primary"
-                android:textSize="14sp"
-                android:textStyle="bold" />
+        <!-- Leading Vector Icon Tile -->
+        <FrameLayout
+            android:id="@+id/layoutSessionIconTile"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:background="@drawable/bg_session_icon_tile">
 
             <ImageView
-                android:id="@+id/ivSessionChevron"
-                android:layout_width="24dp"
-                android:layout_height="24dp"
-                android:layout_marginStart="8dp"
-                android:contentDescription="Expand or collapse section"
-                android:src="@drawable/ic_chevron_down"
-                app:tint="@color/text_secondary" />
-        </LinearLayout>
+                android:id="@+id/ivSessionIcon"
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:layout_gravity="center"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_timer"
+                app:tint="@color/primary" />
+        </FrameLayout>
 
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:layout_marginHorizontal="14dp"
-            android:background="@color/divider_subtle" />
-
-        <!-- Row 2: Summary breakdown -->
-        <TextView
-            android:id="@+id/tvSessionMeta"
-            android:layout_width="match_parent"
+        <!-- Fixed-Height Center Zone: Info OR Right-to-Left Revealed Actions -->
+        <FrameLayout
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:ellipsize="end"
-            android:maxLines="2"
-            android:paddingHorizontal="14dp"
-            android:paddingBottom="2dp"
-            android:textColor="@color/text_tertiary"
-            android:textSize="12sp" />
+            android:layout_marginStart="11dp"
+            android:layout_weight="1"
+            android:clipChildren="true"
+            android:minHeight="48dp">
 
-        <!-- Row 3: Clean Action Row (Share All, Copy All, ⋮ Menu — 48dp touch targets) -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:gravity="end|center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="8dp"
-            android:paddingEnd="4dp">
+            <!-- Title + Compact Inline Meta -->
+            <LinearLayout
+                android:id="@+id/layoutSessionInfo"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_vertical"
+                android:orientation="vertical"
+                android:paddingEnd="4dp">
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnShareAllSession"
-                style="@style/Widget.Material3.Button.TextButton"
+                <TextView
+                    android:id="@+id/tvSessionTitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="@color/text_primary"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvSessionMeta"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="1dp"
+                    android:ellipsize="end"
+                    android:fontFeatureSettings="tnum"
+                    android:maxLines="1"
+                    android:textColor="@color/text_tertiary"
+                    android:textSize="11.5sp" />
+            </LinearLayout>
+
+            <!-- Compact Expandable Action Pill (slides in right-to-left, zero height growth) -->
+            <LinearLayout
+                android:id="@+id/layoutSessionActionsExpanded"
                 android:layout_width="wrap_content"
-                android:layout_height="48dp"
-                android:insetTop="8dp"
-                android:insetBottom="8dp"
-                android:minWidth="48dp"
-                android:minHeight="48dp"
-                android:paddingHorizontal="8dp"
-                android:text="@string/share_all"
-                android:textColor="@color/primary"
-                android:textSize="12sp"
-                app:icon="@drawable/ic_share"
-                app:iconSize="14dp"
-                app:iconTint="@color/primary" />
+                android:layout_height="44dp"
+                android:layout_gravity="end|center_vertical"
+                android:background="@drawable/bg_session_action_bar"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="2dp"
+                android:visibility="gone">
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnCopySession"
-                style="@style/Widget.Material3.Button.TextButton"
-                android:layout_width="wrap_content"
-                android:layout_height="48dp"
-                android:insetTop="8dp"
-                android:insetBottom="8dp"
-                android:minWidth="48dp"
-                android:minHeight="48dp"
-                android:paddingHorizontal="8dp"
-                android:text="@string/copy_all"
-                android:textColor="@color/primary"
-                android:textSize="12sp"
-                app:icon="@drawable/ic_copy"
-                app:iconSize="14dp"
-                app:iconTint="@color/primary" />
+                <ImageButton
+                    android:id="@+id/btnShareAllSession"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/share_all"
+                    android:padding="12dp"
+                    android:src="@drawable/ic_share"
+                    app:tint="@color/primary" />
 
-            <ImageButton
-                android:id="@+id/btnSessionMore"
-                android:layout_width="@dimen/touch_target_min"
-                android:layout_height="@dimen/touch_target_min"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="More session actions"
-                android:padding="12dp"
-                android:src="@drawable/ic_more_vert"
-                app:tint="@color/text_secondary" />
-        </LinearLayout>
+                <ImageButton
+                    android:id="@+id/btnCopySession"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/copy_all"
+                    android:padding="12dp"
+                    android:src="@drawable/ic_copy"
+                    app:tint="@color/primary" />
+
+                <ImageButton
+                    android:id="@+id/btnSessionMore"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="More session actions"
+                    android:padding="12dp"
+                    android:src="@drawable/ic_more_vert"
+                    app:tint="@color/text_secondary" />
+            </LinearLayout>
+        </FrameLayout>
+
+        <!-- Single Compact Action Toggle Icon -->
+        <ImageButton
+            android:id="@+id/btnSessionActionToggle"
+            android:layout_width="44dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Session actions"
+            android:padding="11dp"
+            android:src="@drawable/ic_more_horiz"
+            app:tint="@color/text_secondary" />
+
+        <!-- Collapse / Expand Chevron -->
+        <ImageView
+            android:id="@+id/ivSessionChevron"
+            android:layout_width="28dp"
+            android:layout_height="48dp"
+            android:layout_marginEnd="6dp"
+            android:contentDescription="Expand or collapse section"
+            android:padding="4dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_chevron_down"
+            app:tint="@color/text_tertiary" />
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>

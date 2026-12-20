@@ -1,11 +1,13 @@
 package com.romit.doubtbubble.ui
 
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.PopupMenu
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
@@ -89,7 +91,7 @@ class VaultAdapter(
                 subject.colorHex,
                 ContextCompat.getColor(binding.root.context, R.color.primary)
             )
-            binding.vSubjectAccentBar.setBackgroundColor(accentColor)
+            binding.vSubjectAccentBar.backgroundTintList = ColorStateList.valueOf(accentColor)
             binding.tvSubjectName.text = subject.name
             val chLabel = if (row.chapterCount == 1) "1 chapter" else "${row.chapterCount} chapters"
             val itemLabel = if (row.totalCount == 1) "1 item" else "${row.totalCount} items"
@@ -158,6 +160,8 @@ class VaultAdapter(
                 ContextCompat.getColor(binding.root.context, R.color.vault_accent)
             )
             binding.ivChapterIcon.setColorFilter(accentColor)
+            binding.layoutChapterIconTile.backgroundTintList =
+                ColorStateList.valueOf(ColorUtils.setAlphaComponent(accentColor, 38))
             binding.tvChapterName.text = chapter.name
 
             val parts = mutableListOf<String>()

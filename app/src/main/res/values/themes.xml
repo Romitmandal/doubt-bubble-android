@@ -100,11 +100,11 @@
     <style name="Widget.DoubtBubble.Chip.Filter" parent="Widget.Material3.Chip.Filter">
         <item name="chipBackgroundColor">@color/chip_filter_bg</item>
         <item name="chipStrokeColor">@color/chip_filter_stroke</item>
-        <item name="chipStrokeWidth">1dp</item>
+        <item name="chipStrokeWidth">0dp</item>
         <item name="android:textColor">@color/chip_filter_text</item>
         <item name="checkedIconTint">@color/on_primary_container</item>
-        <item name="chipCornerRadius">10dp</item>
-        <item name="chipMinHeight">36dp</item>
+        <item name="chipCornerRadius">999dp</item>
+        <item name="chipMinHeight">34dp</item>
         <item name="ensureMinTouchTargetSize">true</item>
         <item name="chipMinTouchTargetSize">48dp</item>
     </style>

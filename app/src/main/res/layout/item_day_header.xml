@@ -5,20 +5,20 @@
     android:gravity="center_vertical"
     android:orientation="horizontal"
     android:paddingTop="@dimen/space_4"
-    android:paddingBottom="@dimen/space_2">
+    android:paddingBottom="6dp">
 
     <TextView
         android:id="@+id/tvDayTitle"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:background="@drawable/bg_day_pill"
         android:ellipsize="end"
-        android:letterSpacing="0.02"
+        android:fontFeatureSettings="tnum"
+        android:letterSpacing="0.01"
         android:maxLines="1"
-        android:paddingHorizontal="12dp"
-        android:paddingVertical="5dp"
-        android:textColor="@color/text_primary"
-        android:textSize="12sp"
+        android:paddingStart="4dp"
+        android:paddingVertical="3dp"
+        android:textColor="@color/text_secondary"
+        android:textSize="12.5sp"
         android:textStyle="bold" />
 
     <View
@@ -33,7 +33,9 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:ellipsize="end"
+        android:fontFeatureSettings="tnum"
         android:maxLines="1"
+        android:paddingEnd="4dp"
         android:textColor="@color/text_tertiary"
-        android:textSize="12sp" />
+        android:textSize="11.5sp" />
 </LinearLayout>

@@ -11,7 +11,7 @@
     app:cardElevation="0dp"
     app:rippleColor="@color/ripple_subtle"
     app:strokeColor="@color/card_stroke"
-    app:strokeWidth="@dimen/stroke_hairline">
+    app:strokeWidth="0.75dp">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -23,14 +23,15 @@
         android:paddingEnd="4dp">
 
         <FrameLayout
+            android:id="@+id/layoutChapterIconTile"
             android:layout_width="38dp"
             android:layout_height="38dp"
-            android:background="@drawable/bg_vault_badge">
+            android:background="@drawable/bg_settings_icon_tile">
 
             <ImageView
                 android:id="@+id/ivChapterIcon"
-                android:layout_width="20dp"
-                android:layout_height="20dp"
+                android:layout_width="19dp"
+                android:layout_height="19dp"
                 android:layout_gravity="center"
                 android:importantForAccessibility="no"
                 android:src="@drawable/ic_folder"
@@ -62,15 +63,16 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
                 android:ellipsize="end"
+                android:fontFeatureSettings="tnum"
                 android:maxLines="1"
-                android:textColor="@color/text_secondary"
+                android:textColor="@color/text_tertiary"
                 android:textSize="12sp" />
         </LinearLayout>
 
         <com.romit.doubtbubble.ui.ProgressRingView
             android:id="@+id/ringChapterProgress"
-            android:layout_width="42dp"
-            android:layout_height="42dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
             android:layout_marginEnd="2dp" />
 
         <ImageButton
@@ -81,6 +83,6 @@
             android:contentDescription="Chapter options"
             android:padding="13dp"
             android:src="@drawable/ic_more_vert"
-            app:tint="@color/text_secondary" />
+            app:tint="@color/text_tertiary" />
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>

@@ -407,7 +407,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val primaryText = ContextCompat.getColor(this, R.color.on_primary_container)
+        val primaryText = ContextCompat.getColor(this, R.color.text_primary)
         val secondaryText = ContextCompat.getColor(this, R.color.text_secondary)
         if (currentTab == MainTab.VAULT) {
             binding.tabRecent.setTextColor(secondaryText)
@@ -811,24 +811,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnSettings.setOnClickListener {
-            SettingsDialog.show(
-                context = this,
-                sessionPrefs = sessionPrefs,
-                getStorageStats = { repository.getStorageStats() },
-                onCleanOrphans = { repository.cleanOrphanCaptureFiles() },
-                onExportRequested = { openExportBackupDialog() },
-                onBatteryCheckRequested = { promptBatteryOptimization(forcePrompt = true) },
-                onAutoDeleteChanged = { days ->
-                    val removed = repository.purgeOldDoubts(days)
-                    if (removed > 0) {
-                        Toast.makeText(
-                            this,
-                            "Cleaned up $removed old doubt(s) (Vaulted items kept safe)",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                }
-            )
+            startActivity(SettingsActivity.createIntent(this))
         }
     }
 
@@ -959,7 +942,7 @@ class MainActivity : AppCompatActivity() {
         currentTab = tab
         positionSegmentIndicator(animate = true)
 
-        val primaryText = ContextCompat.getColor(this, R.color.on_primary_container)
+        val primaryText = ContextCompat.getColor(this, R.color.text_primary)
         val secondaryText = ContextCompat.getColor(this, R.color.text_secondary)
         if (tab == MainTab.RECENT) {
             binding.tabRecent.setTextColor(primaryText)

@@ -2,8 +2,10 @@ package com.romit.doubtbubble.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.os.Handler
 import android.os.Looper
+import androidx.appcompat.app.AppCompatDelegate
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -12,6 +14,17 @@ import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 
 class SessionPrefs private constructor(context: Context) {
+
+    enum class ThemeMode(val key: String, val nightMode: Int) {
+        SYSTEM("system", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM),
+        LIGHT("light", AppCompatDelegate.MODE_NIGHT_NO),
+        DARK("dark", AppCompatDelegate.MODE_NIGHT_YES);
+
+        companion object {
+            fun fromKey(key: String?): ThemeMode =
+                entries.firstOrNull { it.key == key } ?: SYSTEM
+        }
+    }
 
     enum class QuickDuration(val key: String) {
         ASK_EVERY_TIME("ask"),
@@ -72,6 +85,38 @@ class SessionPrefs private constructor(context: Context) {
     }
 
     // --- Settings ---
+
+    var themeMode: ThemeMode
+        get() = ThemeMode.fromKey(prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.key))
+        set(value) {
+            prefs.edit().putString(KEY_THEME_MODE, value.key).apply()
+            applyNightMode(value)
+            notifyListeners()
+        }
+
+    fun applyNightMode(mode: ThemeMode = themeMode) {
+        if (AppCompatDelegate.getDefaultNightMode() != mode.nightMode) {
+            AppCompatDelegate.setDefaultNightMode(mode.nightMode)
+        }
+    }
+
+    /**
+     * Wraps a non-Activity Context (such as OverlayService) so it always resolves
+     * day/night color resources using the user's chosen [themeMode].
+     */
+    fun createThemedContext(base: Context): Context {
+        val mode = themeMode
+        val baseConfig = base.resources.configuration
+        val desiredNight = when (mode) {
+            ThemeMode.LIGHT -> Configuration.UI_MODE_NIGHT_NO
+            ThemeMode.DARK -> Configuration.UI_MODE_NIGHT_YES
+            ThemeMode.SYSTEM -> baseConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        }
+        val config = Configuration(baseConfig).apply {
+            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or desiredNight
+        }
+        return base.createConfigurationContext(config)
+    }
 
     var askForSessionAutomatically: Boolean
         get() = prefs.getBoolean(KEY_ASK_AUTO, true)
@@ -303,6 +348,7 @@ class SessionPrefs private constructor(context: Context) {
         const val QUICK_SECTION_ID_PREFIX = "quick:"
         const val CUSTOM_SECTION_ID_PREFIX = "custom:"
 
+        private const val KEY_THEME_MODE = "setting_theme_mode"
         private const val KEY_ASK_AUTO = "setting_ask_session_auto"
         private const val KEY_QUICK_DURATION = "setting_quick_duration"
         private const val KEY_ASK_CLEAR_AFTER_COPY = "setting_ask_clear_after_copy"

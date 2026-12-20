@@ -1,49 +1,49 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Primary Accent: Calm Academic Cobalt -->
-    <color name="primary">#1D58B8</color>
+    <!-- Primary Accent: Refined Academic Cobalt -->
+    <color name="primary">#1F5FD6</color>
     <color name="on_primary">#FFFFFF</color>
-    <color name="primary_container">#E3EEFF</color>
-    <color name="on_primary_container">#1E40AF</color>
+    <color name="primary_container">#E6EEFD</color>
+    <color name="on_primary_container">#143F94</color>
 
-    <!-- Surface Hierarchy (Warm Scholarly Off-White) -->
-    <color name="surface">#F4F6F9</color>
-    <color name="surface_container_low">#EDF1F6</color>
+    <!-- Surface Hierarchy (Crisp Warm Paper — Intentional Light Mode) -->
+    <color name="surface">#F6F7FA</color>
+    <color name="surface_container_low">#EEF0F5</color>
     <color name="card_surface">#FFFFFF</color>
-    <color name="surface_container_high">#E6EBF2</color>
-    <color name="card_stroke">#DCE3EC</color>
-    <color name="divider_subtle">#E8EDF3</color>
-    <color name="input_bg">#F2F5F9</color>
+    <color name="surface_container_high">#E5E9F0</color>
+    <color name="card_stroke">#E2E7EF</color>
+    <color name="divider_subtle">#EAEEF4</color>
+    <color name="input_bg">#F1F4F8</color>
 
-    <!-- Typography Hierarchy -->
-    <color name="text_primary">#111827</color>
-    <color name="text_secondary">#4B5563</color>
-    <color name="text_tertiary">#5B6472</color>
+    <!-- Typography Hierarchy (WCAG AA/AAA) -->
+    <color name="text_primary">#101828</color>
+    <color name="text_secondary">#475467</color>
+    <color name="text_tertiary">#667085</color>
 
     <!-- Semantic States -->
-    <color name="danger">#B91C1C</color>
-    <color name="danger_container">#FEE2E2</color>
-    <color name="success">#146C43</color>
-    <color name="success_container">#DCF6E8</color>
-    <color name="success_stroke">#9BD9B8</color>
+    <color name="danger">#C62828</color>
+    <color name="danger_container">#FDECEC</color>
+    <color name="success">#147A4B</color>
+    <color name="success_container">#E2F5EB</color>
+    <color name="success_stroke">#A7DFC3</color>
 
-    <!-- Category Badges -->
-    <color name="category_or_bg">#FEF0DC</color>
-    <color name="category_or_stroke">#F5C78E</color>
-    <color name="category_or_text">#9A3412</color>
+    <!-- Category Badges (Soft Tonal — No Harsh Borders) -->
+    <color name="category_or_bg">#FEF2E0</color>
+    <color name="category_or_stroke">#F5D19C</color>
+    <color name="category_or_text">#A14807</color>
 
-    <color name="category_doubt_bg">#E3EEFF</color>
-    <color name="category_doubt_stroke">#B4D0FA</color>
-    <color name="category_doubt_text">#1E40AF</color>
+    <color name="category_doubt_bg">#E6EEFD</color>
+    <color name="category_doubt_stroke">#BFD5FB</color>
+    <color name="category_doubt_text">#1746A2</color>
 
-    <color name="category_note_bg">#DCF4F2</color>
-    <color name="category_note_stroke">#9CD8D2</color>
-    <color name="category_note_text">#0F5954</color>
+    <color name="category_note_bg">#E1F4F2</color>
+    <color name="category_note_stroke">#A6DCD7</color>
+    <color name="category_note_text">#0F635D</color>
 
-    <!-- Legacy / Shared Interactive Tokens -->
-    <color name="chip_bg">#EBF0F7</color>
-    <color name="chip_selected_bg">#1D58B8</color>
-    <color name="ripple_subtle">#1A111827</color>
+    <!-- Shared Interactive Tokens -->
+    <color name="chip_bg">#ECEFF4</color>
+    <color name="chip_selected_bg">#1F5FD6</color>
+    <color name="ripple_subtle">#14101828</color>
     <color name="close_target_bg">#CC1E293B</color>
     <color name="close_target_active">#E6DC2626</color>
     <color name="drag_pill">#CBD5E1</color>
@@ -51,48 +51,60 @@
     <!-- Session Dial & Strip -->
     <color name="dial_orange">#EA7A1F</color>
     <color name="dial_dark_surface">#F20C1016</color>
-    <color name="session_strip_bg">#FFF4E6</color>
-    <color name="session_strip_stroke">#F5C78E</color>
+    <color name="session_strip_bg">#FFF5E8</color>
+    <color name="session_strip_stroke">#F5D19C</color>
 
     <!-- Dark-Glass Floating Overlays (Always Dark for Legibility over Bright Papers) -->
-    <color name="overlay_glass_bg">#E612161E</color>
-    <color name="overlay_glass_stroke">#40D0DAE8</color>
+    <color name="overlay_glass_bg">#E810141C</color>
+    <color name="overlay_glass_stroke">#38D0DAE8</color>
     <color name="overlay_chip_bg">#22E8EEF7</color>
     <color name="overlay_chip_pressed">#3CE8EEF7</color>
-    <color name="overlay_chip_stroke">#33D0DAE8</color>
-    <color name="overlay_text_primary">#ECEFF4</color>
-    <color name="overlay_text_secondary">#B4C0D2</color>
+    <color name="overlay_chip_stroke">#2ED0DAE8</color>
+    <color name="overlay_text_primary">#F0F3F8</color>
+    <color name="overlay_text_secondary">#B0BCCE</color>
 
-    <color name="overlay_or_bg">#33F6BC73</color>
-    <color name="overlay_or_stroke">#73F6BC73</color>
-    <color name="overlay_or_text">#F6BC73</color>
-    <color name="overlay_doubt_bg">#2E76A9FA</color>
-    <color name="overlay_doubt_stroke">#7376A9FA</color>
-    <color name="overlay_doubt_text">#9BC5FF</color>
-    <color name="overlay_success">#63D69A</color>
+    <color name="overlay_or_bg">#33F6B668</color>
+    <color name="overlay_or_stroke">#66F6B668</color>
+    <color name="overlay_or_text">#F6B668</color>
+    <color name="overlay_doubt_bg">#2E6BA4FF</color>
+    <color name="overlay_doubt_stroke">#666BA4FF</color>
+    <color name="overlay_doubt_text">#9BC4FF</color>
+    <color name="overlay_success">#4ED694</color>
     <color name="overlay_ripple">#33FFFFFF</color>
 
     <!-- Fullscreen Image Viewer -->
     <color name="viewer_scrim">#F50A0D12</color>
-    <color name="viewer_chrome_bg">#CC10141C</color>
-    <color name="viewer_chrome_divider">#2EFFFFFF</color>
-    <color name="viewer_text_primary">#ECEFF4</color>
-    <color name="viewer_text_secondary">#A6B1C2</color>
+    <color name="viewer_chrome_bg">#CC0F131B</color>
+    <color name="viewer_chrome_divider">#26FFFFFF</color>
+    <color name="viewer_text_primary">#F0F3F8</color>
+    <color name="viewer_text_secondary">#A3B0C2</color>
 
     <!-- Status Dots -->
-    <color name="status_inactive">#8491A6</color>
+    <color name="status_inactive">#98A2B3</color>
     <color name="status_warn">#EA7A1F</color>
 
     <!-- Vault & Card Swipe Tokens -->
-    <color name="vault_accent">#5B5BD6</color>
-    <color name="vault_container">#EEF0FF</color>
-    <color name="vault_stroke">#C7D2FE</color>
-    <color name="overlay_vault_bg">#33A78BFA</color>
-    <color name="overlay_vault_stroke">#73A78BFA</color>
-    <color name="overlay_vault_text">#C4B5FD</color>
-    <color name="swipe_solve_bg">#146C43</color>
-    <color name="swipe_vault_bg">#4338CA</color>
+    <color name="vault_accent">#5B52D6</color>
+    <color name="vault_container">#EEEDFD</color>
+    <color name="vault_stroke">#CFCBF8</color>
+    <color name="overlay_vault_bg">#33A89BFF</color>
+    <color name="overlay_vault_stroke">#66A89BFF</color>
+    <color name="overlay_vault_text">#C8BFFF</color>
+    <color name="swipe_solve_bg">#147A4B</color>
+    <color name="swipe_vault_bg">#4B42C4</color>
+
+    <!-- Settings Icon Tile Accents -->
+    <color name="settings_tint_blue">#1F5FD6</color>
+    <color name="settings_bg_blue">#E6EEFD</color>
+    <color name="settings_tint_amber">#C2610C</color>
+    <color name="settings_bg_amber">#FEF2E0</color>
+    <color name="settings_tint_violet">#5B52D6</color>
+    <color name="settings_bg_violet">#EEEDFD</color>
+    <color name="settings_tint_teal">#0F6A64</color>
+    <color name="settings_bg_teal">#E1F4F2</color>
+    <color name="settings_tint_green">#147A4B</color>
+    <color name="settings_bg_green">#E2F5EB</color>
 
     <!-- System Chrome -->
-    <color name="system_bar_bg">#F4F6F9</color>
+    <color name="system_bar_bg">#F6F7FA</color>
 </resources>

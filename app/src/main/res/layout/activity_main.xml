@@ -30,8 +30,8 @@
                 android:orientation="horizontal">
 
                 <ImageView
-                    android:layout_width="32dp"
-                    android:layout_height="32dp"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
                     android:contentDescription="@string/app_name"
                     android:src="@drawable/ic_app_icon" />
 
@@ -41,40 +41,40 @@
                     android:layout_marginStart="10dp"
                     android:layout_weight="1"
                     android:ellipsize="end"
-                    android:letterSpacing="-0.02"
+                    android:letterSpacing="-0.025"
                     android:maxLines="1"
                     android:text="@string/app_name"
                     android:textColor="@color/text_primary"
-                    android:textSize="19sp"
+                    android:textSize="20sp"
                     android:textStyle="bold" />
 
                 <ImageButton
                     android:id="@+id/btnSearchToggle"
-                    android:layout_width="@dimen/touch_target_min"
+                    android:layout_width="44dp"
                     android:layout_height="@dimen/touch_target_min"
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="Search"
-                    android:padding="12dp"
+                    android:padding="11dp"
                     android:src="@drawable/ic_search"
-                    app:tint="@color/text_primary" />
+                    app:tint="@color/text_secondary" />
 
                 <ImageButton
                     android:id="@+id/btnExportAll"
-                    android:layout_width="@dimen/touch_target_min"
+                    android:layout_width="44dp"
                     android:layout_height="@dimen/touch_target_min"
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="Export"
-                    android:padding="12dp"
+                    android:padding="11dp"
                     android:src="@drawable/ic_copy"
-                    app:tint="@color/primary" />
+                    app:tint="@color/text_secondary" />
 
                 <ImageButton
                     android:id="@+id/btnSettings"
-                    android:layout_width="@dimen/touch_target_min"
+                    android:layout_width="44dp"
                     android:layout_height="@dimen/touch_target_min"
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="Settings"
-                    android:padding="12dp"
+                    android:padding="11dp"
                     android:src="@drawable/ic_settings"
                     app:tint="@color/text_primary" />
             </LinearLayout>
@@ -125,37 +125,39 @@
             </LinearLayout>
         </FrameLayout>
 
-        <!-- Slim Status Pill Card (Bubble Switch + Active Session Chip) -->
+        <!-- Slim Unified Control Card (Bubble Switch + Active Session Row) -->
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:layout_marginBottom="@dimen/space_2"
+            android:layout_marginTop="4dp"
+            android:layout_marginBottom="10dp"
             app:cardBackgroundColor="@color/card_surface"
             app:cardCornerRadius="@dimen/radius_lg"
             app:cardElevation="0dp"
             app:strokeColor="@color/card_stroke"
-            app:strokeWidth="@dimen/stroke_hairline">
+            app:strokeWidth="0.75dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:paddingHorizontal="12dp"
-                android:paddingVertical="4dp">
+                android:orientation="vertical">
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:gravity="center_vertical"
-                    android:minHeight="48dp"
-                    android:orientation="horizontal">
+                    android:minHeight="54dp"
+                    android:orientation="horizontal"
+                    android:paddingStart="14dp"
+                    android:paddingTop="4dp"
+                    android:paddingEnd="10dp"
+                    android:paddingBottom="4dp">
 
                     <View
                         android:id="@+id/vBubbleStatusDot"
-                        android:layout_width="9dp"
-                        android:layout_height="9dp"
-                        android:layout_marginEnd="8dp"
+                        android:layout_width="8dp"
+                        android:layout_height="8dp"
+                        android:layout_marginEnd="10dp"
                         android:background="@drawable/bg_status_dot" />
 
                     <LinearLayout
@@ -173,7 +175,7 @@
                             android:maxLines="1"
                             android:text="@string/bubble_toggle_title"
                             android:textColor="@color/text_primary"
-                            android:textSize="13.5sp"
+                            android:textSize="14sp"
                             android:textStyle="bold" />
 
                         <TextView
@@ -183,7 +185,7 @@
                             android:ellipsize="end"
                             android:maxLines="1"
                             android:text="@string/bubble_status_inactive"
-                            android:textColor="@color/text_secondary"
+                            android:textColor="@color/text_tertiary"
                             android:textSize="11.5sp" />
                     </LinearLayout>
 
@@ -195,14 +197,22 @@
                         android:minHeight="48dp" />
                 </LinearLayout>
 
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginHorizontal="14dp"
+                    android:background="@color/divider_subtle" />
+
                 <!-- Compact Row: Active Session Chip with Live Exam Pace Capsule -->
                 <FrameLayout
                     android:id="@+id/layoutActiveSessionChip"
                     android:layout_width="match_parent"
-                    android:layout_height="48dp"
+                    android:layout_height="46dp"
                     android:background="?attr/selectableItemBackground"
                     android:clickable="true"
-                    android:focusable="true">
+                    android:focusable="true"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="4dp">
 
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -221,7 +231,7 @@
                             android:id="@+id/tvMainActiveSession"
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
-                            android:layout_marginStart="6dp"
+                            android:layout_marginStart="8dp"
                             android:layout_weight="1"
                             android:ellipsize="end"
                             android:fontFeatureSettings="tnum"
@@ -241,11 +251,11 @@
 
                         <ImageButton
                             android:id="@+id/btnMainResetSession"
-                            android:layout_width="48dp"
-                            android:layout_height="48dp"
+                            android:layout_width="44dp"
+                            android:layout_height="46dp"
                             android:background="?attr/selectableItemBackgroundBorderless"
                             android:contentDescription="Reset session"
-                            android:padding="15dp"
+                            android:padding="14dp"
                             android:src="@drawable/ic_close"
                             android:visibility="gone"
                             app:tint="@color/danger" />
@@ -255,10 +265,11 @@
                     <FrameLayout
                         android:id="@+id/vExamPaceTrack"
                         android:layout_width="match_parent"
-                        android:layout_height="2.5dp"
+                        android:layout_height="3dp"
                         android:layout_gravity="bottom"
-                        android:layout_marginBottom="1dp"
-                        android:background="@color/divider_subtle"
+                        android:layout_marginEnd="10dp"
+                        android:layout_marginBottom="2dp"
+                        android:background="@drawable/bg_progress_track"
                         android:visibility="gone">
 
                         <View
@@ -274,12 +285,13 @@
                     android:id="@+id/btnEnableCapture"
                     style="@style/Widget.Material3.Button.TonalButton"
                     android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:layout_marginBottom="4dp"
-                    android:insetTop="6dp"
-                    android:insetBottom="6dp"
+                    android:layout_height="44dp"
+                    android:layout_marginHorizontal="12dp"
+                    android:layout_marginBottom="8dp"
+                    android:insetTop="4dp"
+                    android:insetBottom="4dp"
                     android:minWidth="0dp"
-                    android:minHeight="48dp"
+                    android:minHeight="40dp"
                     android:paddingHorizontal="12dp"
                     android:text="@string/enable_capture"
                     android:textColor="@color/on_primary_container"
@@ -293,12 +305,12 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Segmented Recent | Vault Switch with Spring-Sliding Indicator -->
+        <!-- Borderless Tonal Segmented Switch with Crisp Elevated Pill Thumb -->
         <FrameLayout
             android:id="@+id/layoutSegmentedSwitch"
             android:layout_width="match_parent"
-            android:layout_height="48dp"
-            android:layout_marginBottom="@dimen/space_2"
+            android:layout_height="44dp"
+            android:layout_marginBottom="8dp"
             android:background="@drawable/bg_segmented_track"
             android:padding="4dp">
 
@@ -306,7 +318,8 @@
                 android:id="@+id/vSegmentIndicator"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:background="@drawable/bg_segmented_thumb" />
+                android:background="@drawable/bg_segmented_thumb"
+                android:elevation="1.5dp" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -322,7 +335,7 @@
                     android:focusable="true"
                     android:gravity="center"
                     android:text="@string/tab_recent"
-                    android:textColor="@color/on_primary_container"
+                    android:textColor="@color/text_primary"
                     android:textSize="13.5sp"
                     android:textStyle="bold" />
 
@@ -1108,8 +1121,8 @@
             android:id="@+id/vUndoTimerFill"
             android:layout_width="match_parent"
             android:layout_height="2.5dp"
-            android:layout_marginHorizontal="12dp"
-            android:layout_marginBottom="2dp"
+            android:layout_marginHorizontal="14dp"
+            android:layout_marginBottom="4dp"
             android:background="@color/primary" />
     </LinearLayout>
 
