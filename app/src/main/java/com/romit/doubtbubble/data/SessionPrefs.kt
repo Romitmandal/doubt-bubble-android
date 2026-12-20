@@ -101,6 +101,15 @@ class SessionPrefs private constructor(context: Context) {
             notifyListeners()
         }
 
+    var chapterSortOrder: DoubtRepository.ChapterSortOrder
+        get() = DoubtRepository.ChapterSortOrder.fromKey(
+            prefs.getString(KEY_CHAPTER_SORT_ORDER, DoubtRepository.ChapterSortOrder.NEWEST.key)
+        )
+        set(value) {
+            prefs.edit().putString(KEY_CHAPTER_SORT_ORDER, value.key).apply()
+            notifyListeners()
+        }
+
     var isSuppressedForCurrentRun: Boolean
         get() = prefs.getBoolean(KEY_SUPPRESSED, false)
         private set(value) {
@@ -298,6 +307,7 @@ class SessionPrefs private constructor(context: Context) {
         private const val KEY_QUICK_DURATION = "setting_quick_duration"
         private const val KEY_ASK_CLEAR_AFTER_COPY = "setting_ask_clear_after_copy"
         private const val KEY_AUTO_DELETE_DAYS = "setting_auto_delete_days"
+        private const val KEY_CHAPTER_SORT_ORDER = "setting_chapter_sort_order"
 
         private val timeFormatter = DateTimeFormatter.ofPattern("hh:mm a", Locale.getDefault())
         private val quickDateFormatter = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())

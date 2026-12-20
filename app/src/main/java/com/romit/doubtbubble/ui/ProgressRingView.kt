@@ -91,21 +91,23 @@ class ProgressRingView @JvmOverloads constructor(
         solved: Int,
         total: Int,
         animate: Boolean = true,
-        animateKey: String? = null
+        animateKey: String? = null,
+        animateFromFraction: Float? = null,
+        forceCompleteCelebration: Boolean = false
     ) {
         val safeTotal = total.coerceAtLeast(0)
         val safeSolved = solved.coerceIn(0, safeTotal)
         val isSameItem = animateKey != null && animateKey == boundKey
         val wasComplete = totalCount > 0 && solvedCount >= totalCount
         val willBeComplete = safeTotal > 0 && safeSolved >= safeTotal
-        val shouldAnimate = animate && (animateKey == null || isSameItem) &&
+        val shouldAnimate = animate && (animateKey == null || isSameItem || animateFromFraction != null) &&
             !MotionTokens.isReducedMotion(context)
         boundKey = animateKey
 
         solvedCount = safeSolved
         totalCount = safeTotal
 
-        if (isSameItem && !wasComplete && willBeComplete) {
+        if (willBeComplete && ((isSameItem && !wasComplete) || forceCompleteCelebration)) {
             post {
                 if (isAttachedToWindow) {
                     onCompleted100?.invoke(this)
@@ -123,6 +125,14 @@ class ProgressRingView @JvmOverloads constructor(
             successBlend = targetBlend
             invalidate()
             return
+        }
+
+        if (animateFromFraction != null) {
+            progressSpring?.cancel()
+            colorSpring?.cancel()
+            animatedFraction = animateFromFraction.coerceIn(0f, 1f)
+            successBlend = if (animatedFraction >= 1f) 1f else 0f
+            invalidate()
         }
 
         val pSpring = progressSpring ?: SpringAnimation(this, fractionProp).apply {

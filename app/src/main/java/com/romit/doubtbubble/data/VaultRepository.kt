@@ -247,6 +247,134 @@ class VaultRepository private constructor(context: Context) {
         return changed
     }
 
+    fun exportAsJsonObject(): JSONObject {
+        synchronized(lock) {
+            return buildJsonObjectLocked()
+        }
+    }
+
+    data class VaultImportResult(
+        val importedSubjects: Int,
+        val importedChapters: Int
+    )
+
+    fun importFromJsonObject(root: JSONObject?): VaultImportResult {
+        if (root == null) return VaultImportResult(0, 0)
+        var addedSubjects = 0
+        var addedChapters = 0
+        synchronized(lock) {
+            val existingSubIds = subjects.map { it.id }.toMutableSet()
+            val existingChIds = chapters.map { it.id }.toMutableSet()
+
+            val subArr = root.optJSONArray("subjects") ?: JSONArray()
+            var nextSubOrder = (subjects.maxOfOrNull { it.sortOrder } ?: -1) + 1
+            for (i in 0 until subArr.length()) {
+                val obj = subArr.optJSONObject(i) ?: continue
+                val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+                val name = sanitizeName(obj.optString("name")).takeIf { it.isNotBlank() } ?: continue
+                if (!existingSubIds.add(id)) continue
+                val color = obj.optString("colorHex", SUBJECT_COLORS.first())
+                    .takeIf { it.startsWith("#") && (it.length == 7 || it.length == 9) }
+                    ?: SUBJECT_COLORS.first()
+                subjects.add(
+                    VaultSubject(
+                        id = id,
+                        name = name,
+                        colorHex = color,
+                        sortOrder = nextSubOrder++,
+                        createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis())
+                    )
+                )
+                addedSubjects++
+            }
+
+            val chArr = root.optJSONArray("chapters") ?: JSONArray()
+            val maxOrderBySub = mutableMapOf<String, Int>()
+            for (ch in chapters) {
+                val cur = maxOrderBySub[ch.subjectId] ?: -1
+                if (ch.sortOrder > cur) maxOrderBySub[ch.subjectId] = ch.sortOrder
+            }
+            for (i in 0 until chArr.length()) {
+                val obj = chArr.optJSONObject(i) ?: continue
+                val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+                val subjectId = obj.optString("subjectId").takeIf { it.isNotBlank() } ?: continue
+                val name = sanitizeName(obj.optString("name")).takeIf { it.isNotBlank() } ?: continue
+                if (!existingChIds.add(id)) continue
+                if (!existingSubIds.contains(subjectId)) continue
+                val nextOrder = (maxOrderBySub[subjectId] ?: -1) + 1
+                maxOrderBySub[subjectId] = nextOrder
+                chapters.add(
+                    VaultChapter(
+                        id = id,
+                        subjectId = subjectId,
+                        name = name,
+                        sortOrder = nextOrder,
+                        createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis())
+                    )
+                )
+                addedChapters++
+            }
+
+            if (addedSubjects > 0 || addedChapters > 0) {
+                saveToDiskLocked()
+            }
+        }
+        if (addedSubjects > 0 || addedChapters > 0) {
+            notifyListeners()
+        }
+        return VaultImportResult(addedSubjects, addedChapters)
+    }
+
+    /**
+     * Ensures a Vault subject and chapter exist for the given IDs (used when importing backups
+     * whose doubts reference Vault folder IDs missing from the vault section).
+     * Returns (createdSubjects, createdChapters).
+     */
+    fun ensureFolderExistsForImport(
+        subjectId: String,
+        chapterId: String,
+        subjectNameHint: String
+    ): Pair<Int, Int> {
+        var addedSub = 0
+        var addedCh = 0
+        synchronized(lock) {
+            if (subjects.none { it.id == subjectId }) {
+                val nextOrder = (subjects.maxOfOrNull { it.sortOrder } ?: -1) + 1
+                val name = sanitizeName(subjectNameHint).ifBlank { "Restored Subject" }
+                subjects.add(
+                    VaultSubject(
+                        id = subjectId,
+                        name = name,
+                        colorHex = SUBJECT_COLORS[nextOrder % SUBJECT_COLORS.size],
+                        sortOrder = nextOrder,
+                        createdAtMillis = System.currentTimeMillis()
+                    )
+                )
+                addedSub = 1
+            }
+            if (chapters.none { it.id == chapterId }) {
+                val nextOrder = (chapters.filter { it.subjectId == subjectId }.maxOfOrNull { it.sortOrder } ?: -1) + 1
+                chapters.add(
+                    VaultChapter(
+                        id = chapterId,
+                        subjectId = subjectId,
+                        name = "Restored Chapter",
+                        sortOrder = nextOrder,
+                        createdAtMillis = System.currentTimeMillis()
+                    )
+                )
+                addedCh = 1
+            }
+            if (addedSub > 0 || addedCh > 0) {
+                saveToDiskLocked()
+            }
+        }
+        if (addedSub > 0 || addedCh > 0) {
+            notifyListeners()
+        }
+        return addedSub to addedCh
+    }
+
     private fun loadFromDisk() {
         synchronized(lock) {
             subjects.clear()
@@ -294,7 +422,7 @@ class VaultRepository private constructor(context: Context) {
         }
     }
 
-    private fun saveToDiskLocked() {
+    private fun buildJsonObjectLocked(): JSONObject {
         val subArr = JSONArray()
         for (s in subjects) {
             subArr.put(
@@ -319,10 +447,14 @@ class VaultRepository private constructor(context: Context) {
                 }
             )
         }
-        val root = JSONObject().apply {
+        return JSONObject().apply {
             put("subjects", subArr)
             put("chapters", chArr)
         }
+    }
+
+    private fun saveToDiskLocked() {
+        val root = buildJsonObjectLocked()
         val parent = storageFile.parentFile
         if (parent != null && !parent.exists()) {
             parent.mkdirs()

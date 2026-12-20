@@ -5,6 +5,7 @@ import android.view.LayoutInflater
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.romit.doubtbubble.R
 import com.romit.doubtbubble.data.SessionPrefs
+import com.romit.doubtbubble.databinding.DialogGestureGuideBinding
 import com.romit.doubtbubble.databinding.DialogSettingsBinding
 
 object SettingsDialog {
@@ -65,7 +66,20 @@ object SettingsDialog {
             dialog.dismiss()
             onBatteryCheckRequested()
         }
+        binding.btnSettingsGestureGuide.setOnClickListener {
+            dialog.dismiss()
+            showGestureGuideDialog(context)
+        }
 
         dialog.show()
+    }
+
+    fun showGestureGuideDialog(context: Context) {
+        val guideBinding = DialogGestureGuideBinding.inflate(LayoutInflater.from(context))
+        MaterialAlertDialogBuilder(context)
+            .setTitle("Gesture & Shortcut Guide")
+            .setView(guideBinding.root)
+            .setPositiveButton("Got It", null)
+            .show()
     }
 }
