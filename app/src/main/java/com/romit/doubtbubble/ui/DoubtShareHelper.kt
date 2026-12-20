@@ -1,0 +1,400 @@
+package com.romit.doubtbubble.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.core.content.FileProvider
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.romit.doubtbubble.data.DoubtRepository
+import com.romit.doubtbubble.data.DoubtRepository.DoubtFilter
+import com.romit.doubtbubble.data.DoubtRepository.SessionGroup
+import com.romit.doubtbubble.data.SessionPrefs
+import com.romit.doubtbubble.model.DoubtItem
+import java.io.File
+
+object DoubtShareHelper {
+
+    fun shareMixedItems(context: Context, items: List<DoubtItem>, subjectTitle: String) {
+        val imageItems = items.filter { item ->
+            val path = item.imagePath?.takeIf { it.isNotBlank() }
+            path != null && File(path).exists()
+        }
+        if (imageItems.isEmpty()) {
+            val body = items.mapIndexed { idx, item ->
+                val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
+                val note = item.content.trim()
+                val tagSuffix = if (item.tags.isNotEmpty()) " [${item.tags.joinToString(", ")}]" else ""
+                if (note.isNotBlank()) "${idx + 1}. $label$tagSuffix\n$note" else "${idx + 1}. $label$tagSuffix"
+            }.joinToString("\n\n")
+            shareText(context, body, subjectTitle)
+            return
+        }
+
+        val uris = ArrayList<Uri>()
+        for (item in imageItems) {
+            val path = item.imagePath ?: continue
+            val file = File(path)
+            if (!file.exists() || !file.isFile) continue
+            try {
+                uris.add(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file))
+            } catch (_: Exception) {
+            }
+        }
+        if (uris.isEmpty()) {
+            Toast.makeText(context, "No shareable images found", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val caption = buildShareCaption(items)
+        val intent = if (uris.size == 1) {
+            val uri = uris[0]
+            Intent(Intent.ACTION_SEND).apply {
+                type = "image/jpeg"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TEXT, caption)
+                putExtra(Intent.EXTRA_SUBJECT, subjectTitle)
+                clipData = ClipData.newUri(context.contentResolver, "DoubtBubble screenshot", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "image/jpeg"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                putExtra(Intent.EXTRA_TEXT, caption)
+                putExtra(Intent.EXTRA_SUBJECT, subjectTitle)
+                val clip = ClipData.newUri(context.contentResolver, "DoubtBubble screenshot", uris[0])
+                for (i in 1 until uris.size) {
+                    clip.addItem(ClipData.Item(uris[i]))
+                }
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        try {
+            context.startActivity(Intent.createChooser(intent, "Share selected items"))
+        } catch (_: Exception) {
+            Toast.makeText(context, "Unable to share selected items", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun handleCopySession(
+        context: Context,
+        repository: DoubtRepository,
+        sessionPrefs: SessionPrefs,
+        session: SessionGroup
+    ) {
+        val plainDoubts = repository.formatSessionForCopy(session)
+        if (plainDoubts.isBlank()) {
+            Toast.makeText(context, "No doubts in this section", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val count = session.doubts.size
+        copyText(context, plainDoubts, "Copied $count ${if (count == 1) "item" else "items"}")
+
+        if (sessionPrefs.askToClearAfterCopyAll) {
+            val vaultedCount = repository.countVaultedInSession(session.dateIso, session.sessionId)
+            val nonVaulted = (count - vaultedCount).coerceAtLeast(0)
+            if (vaultedCount > 0 && nonVaulted == 0) {
+                MaterialAlertDialogBuilder(context)
+                    .setTitle("Clear Copied Session?")
+                    .setMessage("All $count item(s) in \"${session.title}\" are saved in your Vault. Delete them permanently or keep them?")
+                    .setPositiveButton("Delete All ($count)") { _, _ ->
+                        repository.deleteSessionDoubts(session.dateIso, session.sessionId, skipVaulted = false)
+                        Toast.makeText(context, "Session cleared", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("Keep", null)
+                    .show()
+            } else if (vaultedCount > 0) {
+                MaterialAlertDialogBuilder(context)
+                    .setTitle("Clear Copied Session?")
+                    .setMessage("$vaultedCount item(s) are saved in your Vault. Clear only non-vaulted items ($nonVaulted) or delete everything?")
+                    .setPositiveButton("Keep Vaulted ($nonVaulted)") { _, _ ->
+                        repository.deleteSessionDoubts(session.dateIso, session.sessionId, skipVaulted = true)
+                        Toast.makeText(context, "Cleared $nonVaulted item(s) • Vaulted kept safe", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNeutralButton("Delete All ($count)") { _, _ ->
+                        repository.deleteSessionDoubts(session.dateIso, session.sessionId, skipVaulted = false)
+                        Toast.makeText(context, "Session cleared", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("Keep", null)
+                    .show()
+            } else {
+                MaterialAlertDialogBuilder(context)
+                    .setTitle("Clear Copied Session?")
+                    .setMessage("Remove all $count item(s) from \"${session.title}\"?")
+                    .setPositiveButton("Clear") { _, _ ->
+                        repository.deleteSessionDoubts(session.dateIso, session.sessionId)
+                        Toast.makeText(context, "Session cleared", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("Keep", null)
+                    .show()
+            }
+        }
+    }
+
+    fun confirmClearSession(
+        context: Context,
+        repository: DoubtRepository,
+        session: SessionGroup
+    ) {
+        val count = session.doubts.size
+        val vaultedCount = repository.countVaultedInSession(session.dateIso, session.sessionId)
+        val nonVaulted = (count - vaultedCount).coerceAtLeast(0)
+        if (vaultedCount > 0 && nonVaulted == 0) {
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Clear Section?")
+                .setMessage("All $count item(s) in \"${session.title}\" are saved in your Vault. Delete them permanently?")
+                .setPositiveButton("Delete All ($count)") { _, _ ->
+                    repository.deleteSessionDoubts(
+                        session.dateIso,
+                        session.sessionId,
+                        skipVaulted = false
+                    )
+                    Toast.makeText(context, "Cleared $count item(s)", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        } else if (vaultedCount > 0) {
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Clear Section?")
+                .setMessage("$vaultedCount of $count item(s) are saved in your Vault. Keep vaulted items safe?")
+                .setPositiveButton("Keep Vaulted ($nonVaulted)") { _, _ ->
+                    val removed = repository.deleteSessionDoubts(
+                        session.dateIso,
+                        session.sessionId,
+                        skipVaulted = true
+                    )
+                    Toast.makeText(context, "Cleared $removed item(s) • $vaultedCount kept in Vault", Toast.LENGTH_SHORT).show()
+                }
+                .setNeutralButton("Delete All ($count)") { _, _ ->
+                    repository.deleteSessionDoubts(
+                        session.dateIso,
+                        session.sessionId,
+                        skipVaulted = false
+                    )
+                    Toast.makeText(context, "Cleared $count item(s)", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        } else {
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Clear Section?")
+                .setMessage("Delete $count item(s) in \"${session.title}\"? Other sessions will not be affected.")
+                .setPositiveButton("Clear") { _, _ ->
+                    repository.deleteSessionDoubts(session.dateIso, session.sessionId)
+                    Toast.makeText(context, "Cleared $count item(s)", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
+    fun showShareSessionFilterDialog(
+        context: Context,
+        repository: DoubtRepository,
+        session: SessionGroup
+    ) {
+        val fullSession = repository.getDayGroups(DoubtFilter.ALL)
+            .firstOrNull { it.dateIso == session.dateIso }
+            ?.sessions
+            ?.firstOrNull { it.sectionKey == session.sectionKey }
+            ?: session
+        showShareCategoryDialog(context, fullSession.doubts, fullSession.title)
+    }
+
+    fun showShareCategoryDialog(
+        context: Context,
+        allItems: List<DoubtItem>,
+        title: String
+    ) {
+        val screenshots = allItems.filter { !it.imagePath.isNullOrBlank() }
+        if (screenshots.isEmpty()) {
+            Toast.makeText(context, "No screenshot images in this section", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val skippedOr = screenshots.filter { it.category == DoubtItem.CATEGORY_SKIPPED_OR }
+        val doubts = screenshots.filter { it.category == DoubtItem.CATEGORY_DOUBT }
+        val unsolved = screenshots.filter { !it.isEffectivelySolved }
+
+        val options = arrayOf(
+            "All Screenshots (${screenshots.size})",
+            "Only Skipped / OR (${skippedOr.size})",
+            "Only Doubts (${doubts.size})",
+            "Unsolved Only (${unsolved.size})"
+        )
+
+        MaterialAlertDialogBuilder(context)
+            .setTitle("Share All • $title")
+            .setItems(options) { _, which ->
+                val (selected, emptyLabel) = when (which) {
+                    0 -> screenshots to "No screenshot images in this section"
+                    1 -> skippedOr to "No Skipped / OR screenshots in this section"
+                    2 -> doubts to "No Doubt screenshots in this section"
+                    else -> unsolved to "No unsolved screenshots in this section"
+                }
+                if (selected.isEmpty()) {
+                    Toast.makeText(context, emptyLabel, Toast.LENGTH_SHORT).show()
+                    return@setItems
+                }
+                shareScreenshotItems(context, selected, title)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    fun shareScreenshotItems(
+        context: Context,
+        items: List<DoubtItem>,
+        sessionTitle: String
+    ) {
+        val validItems = mutableListOf<DoubtItem>()
+        val uris = ArrayList<Uri>()
+
+        for (item in items) {
+            val path = item.imagePath?.takeIf { it.isNotBlank() } ?: continue
+            val file = File(path)
+            if (!file.exists() || !file.isFile) continue
+            try {
+                val uri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    file
+                )
+                validItems.add(item)
+                uris.add(uri)
+            } catch (_: Exception) {
+                // Skip files that cannot be resolved through FileProvider
+            }
+        }
+
+        if (uris.isEmpty()) {
+            Toast.makeText(
+                context,
+                "No screenshot images available to share",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        val caption = buildShareCaption(validItems)
+        val intent = if (uris.size == 1) {
+            val uri = uris[0]
+            Intent(Intent.ACTION_SEND).apply {
+                type = "image/jpeg"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TEXT, caption)
+                putExtra(Intent.EXTRA_SUBJECT, sessionTitle)
+                clipData = ClipData.newUri(context.contentResolver, "DoubtBubble screenshot", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "image/jpeg"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                putExtra(Intent.EXTRA_TEXT, caption)
+                putExtra(Intent.EXTRA_SUBJECT, sessionTitle)
+                val clip = ClipData.newUri(context.contentResolver, "DoubtBubble screenshot", uris[0])
+                for (i in 1 until uris.size) {
+                    clip.addItem(ClipData.Item(uris[i]))
+                }
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+
+        try {
+            context.startActivity(Intent.createChooser(intent, "Share screenshots"))
+        } catch (_: Exception) {
+            Toast.makeText(context, "Unable to share screenshots", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun buildShareCaption(items: List<DoubtItem>): String {
+        val trailingTag = Regex("\\s*•\\s*(?:OR|DOUBT)\\s*$", RegexOption.IGNORE_CASE)
+        return items.mapIndexed { index, item ->
+            val rawLabel = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
+            val label = rawLabel.replace(trailingTag, "").trim().ifBlank { rawLabel }
+            val category = when (item.category) {
+                DoubtItem.CATEGORY_SKIPPED_OR -> "OR"
+                DoubtItem.CATEGORY_DOUBT -> "DOUBT"
+                else -> "NOTE"
+            }
+            val note = item.content.trim()
+            val base = "${index + 1}. $label ($category)"
+            if (note.isNotBlank()) "$base — $note" else base
+        }.joinToString("\n")
+    }
+
+    fun shareDoubt(context: Context, item: DoubtItem) {
+        val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
+        val imgPath = item.imagePath?.takeIf { it.isNotBlank() }
+        if (imgPath != null) {
+            val file = File(imgPath)
+            if (!file.exists()) {
+                Toast.makeText(context, "Screenshot file not found", Toast.LENGTH_SHORT).show()
+                return
+            }
+            try {
+                val uri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    file
+                )
+                val shareText = if (item.content.isNotBlank()) "$label\n${item.content}" else label
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "image/jpeg"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_TEXT, shareText)
+                    clipData = ClipData.newRawUri(label, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(intent, "Share question"))
+            } catch (_: Exception) {
+                Toast.makeText(context, "Unable to share screenshot", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            val prefix = if (item.subject.isNotBlank()) "[${item.subject}] " else ""
+            val body = "$prefix$label\n${item.content}".trim()
+            shareText(context, body, label)
+        }
+    }
+
+    fun showExportDialog(context: Context, repository: DoubtRepository) {
+        val options = arrayOf(
+            "Share All as Plain Text",
+            "Share All as JSON Backup",
+            "Copy All to Clipboard"
+        )
+        MaterialAlertDialogBuilder(context)
+            .setTitle("Export / Backup Doubts")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> shareText(context, repository.exportAllAsText(), "DoubtBubble Doubts")
+                    1 -> shareText(context, repository.exportAllAsJson(), "DoubtBubble JSON Backup")
+                    2 -> copyText(context, repository.exportAllAsText(), "Copied all doubts to clipboard")
+                }
+            }
+            .show()
+    }
+
+    fun shareText(context: Context, content: String, subject: String) {
+        if (content.isBlank()) {
+            Toast.makeText(context, "No doubts to export yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, content)
+        }
+        context.startActivity(Intent.createChooser(intent, subject))
+    }
+
+    fun copyText(context: Context, text: String, toastMessage: String) {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("DoubtBubble", text))
+        Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
+    }
+}
