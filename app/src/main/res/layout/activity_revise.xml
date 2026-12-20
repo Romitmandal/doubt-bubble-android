@@ -262,6 +262,8 @@
                             android:layout_width="match_parent"
                             android:layout_height="match_parent"
                             android:background="@drawable/bg_curtain_frosted"
+                            android:clickable="true"
+                            android:focusable="true"
                             android:gravity="center"
                             android:minHeight="96dp"
                             android:orientation="vertical"
