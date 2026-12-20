@@ -54,6 +54,18 @@ class DoubtRepository private constructor(context: Context) {
         val dayDoubtNumber: Int
     )
 
+    data class MetaUpdateResult(
+        val updatedCount: Int,
+        val cappedCount: Int
+    )
+
+    data class VaultSnapshot(
+        val vaultSubjectId: String?,
+        val vaultChapterId: String?,
+        val isVaulted: Boolean,
+        val isDirectVaultNote: Boolean
+    )
+
     private val appContext = context.applicationContext
     private val storageFile = File(appContext.filesDir, "doubts.json")
     private val capturesDir = File(appContext.filesDir, CAPTURES_DIR_NAME)
@@ -486,6 +498,18 @@ class DoubtRepository private constructor(context: Context) {
         }
     }
 
+    fun getDoubtsForVaultSubject(subjectId: String, unsolvedOnly: Boolean = false): List<DoubtItem> {
+        synchronized(lock) {
+            return doubts
+                .filter {
+                    it.isVaulted &&
+                        it.vaultSubjectId == subjectId &&
+                        (!unsolvedOnly || !it.isEffectivelySolved)
+                }
+                .sortedBy { it.createdAtMillis }
+        }
+    }
+
     fun getChapterStats(chapterId: String): Pair<Int, Int> {
         synchronized(lock) {
             var total = 0
@@ -835,8 +859,10 @@ class DoubtRepository private constructor(context: Context) {
         val cleanLabel = SessionPrefs.sanitizeRenameLabel(newLabel)
         if (cleanLabel.isEmpty()) return 0
         var count = 0
+        val shouldPromoteToCustom = sessionId == null ||
+            sessionId.startsWith(SessionPrefs.QUICK_SECTION_ID_PREFIX)
         synchronized(lock) {
-            val promotedCustomId = if (sessionId == null) {
+            val promotedCustomId = if (shouldPromoteToCustom) {
                 "${SessionPrefs.CUSTOM_SECTION_ID_PREFIX}${UUID.randomUUID()}"
             } else {
                 null
@@ -864,7 +890,7 @@ class DoubtRepository private constructor(context: Context) {
                 saveToDiskLocked()
             }
         }
-        if (sessionId != null) {
+        if (sessionId != null && !shouldPromoteToCustom) {
             SessionPrefs.getInstance(appContext).updateActiveSessionLabelIfMatching(sessionId, cleanLabel)
         }
         if (count > 0) {
@@ -1035,25 +1061,37 @@ class DoubtRepository private constructor(context: Context) {
         subject: String? = null,
         addTags: List<String> = emptyList(),
         removeTags: List<String> = emptyList()
-    ): Int {
-        if (ids.isEmpty()) return 0
+    ): Int = bulkUpdateMetaWithStats(ids, category, subject, addTags, removeTags).updatedCount
+
+    fun bulkUpdateMetaWithStats(
+        ids: Set<String>,
+        category: String? = null,
+        subject: String? = null,
+        addTags: List<String> = emptyList(),
+        removeTags: List<String> = emptyList()
+    ): MetaUpdateResult {
+        if (ids.isEmpty()) return MetaUpdateResult(0, 0)
         val cleanAdd = DoubtItem.normalizeTags(addTags)
         val removeKeys = removeTags.map { DoubtItem.normalizeTag(it).lowercase() }
             .filter { it.isNotEmpty() }
             .toSet()
         var count = 0
+        var cappedCount = 0
         synchronized(lock) {
             for (i in doubts.indices) {
                 val cur = doubts[i]
                 if (!ids.contains(cur.id)) continue
+                val isCaptureLike = !cur.imagePath.isNullOrBlank() ||
+                    !cur.questionLabel.isNullOrBlank() ||
+                    DoubtItem.isCaptureLikeLabel(cur.title)
                 val nextCat = category ?: cur.category
                 val nextTitle = if (category != null) {
-                    DoubtItem.syncCategorySuffix(cur.title, nextCat)
+                    DoubtItem.syncCategorySuffix(cur.title, nextCat, forceAppendForCapture = isCaptureLike)
                 } else {
                     cur.title
                 }
                 val nextQLabel = if (category != null && cur.questionLabel != null) {
-                    DoubtItem.syncCategorySuffix(cur.questionLabel, nextCat)
+                    DoubtItem.syncCategorySuffix(cur.questionLabel, nextCat, forceAppendForCapture = true)
                 } else {
                     cur.questionLabel
                 }
@@ -1063,11 +1101,17 @@ class DoubtRepository private constructor(context: Context) {
                 } else {
                     cur.tags.filterNot { removeKeys.contains(it.lowercase()) }
                 }
-                val nextTags = if (cleanAdd.isEmpty()) {
-                    DoubtItem.normalizeTags(filteredTags)
+                val mergedRaw = if (cleanAdd.isEmpty()) {
+                    filteredTags
                 } else {
-                    DoubtItem.normalizeTags(filteredTags + cleanAdd)
+                    val existingKeys = filteredTags.map { it.lowercase() }.toSet()
+                    val newUnique = cleanAdd.filterNot { existingKeys.contains(it.lowercase()) }
+                    if (filteredTags.size + newUnique.size > DoubtItem.MAX_TAGS) {
+                        cappedCount++
+                    }
+                    filteredTags + newUnique
                 }
+                val nextTags = DoubtItem.normalizeTags(mergedRaw)
                 val next = cur.copy(
                     category = nextCat,
                     title = nextTitle,
@@ -1083,6 +1127,74 @@ class DoubtRepository private constructor(context: Context) {
             if (count > 0) {
                 saveToDiskLocked()
             }
+        }
+        if (count > 0) notifyListeners()
+        return MetaUpdateResult(updatedCount = count, cappedCount = cappedCount)
+    }
+
+    fun restoreSolvedStates(states: Map<String, Boolean>): Int {
+        if (states.isEmpty()) return 0
+        var count = 0
+        synchronized(lock) {
+            for (i in doubts.indices) {
+                val cur = doubts[i]
+                val prev = states[cur.id] ?: continue
+                if (cur.resolved != prev || cur.isSolved != prev) {
+                    doubts[i] = cur.copy(resolved = prev, isSolved = prev)
+                    count++
+                }
+            }
+            if (count > 0) saveToDiskLocked()
+        }
+        if (count > 0) notifyListeners()
+        return count
+    }
+
+    fun restoreVaultStates(states: Map<String, VaultSnapshot>): Int {
+        if (states.isEmpty()) return 0
+        var count = 0
+        synchronized(lock) {
+            for (i in doubts.indices) {
+                val cur = doubts[i]
+                val snap = states[cur.id] ?: continue
+                val next = cur.copy(
+                    vaultSubjectId = snap.vaultSubjectId,
+                    vaultChapterId = snap.vaultChapterId,
+                    isVaulted = snap.isVaulted,
+                    isDirectVaultNote = snap.isDirectVaultNote
+                )
+                if (next != cur) {
+                    doubts[i] = next
+                    count++
+                }
+            }
+            if (count > 0) saveToDiskLocked()
+        }
+        if (count > 0) notifyListeners()
+        return count
+    }
+
+    fun restoreItemSnapshots(snapshots: List<DoubtItem>): Int {
+        if (snapshots.isEmpty()) return 0
+        val byId = snapshots.associateBy { it.id }
+        var count = 0
+        synchronized(lock) {
+            for (i in doubts.indices) {
+                val cur = doubts[i]
+                val snap = byId[cur.id] ?: continue
+                val next = cur.copy(
+                    title = snap.title,
+                    questionLabel = snap.questionLabel,
+                    subject = snap.subject,
+                    category = snap.category,
+                    tags = snap.tags
+                )
+                if (next != cur) {
+                    doubts[i] = next
+                    count++
+                }
+            }
+            if (count > 0) saveToDiskLocked()
         }
         if (count > 0) notifyListeners()
         return count
@@ -1257,6 +1369,8 @@ class DoubtRepository private constructor(context: Context) {
             !itemIsGeneral && itemSid == sessionId
         }
     }
+
+    fun getEffectiveDateIso(item: DoubtItem): String = effectiveDateIso(item)
 
     private fun effectiveDateIso(item: DoubtItem): String {
         val sid = item.sessionId?.takeIf { it.isNotBlank() }
