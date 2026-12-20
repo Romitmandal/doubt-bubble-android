@@ -26,6 +26,8 @@ class VaultAdapter(
     private val onRingCompleted100: (View) -> Unit = {}
 ) : ListAdapter<VaultAdapter.VaultRow, RecyclerView.ViewHolder>(DIFF_CALLBACK) {
 
+    private val lastSeenFolderStats = mutableMapOf<String, Pair<Int, Int>>()
+
     sealed class VaultRow {
         data class SubjectRow(
             val subject: VaultSubject,
@@ -95,11 +97,24 @@ class VaultAdapter(
 
             binding.ringSubjectProgress.onCompleted100 = onRingCompleted100
             binding.ringSubjectProgress.setAccentColor(accentColor)
+            val subKey = "sub:${subject.id}"
+            val prevSub = lastSeenFolderStats[subKey]
+            val subJustCompleted = prevSub != null && prevSub.second > 0 &&
+                prevSub.first < prevSub.second &&
+                row.totalCount > 0 && row.solvedCount >= row.totalCount
+            val subFromFraction = if (subJustCompleted && prevSub != null) {
+                prevSub.first.toFloat() / prevSub.second.toFloat()
+            } else {
+                null
+            }
+            lastSeenFolderStats[subKey] = row.solvedCount to row.totalCount
             binding.ringSubjectProgress.setProgress(
                 solved = row.solvedCount,
                 total = row.totalCount,
                 animate = true,
-                animateKey = "sub:${subject.id}"
+                animateKey = subKey,
+                animateFromFraction = subFromFraction,
+                forceCompleteCelebration = subJustCompleted
             )
 
             binding.root.setOnClickListener { onSubjectClick(subject) }
@@ -155,11 +170,24 @@ class VaultAdapter(
 
             binding.ringChapterProgress.onCompleted100 = onRingCompleted100
             binding.ringChapterProgress.setAccentColor(accentColor)
+            val chKey = "ch:${chapter.id}"
+            val prevCh = lastSeenFolderStats[chKey]
+            val chJustCompleted = prevCh != null && prevCh.second > 0 &&
+                prevCh.first < prevCh.second &&
+                row.totalCount > 0 && row.solvedCount >= row.totalCount
+            val chFromFraction = if (chJustCompleted && prevCh != null) {
+                prevCh.first.toFloat() / prevCh.second.toFloat()
+            } else {
+                null
+            }
+            lastSeenFolderStats[chKey] = row.solvedCount to row.totalCount
             binding.ringChapterProgress.setProgress(
                 solved = row.solvedCount,
                 total = row.totalCount,
                 animate = true,
-                animateKey = "ch:${chapter.id}"
+                animateKey = chKey,
+                animateFromFraction = chFromFraction,
+                forceCompleteCelebration = chJustCompleted
             )
 
             binding.root.setOnClickListener { onChapterClick(chapter) }

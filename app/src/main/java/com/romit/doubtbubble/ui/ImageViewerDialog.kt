@@ -5,14 +5,21 @@ import android.app.Dialog
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import android.view.LayoutInflater
+import android.view.View
 import android.widget.Toast
 import androidx.dynamicanimation.animation.DynamicAnimation
 import com.romit.doubtbubble.databinding.DialogImageViewerBinding
 import com.romit.doubtbubble.model.DoubtItem
 import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import kotlin.math.max
 
 object ImageViewerDialog {
@@ -21,6 +28,8 @@ object ImageViewerDialog {
         context: Context,
         item: DoubtItem,
         sourceRect: Rect? = null,
+        onEditClick: ((DoubtItem) -> Unit)? = null,
+        onImageRotated: ((String) -> Unit)? = null,
         onShareClick: (DoubtItem) -> Unit
     ) {
         val path = item.imagePath ?: return
@@ -30,12 +39,17 @@ object ImageViewerDialog {
             return
         }
 
-        val bitmap = decodeSampledBitmap(file, MAX_DIMENSION_PX)
+        val initialBitmap = decodeSampledBitmap(file, MAX_DIMENSION_PX)
             ?: decodeSampledBitmap(file, FALLBACK_DIMENSION_PX)
-        if (bitmap == null) {
+        if (initialBitmap == null) {
             Toast.makeText(context, "Could not load screenshot", Toast.LENGTH_SHORT).show()
             return
         }
+
+        var currentBitmap: Bitmap = initialBitmap
+        var isRotating = false
+        val rotateExecutor = Executors.newSingleThreadExecutor()
+        val mainHandler = Handler(Looper.getMainLooper())
 
         val binding = DialogImageViewerBinding.inflate(LayoutInflater.from(context))
         val dialog = Dialog(context, android.R.style.Theme_Translucent_NoTitleBar)
@@ -56,7 +70,8 @@ object ImageViewerDialog {
         }
 
         binding.tvViewerTitle.text = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
-        binding.ivFullImage.setImageBitmap(bitmap)
+        binding.ivFullImage.setImageBitmap(currentBitmap)
+        binding.btnViewerEdit.visibility = if (onEditClick != null) View.VISIBLE else View.GONE
 
         val closeWithAnimation: () -> Unit = {
             if (!isClosing) {
@@ -147,6 +162,48 @@ object ImageViewerDialog {
 
         binding.btnViewerClose.setOnClickListener { closeWithAnimation() }
         binding.btnViewerShare.setOnClickListener { onShareClick(item) }
+        binding.btnViewerEdit.setOnClickListener {
+            if (isClosing) return@setOnClickListener
+            isClosing = true
+            safeDismiss()
+            onEditClick?.invoke(item)
+        }
+        binding.btnViewerRotate.setOnClickListener {
+            if (isClosing || isRotating || rotateExecutor.isShutdown) return@setOnClickListener
+            isRotating = true
+            binding.btnViewerRotate.isEnabled = false
+            binding.btnViewerRotate.alpha = 0.5f
+            try {
+                rotateExecutor.execute {
+                    val rotated = rotateImageFileClockwise90(file)
+                    mainHandler.post {
+                        isRotating = false
+                        val hostAlive = context !is Activity || (!context.isFinishing && !context.isDestroyed)
+                        if (!dialog.isShowing || !hostAlive || isClosing) {
+                            if (rotated != null && !rotated.isRecycled) rotated.recycle()
+                            return@post
+                        }
+                        binding.btnViewerRotate.isEnabled = true
+                        binding.btnViewerRotate.alpha = 1f
+                        if (rotated != null) {
+                            val previous = currentBitmap
+                            currentBitmap = rotated
+                            binding.ivFullImage.setImageBitmap(rotated)
+                            if (previous !== rotated && !previous.isRecycled) {
+                                previous.recycle()
+                            }
+                            onImageRotated?.invoke(file.absolutePath)
+                        } else {
+                            Toast.makeText(context, "Could not rotate screenshot", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            } catch (_: RejectedExecutionException) {
+                isRotating = false
+                binding.btnViewerRotate.isEnabled = true
+                binding.btnViewerRotate.alpha = 1f
+            }
+        }
 
         dialog.setOnKeyListener { _, keyCode, event ->
             if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
@@ -158,14 +215,16 @@ object ImageViewerDialog {
         }
 
         dialog.setOnDismissListener {
+            mainHandler.removeCallbacksAndMessages(null)
+            rotateExecutor.shutdownNow()
             MotionTokens.cancelAllSprings(binding.vViewerScrim)
             MotionTokens.cancelAllSprings(binding.viewerChromeTop)
             MotionTokens.cancelAllSprings(binding.viewerChromeBottom)
             MotionTokens.cancelAllSprings(binding.ivFullImage)
             binding.ivFullImage.swipeDownListener = null
             binding.ivFullImage.setImageDrawable(null)
-            if (!bitmap.isRecycled) {
-                bitmap.recycle()
+            if (!currentBitmap.isRecycled) {
+                currentBitmap.recycle()
             }
         }
 
@@ -216,6 +275,44 @@ object ImageViewerDialog {
         dialog.show()
     }
 
+    private fun rotateImageFileClockwise90(file: File): Bitmap? {
+        val parent = file.parentFile ?: return null
+        val tmpFile = File(parent, "${file.name}.tmp")
+        var source: Bitmap? = null
+        var rotated: Bitmap? = null
+        return try {
+            source = decodeSampledBitmap(file, MAX_DIMENSION_PX)
+                ?: decodeSampledBitmap(file, FALLBACK_DIMENSION_PX)
+                ?: return null
+            val matrix = Matrix().apply { postRotate(90f) }
+            rotated = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+            if (rotated !== source && !source.isRecycled) {
+                source.recycle()
+                source = null
+            }
+            FileOutputStream(tmpFile).use { out ->
+                if (!rotated.compress(Bitmap.CompressFormat.JPEG, ROTATE_JPEG_QUALITY, out)) {
+                    throw IllegalStateException("JPEG compress failed")
+                }
+            }
+            if (!tmpFile.renameTo(file)) {
+                tmpFile.copyTo(file, overwrite = true)
+                tmpFile.delete()
+            }
+            rotated
+        } catch (_: OutOfMemoryError) {
+            if (tmpFile.exists()) tmpFile.delete()
+            if (rotated != null && !rotated.isRecycled) rotated.recycle()
+            if (source != null && !source.isRecycled) source.recycle()
+            null
+        } catch (_: Exception) {
+            if (tmpFile.exists()) tmpFile.delete()
+            if (rotated != null && !rotated.isRecycled) rotated.recycle()
+            if (source != null && !source.isRecycled) source.recycle()
+            null
+        }
+    }
+
     private fun decodeSampledBitmap(file: File, maxDim: Int): Bitmap? {
         return try {
             val boundsOpts = BitmapFactory.Options().apply {
@@ -243,4 +340,5 @@ object ImageViewerDialog {
 
     private const val MAX_DIMENSION_PX = 2048
     private const val FALLBACK_DIMENSION_PX = 1280
+    private const val ROTATE_JPEG_QUALITY = 90
 }
