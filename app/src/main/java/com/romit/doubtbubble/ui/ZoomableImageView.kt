@@ -13,6 +13,7 @@ import android.view.ScaleGestureDetector
 import android.view.VelocityTracker
 import android.view.ViewConfiguration
 import androidx.appcompat.widget.AppCompatImageView
+import androidx.dynamicanimation.animation.DynamicAnimation
 import kotlin.math.abs
 
 class ZoomableImageView @JvmOverloads constructor(
@@ -41,6 +42,7 @@ class ZoomableImageView @JvmOverloads constructor(
     private val lastTouch = PointF()
     private var downRawX = 0f
     private var downRawY = 0f
+    private var swipeOriginRawY = 0f
     private var isDragging = false
     private var isSwipeDownActive = false
     private var velocityTracker: VelocityTracker? = null
@@ -138,20 +140,39 @@ class ZoomableImageView @JvmOverloads constructor(
                     val dxRaw = event.rawX - downRawX
                     if (!isSwipeDownActive && dyRaw > touchSlop && abs(dyRaw) > abs(dxRaw) * 1.2f) {
                         isSwipeDownActive = true
+                        // Subtract touchSlop on activation so drag starts smoothly with zero jump.
+                        swipeOriginRawY = downRawY + touchSlop
+                        MotionTokens.cancelViewSprings(
+                            this,
+                            DynamicAnimation.TRANSLATION_Y,
+                            DynamicAnimation.SCALE_X,
+                            DynamicAnimation.SCALE_Y
+                        )
                     }
                     if (isSwipeDownActive) {
-                        swipeDownListener?.onSwipeDrag(dyRaw.coerceAtLeast(0f))
+                        swipeDownListener?.onSwipeDrag((event.rawY - swipeOriginRawY).coerceAtLeast(0f))
                     }
+                }
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                val upIndex = event.actionIndex
+                val remainingIndex = if (upIndex == 0) 1 else 0
+                if (remainingIndex < event.pointerCount) {
+                    lastTouch.set(event.getX(remainingIndex), event.getY(remainingIndex))
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 velocityTracker?.addMovement(event)
                 velocityTracker?.computeCurrentVelocity(1000)
                 val vy = velocityTracker?.yVelocity ?: 0f
-                val dyRaw = event.rawY - downRawY
+                val adjustedDy = (event.rawY - swipeOriginRawY).coerceAtLeast(0f)
                 if (isSwipeDownActive) {
                     isSwipeDownActive = false
-                    swipeDownListener?.onSwipeRelease(dyRaw.coerceAtLeast(0f), vy)
+                    if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                        swipeDownListener?.onSwipeRelease(0f, 0f)
+                    } else {
+                        swipeDownListener?.onSwipeRelease(adjustedDy, vy)
+                    }
                 }
                 velocityTracker?.recycle()
                 velocityTracker = null
