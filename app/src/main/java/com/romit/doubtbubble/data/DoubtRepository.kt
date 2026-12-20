@@ -42,6 +42,13 @@ class DoubtRepository private constructor(context: Context) {
         val skippedDuplicates: Int
     )
 
+    data class StorageStats(
+        val screenshotCount: Int,
+        val totalBytes: Long,
+        val orphanFileCount: Int,
+        val orphanBytes: Long
+    )
+
     data class SessionGroup(
         val sectionKey: String,
         val dateIso: String,
@@ -1539,22 +1546,92 @@ class DoubtRepository private constructor(context: Context) {
         return item.dateIso
     }
 
-    private fun deleteCaptureFiles(paths: List<String>) {
+    private fun capturesDirCanonicalPrefix(): String {
         val dirCanonical = try {
             capturesDir.canonicalPath
         } catch (_: Exception) {
             capturesDir.absolutePath
         }
-        val dirPrefix = if (dirCanonical.endsWith(File.separator)) {
+        return if (dirCanonical.endsWith(File.separator)) {
             dirCanonical
         } else {
             dirCanonical + File.separator
         }
+    }
+
+    private fun isInsideCapturesDir(file: File, dirPrefix: String = capturesDirCanonicalPrefix()): Boolean {
+        return try {
+            file.canonicalPath.startsWith(dirPrefix)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun getStorageStats(): StorageStats {
+        val referencedCanonicalPaths = synchronized(lock) {
+            doubts.mapNotNull { it.imagePath?.takeIf(String::isNotBlank) }
+                .mapNotNull { path ->
+                    runCatching { File(path).canonicalPath }.getOrNull()
+                }
+                .toSet()
+        }
+        if (!capturesDir.exists()) {
+            return StorageStats(0, 0L, 0, 0L)
+        }
+        val dirPrefix = capturesDirCanonicalPrefix()
+        var screenshotCount = 0
+        var totalBytes = 0L
+        var orphanCount = 0
+        var orphanBytes = 0L
+        val files = capturesDir.listFiles() ?: return StorageStats(0, 0L, 0, 0L)
+        for (file in files) {
+            if (!file.isFile || !isInsideCapturesDir(file, dirPrefix)) continue
+            val size = file.length().coerceAtLeast(0L)
+            val canonical = runCatching { file.canonicalPath }.getOrNull() ?: continue
+            totalBytes += size
+            if (canonical in referencedCanonicalPaths) {
+                screenshotCount++
+            } else {
+                orphanCount++
+                orphanBytes += size
+            }
+        }
+        return StorageStats(
+            screenshotCount = screenshotCount,
+            totalBytes = totalBytes,
+            orphanFileCount = orphanCount,
+            orphanBytes = orphanBytes
+        )
+    }
+
+    fun cleanOrphanCaptureFiles(): Int {
+        if (!capturesDir.exists()) return 0
+        val dirPrefix = capturesDirCanonicalPrefix()
+        val referencedCanonicalPaths = synchronized(lock) {
+            doubts.mapNotNull { it.imagePath?.takeIf(String::isNotBlank) }
+                .mapNotNull { path ->
+                    runCatching { File(path).canonicalPath }.getOrNull()
+                }
+                .toSet()
+        }
+        val files = capturesDir.listFiles() ?: return 0
+        var deletedCount = 0
+        for (file in files) {
+            if (!file.isFile || !isInsideCapturesDir(file, dirPrefix)) continue
+            val canonical = runCatching { file.canonicalPath }.getOrNull() ?: continue
+            if (canonical !in referencedCanonicalPaths && file.delete()) {
+                deletedCount++
+            }
+        }
+        return deletedCount
+    }
+
+    private fun deleteCaptureFiles(paths: List<String>) {
+        val dirPrefix = capturesDirCanonicalPrefix()
         for (path in paths) {
             try {
                 val file = File(path)
-                val fileCanonical = file.canonicalPath
-                if (fileCanonical.startsWith(dirPrefix) && file.exists()) {
+                if (isInsideCapturesDir(file, dirPrefix) && file.exists()) {
                     file.delete()
                 }
             } catch (_: Exception) {
@@ -1646,7 +1723,8 @@ class DoubtRepository private constructor(context: Context) {
             null
         }
         val imagePath = if (validateLocalImageExists && rawImagePath != null) {
-            if (File(rawImagePath).exists()) rawImagePath else null
+            val file = File(rawImagePath)
+            if (file.exists() && isInsideCapturesDir(file)) rawImagePath else null
         } else {
             rawImagePath
         }
