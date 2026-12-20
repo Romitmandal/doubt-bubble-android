@@ -81,25 +81,21 @@ class ReviseActivity : AppCompatActivity() {
             else -> emptyList()
         }
 
-        if (loaded.isEmpty()) {
-            Toast.makeText(
-                this,
-                if (unsolvedOnly) "All questions are already solved!" else "No items to revise yet",
-                Toast.LENGTH_SHORT
-            ).show()
-            finish()
-            return
-        }
-
-        initialItems.addAll(loaded)
-        totalUniqueCount = initialItems.size
         touchSlop = ViewConfiguration.get(this).scaledTouchSlop
-        binding.tvReviseAnswerContent.movementMethod = ScrollingMovementMethod.getInstance()
-
+        syncAnswerContentInteractivity()
         setupControls()
+
         if (savedInstanceState != null) {
             val savedIds = savedInstanceState.getStringArrayList(STATE_REMAINING_IDS)
             if (savedIds != null) {
+                val savedInitialIds = savedInstanceState.getStringArrayList(STATE_INITIAL_IDS)
+                val restoredInitial = if (!savedInitialIds.isNullOrEmpty()) {
+                    savedInitialIds.mapNotNull { id -> repository.getDoubtById(id) }
+                } else {
+                    loaded
+                }
+                initialItems.clear()
+                initialItems.addAll(restoredInitial)
                 val restoredQueue = savedIds.mapNotNull { id -> repository.getDoubtById(id) }
                 queue.clear()
                 queue.addAll(restoredQueue)
@@ -123,11 +119,25 @@ class ReviseActivity : AppCompatActivity() {
                 return
             }
         }
+
+        if (loaded.isEmpty()) {
+            Toast.makeText(
+                this,
+                if (unsolvedOnly) "All questions are already solved!" else "No items to revise yet",
+                Toast.LENGTH_SHORT
+            ).show()
+            finish()
+            return
+        }
+
+        initialItems.addAll(loaded)
+        totalUniqueCount = initialItems.size
         startDeck()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putStringArrayList(STATE_INITIAL_IDS, ArrayList(initialItems.map { it.id }))
         outState.putStringArrayList(STATE_REMAINING_IDS, ArrayList(queue.map { it.id }))
         outState.putInt(STATE_MASTERED_COUNT, masteredCount)
         outState.putInt(STATE_TOTAL_COUNT, totalUniqueCount)
@@ -162,7 +172,8 @@ class ReviseActivity : AppCompatActivity() {
         }
 
         // Delayed peek (~120ms) prevents horizontal card swipes starting on the reveal area from flashing the answer.
-        binding.layoutReviseRevealArea.setOnTouchListener { v, event ->
+        // Attached to both the curtain and container so taps/holds anywhere over the hidden note reveal reliably.
+        val revealTouchListener = View.OnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downTimeMs = event.eventTime
@@ -227,6 +238,8 @@ class ReviseActivity : AppCompatActivity() {
                 else -> false
             }
         }
+        binding.layoutReviseRevealArea.setOnTouchListener(revealTouchListener)
+        binding.layoutReviseCurtain.setOnTouchListener(revealTouchListener)
 
         binding.cardReviseThumb.setOnClickListener { thumb ->
             val current = queue.firstOrNull() ?: return@setOnClickListener
@@ -383,8 +396,22 @@ class ReviseActivity : AppCompatActivity() {
         }
     }
 
+    private fun syncAnswerContentInteractivity() {
+        val interactive = isAnswerRevealed
+        binding.tvReviseAnswerContent.isEnabled = interactive
+        binding.tvReviseAnswerContent.movementMethod = if (interactive) {
+            ScrollingMovementMethod.getInstance()
+        } else {
+            null
+        }
+        if (!interactive) {
+            binding.tvReviseAnswerContent.scrollTo(0, 0)
+        }
+    }
+
     private fun setCurtainVisible(visible: Boolean, animate: Boolean) {
         val curtain = binding.layoutReviseCurtain
+        syncAnswerContentInteractivity()
         if (!animate || MotionTokens.isReducedMotion(this)) {
             MotionTokens.cancelViewSprings(curtain, DynamicAnimation.ALPHA, DynamicAnimation.SCALE_Y)
             curtain.visibility = if (visible) View.VISIBLE else View.INVISIBLE
@@ -494,6 +521,7 @@ class ReviseActivity : AppCompatActivity() {
         const val EXTRA_UNSOLVED_ONLY = "extra_revise_unsolved_only"
 
         private const val PEEK_HOLD_DELAY_MS = 120L
+        private const val STATE_INITIAL_IDS = "state_revise_initial_ids"
         private const val STATE_REMAINING_IDS = "state_revise_remaining_ids"
         private const val STATE_MASTERED_COUNT = "state_revise_mastered_count"
         private const val STATE_TOTAL_COUNT = "state_revise_total_count"
