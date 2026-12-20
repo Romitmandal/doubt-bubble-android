@@ -86,6 +86,14 @@ class RollingCounterView @JvmOverloads constructor(
                 stiffness = MotionTokens.SNAPPY_STIFFNESS
                 dampingRatio = 0.8f
             }
+            addEndListener { _, canceled, _, _ ->
+                if (!canceled && previousText.isNotEmpty()) {
+                    previousText = ""
+                    rollProgress = 1f
+                    requestLayout()
+                    invalidate()
+                }
+            }
             rollSpring = this
         }
         spring.cancel()
