@@ -8,12 +8,14 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Build
 import android.view.HapticFeedbackConstants
+import android.view.View
 import androidx.core.content.ContextCompat
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.RecyclerView
 import com.romit.doubtbubble.R
 import com.romit.doubtbubble.model.DoubtItem
+import java.util.WeakHashMap
 import kotlin.math.abs
 
 /**
@@ -55,6 +57,7 @@ class DoubtSwipeCallback(
 
     private var lastThresholdPosition = RecyclerView.NO_POSITION
     private var lastThresholdCrossed = false
+    private val pendingSwipeActions = WeakHashMap<View, () -> Unit>()
 
     override fun getSwipeDirs(
         recyclerView: RecyclerView,
@@ -87,33 +90,43 @@ class DoubtSwipeCallback(
 
         val itemView = viewHolder.itemView
         val adapter = viewHolder.bindingAdapter
+        // Flush any prior unfinished swipe action on this same card before replacing it.
+        pendingSwipeActions.remove(itemView)?.invoke()
+
+        var dispatched = false
         val dispatchAction = {
-            when (direction) {
-                ItemTouchHelper.RIGHT -> onToggleSolved(row.doubt)
-                ItemTouchHelper.LEFT -> onSaveToVault(row.doubt)
+            if (!dispatched) {
+                dispatched = true
+                pendingSwipeActions.remove(itemView)
+                when (direction) {
+                    ItemTouchHelper.RIGHT -> onToggleSolved(row.doubt)
+                    ItemTouchHelper.LEFT -> onSaveToVault(row.doubt)
+                }
             }
         }
-
-        // Smoothly spring the card back to 0 before notifying adapter reset so there is no snap/flicker.
-        MotionTokens.springTo(
-            view = itemView,
-            property = DynamicAnimation.TRANSLATION_X,
-            finalValue = 0f,
-            stiffness = MotionTokens.SNAPPY_STIFFNESS,
-            dampingRatio = MotionTokens.SPATIAL_DAMPING
-        ) {
+        val finishAndReset = {
             itemView.translationX = 0f
             val curPos = viewHolder.bindingAdapterPosition
             if (curPos != RecyclerView.NO_POSITION) {
                 adapter?.notifyItemChanged(curPos)
             }
             dispatchAction()
-        } ?: run {
-            val curPos = viewHolder.bindingAdapterPosition
-            if (curPos != RecyclerView.NO_POSITION) {
-                adapter?.notifyItemChanged(curPos)
-            }
-            dispatchAction()
+        }
+
+        // Smoothly spring the card back to 0 before notifying adapter reset so there is no snap/flicker.
+        // Guard against canceled return springs (e.g. fast re-swipe) so the action is never silently dropped.
+        pendingSwipeActions[itemView] = dispatchAction
+        val anim = MotionTokens.springTo(
+            view = itemView,
+            property = DynamicAnimation.TRANSLATION_X,
+            finalValue = 0f,
+            stiffness = MotionTokens.SNAPPY_STIFFNESS,
+            dampingRatio = MotionTokens.SPATIAL_DAMPING
+        ) {
+            finishAndReset()
+        }
+        if (anim == null) {
+            finishAndReset()
         }
     }
 
@@ -134,6 +147,9 @@ class DoubtSwipeCallback(
         val itemView = viewHolder.itemView
         if (isCurrentlyActive) {
             MotionTokens.cancelViewSprings(itemView, DynamicAnimation.TRANSLATION_X)
+            pendingSwipeActions.remove(itemView)?.let { pending ->
+                itemView.post { pending() }
+            }
         }
         val maxSwipe = itemView.width * MAX_SWIPE_FRACTION
         val clampedDx = dX.coerceIn(-maxSwipe, maxSwipe)
