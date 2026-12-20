@@ -24,6 +24,24 @@ class DoubtRepository private constructor(context: Context) {
         SOLVED
     }
 
+    enum class ChapterSortOrder(val key: String, val label: String) {
+        NEWEST("newest", "Newest first"),
+        OLDEST("oldest", "Oldest first"),
+        UNSOLVED_FIRST("unsolved", "Unsolved first");
+
+        companion object {
+            fun fromKey(key: String?): ChapterSortOrder =
+                entries.firstOrNull { it.key == key } ?: NEWEST
+        }
+    }
+
+    data class BackupImportResult(
+        val importedDoubts: Int,
+        val importedSubjects: Int,
+        val importedChapters: Int,
+        val skippedDuplicates: Int
+    )
+
     data class SessionGroup(
         val sectionKey: String,
         val dateIso: String,
@@ -481,7 +499,8 @@ class DoubtRepository private constructor(context: Context) {
     fun getDoubtsForVaultChapter(
         chapterId: String,
         filter: DoubtFilter = DoubtFilter.ALL,
-        extraPredicate: ((DoubtItem) -> Boolean)? = null
+        extraPredicate: ((DoubtItem) -> Boolean)? = null,
+        sortOrder: ChapterSortOrder = ChapterSortOrder.NEWEST
     ): List<DoubtItem> {
         synchronized(lock) {
             val inChapter = doubts.filter { it.isVaulted && it.vaultChapterId == chapterId }
@@ -494,7 +513,59 @@ class DoubtRepository private constructor(context: Context) {
                 DoubtFilter.SOLVED -> inChapter.filter { it.isEffectivelySolved }
             }
             val finalItems = if (extraPredicate != null) filtered.filter(extraPredicate) else filtered
-            return finalItems.sortedByDescending { it.createdAtMillis }
+            return when (sortOrder) {
+                ChapterSortOrder.NEWEST -> finalItems.sortedByDescending { it.createdAtMillis }
+                ChapterSortOrder.OLDEST -> finalItems.sortedBy { it.createdAtMillis }
+                ChapterSortOrder.UNSOLVED_FIRST -> finalItems.sortedWith(
+                    compareBy<DoubtItem> { it.isEffectivelySolved }
+                        .thenByDescending { it.createdAtMillis }
+                )
+            }
+        }
+    }
+
+    fun getVaultOverviewStats(): Triple<Int, Int, Int> {
+        synchronized(lock) {
+            var total = 0
+            var solved = 0
+            for (item in doubts) {
+                if (item.isVaulted) {
+                    total++
+                    if (item.isEffectivelySolved) solved++
+                }
+            }
+            return Triple(total, solved, (total - solved).coerceAtLeast(0))
+        }
+    }
+
+    fun getAllUnsolvedVaultedDoubts(): List<DoubtItem> {
+        synchronized(lock) {
+            return doubts
+                .filter { it.isVaulted && !it.isEffectivelySolved }
+                .sortedBy { it.createdAtMillis }
+        }
+    }
+
+    fun getAllAvailableTags(): List<String> {
+        synchronized(lock) {
+            val seen = mutableSetOf<String>()
+            val result = mutableListOf<String>()
+            for (preset in DoubtItem.PRESET_TAGS) {
+                val key = preset.lowercase()
+                if (seen.add(key)) result.add(preset)
+            }
+            val customTags = mutableListOf<String>()
+            for (item in doubts) {
+                for (tag in item.tags) {
+                    val clean = DoubtItem.normalizeTag(tag)
+                    if (clean.isNotEmpty() && seen.add(clean.lowercase())) {
+                        customTags.add(clean)
+                    }
+                }
+            }
+            customTags.sortBy { it.lowercase() }
+            result.addAll(customTags)
+            return result
         }
     }
 
@@ -1345,6 +1416,81 @@ class DoubtRepository private constructor(context: Context) {
         }
     }
 
+    fun exportBackupV2Json(vaultRepo: VaultRepository): String {
+        val doubtsArr = synchronized(lock) { buildJsonArrayLocked() }
+        val vaultObj = vaultRepo.exportAsJsonObject()
+        return JSONObject().apply {
+            put("backupVersion", 2)
+            put("exportedAtMillis", System.currentTimeMillis())
+            put("doubts", doubtsArr)
+            put("vault", vaultObj)
+        }.toString(2)
+    }
+
+    fun importBackupJson(rawJson: String, vaultRepo: VaultRepository): BackupImportResult {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) throw IllegalArgumentException("Backup file is empty")
+
+        val doubtsArr: JSONArray
+        val vaultObj: JSONObject?
+        if (trimmed.startsWith("{")) {
+            val root = JSONObject(trimmed)
+            doubtsArr = root.optJSONArray("doubts")
+                ?: throw IllegalArgumentException("Missing \"doubts\" array in backup JSON")
+            vaultObj = root.optJSONObject("vault")
+        } else if (trimmed.startsWith("[")) {
+            doubtsArr = JSONArray(trimmed)
+            vaultObj = null
+        } else {
+            throw IllegalArgumentException("Unsupported JSON format")
+        }
+
+        val vaultImport = vaultRepo.importFromJsonObject(vaultObj)
+        var importedSubs = vaultImport.importedSubjects
+        var importedChs = vaultImport.importedChapters
+        var importedDoubts = 0
+        var skippedDuplicates = 0
+
+        val parsedItems = mutableListOf<DoubtItem>()
+        for (i in 0 until doubtsArr.length()) {
+            val obj = doubtsArr.optJSONObject(i) ?: continue
+            parsedItems.add(parseDoubtJson(obj, validateLocalImageExists = true))
+        }
+
+        synchronized(lock) {
+            val existingIds = doubts.map { it.id }.toMutableSet()
+            for (item in parsedItems) {
+                if (!existingIds.add(item.id)) {
+                    skippedDuplicates++
+                    continue
+                }
+                if (item.isVaulted && !item.vaultSubjectId.isNullOrBlank() && !item.vaultChapterId.isNullOrBlank()) {
+                    val (addedSub, addedCh) = vaultRepo.ensureFolderExistsForImport(
+                        subjectId = item.vaultSubjectId,
+                        chapterId = item.vaultChapterId,
+                        subjectNameHint = item.subject
+                    )
+                    importedSubs += addedSub
+                    importedChs += addedCh
+                }
+                doubts.add(item)
+                importedDoubts++
+            }
+            if (importedDoubts > 0) {
+                saveToDiskLocked()
+            }
+        }
+        if (importedDoubts > 0) {
+            notifyListeners()
+        }
+        return BackupImportResult(
+            importedDoubts = importedDoubts,
+            importedSubjects = importedSubs,
+            importedChapters = importedChs,
+            skippedDuplicates = skippedDuplicates
+        )
+    }
+
     private fun isSyntheticSectionId(sid: String?): Boolean {
         if (sid.isNullOrBlank()) return false
         return sid.startsWith(SessionPrefs.QUICK_SECTION_ID_PREFIX) ||
@@ -1470,95 +1616,102 @@ class DoubtRepository private constructor(context: Context) {
                 val arr = JSONArray(raw)
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
-                    val sessionId = if (obj.has("sessionId") && !obj.isNull("sessionId")) {
-                        obj.optString("sessionId").takeIf { it.isNotBlank() }
-                    } else {
-                        null
-                    }
-                    val sessionStart = if (obj.has("sessionStartMillis") && !obj.isNull("sessionStartMillis")) {
-                        obj.optLong("sessionStartMillis").takeIf { it > 0L }
-                    } else {
-                        null
-                    }
-                    val sessionEnd = if (obj.has("sessionEndMillis") && !obj.isNull("sessionEndMillis")) {
-                        obj.optLong("sessionEndMillis").takeIf { it > 0L }
-                    } else {
-                        null
-                    }
-                    val imagePath = if (obj.has("imagePath") && !obj.isNull("imagePath")) {
-                        obj.optString("imagePath").takeIf { it.isNotBlank() }
-                    } else {
-                        null
-                    }
-                    val questionLabel = if (obj.has("questionLabel") && !obj.isNull("questionLabel")) {
-                        obj.optString("questionLabel").takeIf { it.isNotBlank() }
-                    } else {
-                        null
-                    }
-                    val category = obj.optString("category", DoubtItem.CATEGORY_NOTE)
-                        .takeIf { it.isNotBlank() } ?: DoubtItem.CATEGORY_NOTE
-                    val legacyResolved = obj.optBoolean("resolved", false)
-                    val isSolved = if (obj.has("isSolved")) {
-                        obj.optBoolean("isSolved", legacyResolved)
-                    } else {
-                        legacyResolved
-                    }
-                    val syncedSolved = isSolved || legacyResolved
-                    val vaultSubjectId = if (obj.has("vaultSubjectId") && !obj.isNull("vaultSubjectId")) {
-                        obj.optString("vaultSubjectId").takeIf { it.isNotBlank() }
-                    } else {
-                        null
-                    }
-                    val vaultChapterId = if (obj.has("vaultChapterId") && !obj.isNull("vaultChapterId")) {
-                        obj.optString("vaultChapterId").takeIf { it.isNotBlank() }
-                    } else {
-                        null
-                    }
-                    val isVaulted = obj.optBoolean("isVaulted", false) &&
-                        !vaultSubjectId.isNullOrBlank() &&
-                        !vaultChapterId.isNullOrBlank()
-                    val isDirectVaultNote = isVaulted && obj.optBoolean("isDirectVaultNote", false)
-                    val tagsArr = obj.optJSONArray("tags")
-                    val loadedTags = if (tagsArr != null) {
-                        val rawList = mutableListOf<String>()
-                        for (t in 0 until tagsArr.length()) {
-                            val tag = tagsArr.optString(t)
-                            if (tag.isNotBlank()) rawList.add(tag)
-                        }
-                        DoubtItem.normalizeTags(rawList)
-                    } else {
-                        emptyList()
-                    }
-
-                    doubts.add(
-                        DoubtItem(
-                            id = obj.optString("id", UUID.randomUUID().toString()),
-                            title = obj.optString("title", "Doubt"),
-                            content = obj.optString("content", ""),
-                            subject = obj.optString("subject", ""),
-                            dateIso = obj.optString("dateIso", LocalDate.now().toString()),
-                            createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis()),
-                            resolved = syncedSolved,
-                            sessionId = sessionId,
-                            sessionLabel = obj.optString("sessionLabel", ""),
-                            sessionStartMillis = sessionStart,
-                            sessionEndMillis = sessionEnd,
-                            imagePath = imagePath,
-                            category = category,
-                            questionLabel = questionLabel,
-                            isSolved = syncedSolved,
-                            vaultSubjectId = if (isVaulted) vaultSubjectId else null,
-                            vaultChapterId = if (isVaulted) vaultChapterId else null,
-                            isVaulted = isVaulted,
-                            isDirectVaultNote = isDirectVaultNote,
-                            tags = loadedTags
-                        )
-                    )
+                    doubts.add(parseDoubtJson(obj, validateLocalImageExists = false))
                 }
             } catch (_: Exception) {
                 // Keep empty list if storage is corrupted
             }
         }
+    }
+
+    private fun parseDoubtJson(obj: JSONObject, validateLocalImageExists: Boolean): DoubtItem {
+        val sessionId = if (obj.has("sessionId") && !obj.isNull("sessionId")) {
+            obj.optString("sessionId").takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val sessionStart = if (obj.has("sessionStartMillis") && !obj.isNull("sessionStartMillis")) {
+            obj.optLong("sessionStartMillis").takeIf { it > 0L }
+        } else {
+            null
+        }
+        val sessionEnd = if (obj.has("sessionEndMillis") && !obj.isNull("sessionEndMillis")) {
+            obj.optLong("sessionEndMillis").takeIf { it > 0L }
+        } else {
+            null
+        }
+        val rawImagePath = if (obj.has("imagePath") && !obj.isNull("imagePath")) {
+            obj.optString("imagePath").takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val imagePath = if (validateLocalImageExists && rawImagePath != null) {
+            if (File(rawImagePath).exists()) rawImagePath else null
+        } else {
+            rawImagePath
+        }
+        val questionLabel = if (obj.has("questionLabel") && !obj.isNull("questionLabel")) {
+            obj.optString("questionLabel").takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val category = obj.optString("category", DoubtItem.CATEGORY_NOTE)
+            .takeIf { it.isNotBlank() } ?: DoubtItem.CATEGORY_NOTE
+        val legacyResolved = obj.optBoolean("resolved", false)
+        val isSolved = if (obj.has("isSolved")) {
+            obj.optBoolean("isSolved", legacyResolved)
+        } else {
+            legacyResolved
+        }
+        val syncedSolved = isSolved || legacyResolved
+        val vaultSubjectId = if (obj.has("vaultSubjectId") && !obj.isNull("vaultSubjectId")) {
+            obj.optString("vaultSubjectId").takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val vaultChapterId = if (obj.has("vaultChapterId") && !obj.isNull("vaultChapterId")) {
+            obj.optString("vaultChapterId").takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val isVaulted = obj.optBoolean("isVaulted", false) &&
+            !vaultSubjectId.isNullOrBlank() &&
+            !vaultChapterId.isNullOrBlank()
+        val isDirectVaultNote = isVaulted && obj.optBoolean("isDirectVaultNote", false)
+        val tagsArr = obj.optJSONArray("tags")
+        val loadedTags = if (tagsArr != null) {
+            val rawList = mutableListOf<String>()
+            for (t in 0 until tagsArr.length()) {
+                val tag = tagsArr.optString(t)
+                if (tag.isNotBlank()) rawList.add(tag)
+            }
+            DoubtItem.normalizeTags(rawList)
+        } else {
+            emptyList()
+        }
+
+        return DoubtItem(
+            id = obj.optString("id").takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
+            title = obj.optString("title", "Doubt"),
+            content = obj.optString("content", ""),
+            subject = obj.optString("subject", ""),
+            dateIso = obj.optString("dateIso", LocalDate.now().toString()),
+            createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis()),
+            resolved = syncedSolved,
+            sessionId = sessionId,
+            sessionLabel = obj.optString("sessionLabel", ""),
+            sessionStartMillis = sessionStart,
+            sessionEndMillis = sessionEnd,
+            imagePath = imagePath,
+            category = category,
+            questionLabel = questionLabel,
+            isSolved = syncedSolved,
+            vaultSubjectId = if (isVaulted) vaultSubjectId else null,
+            vaultChapterId = if (isVaulted) vaultChapterId else null,
+            isVaulted = isVaulted,
+            isDirectVaultNote = isDirectVaultNote,
+            tags = loadedTags
+        )
     }
 
     private fun buildJsonArrayLocked(): JSONArray {
