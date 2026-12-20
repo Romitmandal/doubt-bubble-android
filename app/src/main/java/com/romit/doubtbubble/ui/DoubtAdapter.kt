@@ -112,12 +112,37 @@ class DoubtAdapter(
 
     fun evictThumbnail(path: String) {
         if (path.isBlank()) return
-        thumbnailCache.remove(path)
+        val prefix = "$path:"
+        thumbnailCache.snapshot().keys
+            .filter { it == path || it.startsWith(prefix) }
+            .forEach { thumbnailCache.remove(it) }
         currentList.forEachIndexed { index, row ->
             if (row is Row.DoubtRow && row.doubt.imagePath == path) {
                 notifyItemChanged(index)
             }
         }
+    }
+
+    fun refreshStaleThumbnails() {
+        val cachedKeys = thumbnailCache.snapshot().keys
+        if (cachedKeys.isEmpty()) return
+        currentList.forEachIndexed { index, row ->
+            if (row is Row.DoubtRow) {
+                val path = row.doubt.imagePath ?: return@forEachIndexed
+                val currentKey = thumbnailCacheKey(path)
+                val prefix = "$path:"
+                val staleKeys = cachedKeys.filter { (it == path || it.startsWith(prefix)) && it != currentKey }
+                if (staleKeys.isNotEmpty()) {
+                    staleKeys.forEach { thumbnailCache.remove(it) }
+                    notifyItemChanged(index)
+                }
+            }
+        }
+    }
+
+    private fun thumbnailCacheKey(path: String): String {
+        val file = File(path)
+        return if (file.exists()) "$path:${file.lastModified()}:${file.length()}" else path
     }
 
     fun shutdown() {
@@ -181,7 +206,8 @@ class DoubtAdapter(
     }
 
     private fun loadThumbnailAsync(path: String, target: android.widget.ImageView) {
-        val cached = thumbnailCache.get(path)
+        val cacheKey = thumbnailCacheKey(path)
+        val cached = thumbnailCache.get(cacheKey)
         if (cached != null && !cached.isRecycled) {
             target.setImageBitmap(cached)
             return
@@ -196,7 +222,7 @@ class DoubtAdapter(
                         if (!bitmap.isRecycled) bitmap.recycle()
                         return@execute
                     }
-                    thumbnailCache.put(path, bitmap)
+                    thumbnailCache.put(cacheKey, bitmap)
                     thumbHandler.post {
                         if (target.tag == path && !bitmap.isRecycled) {
                             target.setImageBitmap(bitmap)
