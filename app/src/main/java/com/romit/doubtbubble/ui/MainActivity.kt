@@ -54,7 +54,9 @@ import com.romit.doubtbubble.model.DoubtItem
 import com.romit.doubtbubble.service.OverlayService
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStreamReader
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
 import java.util.concurrent.ExecutorService
@@ -95,6 +97,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var vaultItemsSwipeHelper: ItemTouchHelper
     private val dialogThumbExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val imageImportExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val backupExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val uiHandler = Handler(Looper.getMainLooper())
     private var paceTickRunnable: Runnable? = null
     private var pacePulseAnimator: ObjectAnimator? = null
@@ -106,9 +109,11 @@ class MainActivity : AppCompatActivity() {
     private var currentTab: MainTab = MainTab.RECENT
     private var currentFilter: DoubtFilter = DoubtFilter.ALL
     private var currentVaultFilter: DoubtFilter = DoubtFilter.ALL
+    private var selectedTagFilter: String? = null
+    private var selectedVaultTagFilter: String? = null
     private var searchQuery: String = ""
     private var isSearchExpanded = false
-    private var smartStripDismissed = false
+    private var dismissedUnfiledCount = 0
     private var lastSelectionCountDisplay = 0
     private var lastExamMinutesDisplay = -1
     private var hasRunInitialRecentCascade = false
@@ -147,6 +152,18 @@ class MainActivity : AppCompatActivity() {
         if (uri != null && target != null) {
             importImageFromUri(uri, target)
         }
+    }
+
+    private val createBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) saveBackupToUri(uri)
+    }
+
+    private val importBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) importBackupFromUri(uri)
     }
 
     private val overlayPermissionLauncher = registerForActivityResult(
@@ -267,7 +284,9 @@ class MainActivity : AppCompatActivity() {
             selectedVaultChapterId = savedInstanceState.getString(STATE_VAULT_CHAPTER_ID)
             searchQuery = savedInstanceState.getString(STATE_SEARCH_QUERY, "").orEmpty()
             isSearchExpanded = savedInstanceState.getBoolean(STATE_SEARCH_EXPANDED, false)
-            smartStripDismissed = savedInstanceState.getBoolean(STATE_SMART_STRIP_DISMISSED, false)
+            dismissedUnfiledCount = savedInstanceState.getInt(STATE_DISMISSED_UNFILED_COUNT, 0)
+            selectedTagFilter = savedInstanceState.getString(STATE_RECENT_TAG_FILTER)?.takeIf { it.isNotBlank() }
+            selectedVaultTagFilter = savedInstanceState.getString(STATE_VAULT_TAG_FILTER)?.takeIf { it.isNotBlank() }
             isSelectionMode = savedInstanceState.getBoolean(STATE_SELECTION_MODE, false)
             selectionScopeSessionKey = savedInstanceState.getString(STATE_SELECTION_SCOPE_KEY)
             savedInstanceState.getStringArrayList(STATE_SELECTED_IDS)?.let {
@@ -307,7 +326,9 @@ class MainActivity : AppCompatActivity() {
         outState.putString(STATE_VAULT_CHAPTER_ID, selectedVaultChapterId)
         outState.putString(STATE_SEARCH_QUERY, searchQuery)
         outState.putBoolean(STATE_SEARCH_EXPANDED, isSearchExpanded)
-        outState.putBoolean(STATE_SMART_STRIP_DISMISSED, smartStripDismissed)
+        outState.putInt(STATE_DISMISSED_UNFILED_COUNT, dismissedUnfiledCount)
+        outState.putString(STATE_RECENT_TAG_FILTER, selectedTagFilter)
+        outState.putString(STATE_VAULT_TAG_FILTER, selectedVaultTagFilter)
         outState.putBoolean(STATE_SELECTION_MODE, isSelectionMode)
         outState.putString(STATE_SELECTION_SCOPE_KEY, selectionScopeSessionKey)
         outState.putStringArrayList(STATE_SELECTED_IDS, ArrayList(selectedIds))
@@ -468,7 +489,21 @@ class MainActivity : AppCompatActivity() {
                 val loc = IntArray(2)
                 sourceView.getLocationOnScreen(loc)
                 val rect = Rect(loc[0], loc[1], loc[0] + sourceView.width, loc[1] + sourceView.height)
-                ImageViewerDialog.show(this, item, rect) { DoubtShareHelper.shareDoubt(this, it) }
+                ImageViewerDialog.show(
+                    context = this,
+                    item = item,
+                    sourceRect = rect,
+                    onEditClick = { target ->
+                        DoubtEditorDialogs.showEditDialog(this, repository, dialogThumbExecutor, target) {
+                            DoubtShareHelper.shareDoubt(this, it)
+                        }
+                    },
+                    onImageRotated = { rotatedPath ->
+                        recentAdapter.evictThumbnail(rotatedPath)
+                        vaultItemsAdapter.evictThumbnail(rotatedPath)
+                    },
+                    onShareClick = { DoubtShareHelper.shareDoubt(this, it) }
+                )
             },
             onShareClick = { item -> DoubtShareHelper.shareDoubt(this, item) },
             onSetSolved = { item, solved, anchorView ->
@@ -553,6 +588,9 @@ class MainActivity : AppCompatActivity() {
             isSwipeEnabled = { !isSelectionMode }
         )
         ItemTouchHelper(recentSwipeCallback).attachToRecyclerView(binding.rvDoubts)
+        binding.rvDoubts.setRecyclerListener { holder ->
+            recentSwipeCallback.flushPendingForView(holder.itemView)
+        }
 
         vaultFolderAdapter = VaultAdapter(
             onSubjectClick = { subject ->
@@ -577,6 +615,7 @@ class MainActivity : AppCompatActivity() {
             onChapterClick = { chapter ->
                 selectedVaultChapterId = chapter.id
                 currentVaultFilter = DoubtFilter.ALL
+                selectedVaultTagFilter = null
                 binding.chipGroupVaultFilter.check(R.id.chipVaultAll)
                 refreshVaultView()
             },
@@ -625,7 +664,21 @@ class MainActivity : AppCompatActivity() {
                 val loc = IntArray(2)
                 sourceView.getLocationOnScreen(loc)
                 val rect = Rect(loc[0], loc[1], loc[0] + sourceView.width, loc[1] + sourceView.height)
-                ImageViewerDialog.show(this, item, rect) { DoubtShareHelper.shareDoubt(this, it) }
+                ImageViewerDialog.show(
+                    context = this,
+                    item = item,
+                    sourceRect = rect,
+                    onEditClick = { target ->
+                        DoubtEditorDialogs.showEditDialog(this, repository, dialogThumbExecutor, target) {
+                            DoubtShareHelper.shareDoubt(this, it)
+                        }
+                    },
+                    onImageRotated = { rotatedPath ->
+                        recentAdapter.evictThumbnail(rotatedPath)
+                        vaultItemsAdapter.evictThumbnail(rotatedPath)
+                    },
+                    onShareClick = { DoubtShareHelper.shareDoubt(this, it) }
+                )
             },
             onShareClick = { item -> DoubtShareHelper.shareDoubt(this, item) },
             onSetSolved = { item, solved, anchorView ->
@@ -710,6 +763,9 @@ class MainActivity : AppCompatActivity() {
         )
         vaultItemsSwipeHelper = ItemTouchHelper(vaultSwipeCallback)
         vaultItemsSwipeHelper.attachToRecyclerView(binding.rvVault)
+        binding.rvVault.setRecyclerListener { holder ->
+            vaultSwipeCallback.flushPendingForView(holder.itemView)
+        }
 
         binding.rvVault.layoutManager = LinearLayoutManager(this)
         binding.rvVault.adapter = vaultFolderAdapter
@@ -750,14 +806,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnExportAll.setOnClickListener {
-            DoubtShareHelper.showExportDialog(this, repository)
+            openExportBackupDialog()
         }
 
         binding.btnSettings.setOnClickListener {
             SettingsDialog.show(
                 context = this,
                 sessionPrefs = sessionPrefs,
-                onExportRequested = { DoubtShareHelper.showExportDialog(this, repository) },
+                onExportRequested = { openExportBackupDialog() },
                 onBatteryCheckRequested = { promptBatteryOptimization(forcePrompt = true) },
                 onAutoDeleteChanged = { days ->
                     val removed = repository.purgeOldDoubts(days)
@@ -990,13 +1046,207 @@ class MainActivity : AppCompatActivity() {
             }
             refreshVaultView()
         }
+
+        binding.btnRecentTagFilter.setOnClickListener {
+            showTagFilterChooser(forVault = false)
+        }
+        val clearRecentTag = View.OnClickListener {
+            selectedTagFilter = null
+            refreshDoubts()
+        }
+        binding.chipRecentActiveTag.setOnClickListener(clearRecentTag)
+        binding.chipRecentActiveTag.setOnCloseIconClickListener(clearRecentTag)
+
+        binding.btnVaultTagFilter.setOnClickListener {
+            showTagFilterChooser(forVault = true)
+        }
+        val clearVaultTag = View.OnClickListener {
+            selectedVaultTagFilter = null
+            refreshVaultView()
+        }
+        binding.chipVaultActiveTag.setOnClickListener(clearVaultTag)
+        binding.chipVaultActiveTag.setOnCloseIconClickListener(clearVaultTag)
+    }
+
+    private fun showTagFilterChooser(forVault: Boolean) {
+        val availableTags = repository.getAllAvailableTags()
+        val options = arrayOf("All Tags") + availableTags.toTypedArray()
+        val activeTag = if (forVault) selectedVaultTagFilter else selectedTagFilter
+        val checkedIndex = if (activeTag == null) {
+            0
+        } else {
+            val idx = availableTags.indexOfFirst { it.equals(activeTag, ignoreCase = true) }
+            if (idx >= 0) idx + 1 else 0
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Filter by Tag")
+            .setSingleChoiceItems(options, checkedIndex) { dialog, which ->
+                val chosen = if (which == 0) null else availableTags.getOrNull(which - 1)
+                if (forVault) {
+                    selectedVaultTagFilter = chosen
+                    refreshVaultView()
+                } else {
+                    selectedTagFilter = chosen
+                    refreshDoubts()
+                }
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun updateTagFilterUi(
+        button: android.widget.ImageButton,
+        activeContainer: View,
+        activeChip: com.google.android.material.chip.Chip,
+        activeTag: String?
+    ) {
+        if (!activeTag.isNullOrBlank()) {
+            button.imageTintList = ContextCompat.getColorStateList(this, R.color.primary)
+            button.setBackgroundResource(R.drawable.bg_tag_chip)
+            activeContainer.visibility = View.VISIBLE
+            activeChip.text = "Tag: $activeTag"
+        } else {
+            button.imageTintList = ContextCompat.getColorStateList(this, R.color.text_secondary)
+            val typedValue = android.util.TypedValue()
+            if (theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, typedValue, true)) {
+                button.setBackgroundResource(typedValue.resourceId)
+            } else {
+                button.background = null
+            }
+            activeContainer.visibility = View.GONE
+        }
+    }
+
+    private fun matchesTagFilter(item: DoubtItem, activeTag: String?): Boolean {
+        if (activeTag.isNullOrBlank()) return true
+        return item.tags.any { it.equals(activeTag, ignoreCase = true) }
+    }
+
+    private fun openExportBackupDialog() {
+        DoubtShareHelper.showExportDialog(
+            context = this,
+            repository = repository,
+            vaultRepo = vaultRepo,
+            onSaveBackupFile = {
+                val suggestedName = "doubtbubble-backup-${LocalDate.now()}.json"
+                try {
+                    createBackupLauncher.launch(suggestedName)
+                } catch (_: Exception) {
+                    Toast.makeText(this, "No document saver available on this device", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onRestoreBackupFile = {
+                try {
+                    importBackupLauncher.launch(arrayOf("application/json", "text/*"))
+                } catch (_: Exception) {
+                    Toast.makeText(this, "No file picker available on this device", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+    }
+
+    private fun saveBackupToUri(uri: Uri) {
+        if (backupExecutor.isShutdown) return
+        Toast.makeText(this, "Saving backup…", Toast.LENGTH_SHORT).show()
+        try {
+            backupExecutor.execute {
+                val ok = try {
+                    val json = repository.exportBackupV2Json(vaultRepo)
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } ?: throw IllegalStateException("Could not open output stream")
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        Toast.makeText(
+                            this,
+                            if (ok) "Backup saved (.json)" else "Failed to save backup file",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+        }
+    }
+
+    private fun importBackupFromUri(uri: Uri) {
+        if (backupExecutor.isShutdown) return
+        Toast.makeText(this, "Importing backup…", Toast.LENGTH_SHORT).show()
+        try {
+            backupExecutor.execute {
+                val outcome = try {
+                    val declaredSize = try {
+                        contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+                    } catch (_: Exception) {
+                        -1L
+                    }
+                    if (declaredSize > MAX_BACKUP_BYTES) {
+                        throw IllegalArgumentException("Backup file is too large (max 10 MB)")
+                    }
+                    val raw = contentResolver.openInputStream(uri)?.use { input ->
+                        val reader = InputStreamReader(input, Charsets.UTF_8)
+                        val sb = StringBuilder()
+                        val buf = CharArray(8192)
+                        var totalChars = 0
+                        while (true) {
+                            val read = reader.read(buf)
+                            if (read < 0) break
+                            totalChars += read
+                            if (totalChars > MAX_BACKUP_BYTES) {
+                                throw IllegalArgumentException("Backup file is too large (max 10 MB)")
+                            }
+                            sb.append(buf, 0, read)
+                        }
+                        sb.toString()
+                    } ?: throw IllegalArgumentException("Could not read selected file")
+                    Result.success(repository.importBackupJson(raw, vaultRepo))
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    outcome.onSuccess { res ->
+                        val folders = res.importedSubjects + res.importedChapters
+                        val msg = buildString {
+                            append("Imported ${res.importedDoubts} doubt")
+                            if (res.importedDoubts != 1) append("s")
+                            append(" & $folders Vault folder")
+                            if (folders != 1) append("s")
+                            if (res.skippedDuplicates > 0) {
+                                append(" (${res.skippedDuplicates} duplicate")
+                                if (res.skippedDuplicates != 1) append("s")
+                                append(" skipped)")
+                            }
+                        }
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                        refreshAllViews()
+                    }.onFailure { err ->
+                        val reason = err.message?.takeIf { it.isNotBlank() } ?: "Invalid JSON backup"
+                        Toast.makeText(this, "Import failed: $reason", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+        }
     }
 
     private fun setupSmartOrganizeStrip() {
         binding.btnSmartStripDismiss.setOnClickListener {
-            smartStripDismissed = true
+            val currentUnfiled = repository.getDayGroups(DoubtFilter.ALL)
+                .flatMap { it.sessions }
+                .filter { it.isQuickFallback || it.isGeneral }
+                .sumOf { it.doubts.size }
+            dismissedUnfiledCount = currentUnfiled
             MotionTokens.springFade(binding.layoutSmartStrip, 0f) {
-                if (smartStripDismissed) binding.layoutSmartStrip.visibility = View.GONE
+                if (dismissedUnfiledCount >= currentUnfiled) {
+                    binding.layoutSmartStrip.visibility = View.GONE
+                }
             }
         }
         binding.layoutSmartStrip.setOnClickListener {
@@ -1136,6 +1386,17 @@ class MainActivity : AppCompatActivity() {
             navigateVaultUp()
         }
 
+        binding.btnVaultOverviewRevise.setOnClickListener {
+            startActivity(
+                ReviseActivity.createIntent(
+                    context = this,
+                    title = "All Unsolved Vault",
+                    unsolvedOnly = true,
+                    reviseAllVaulted = true
+                )
+            )
+        }
+
         binding.btnVaultRevise.setOnClickListener {
             val chapter = vaultRepo.getChapterById(selectedVaultChapterId) ?: return@setOnClickListener
             val subject = vaultRepo.getSubjectById(selectedVaultSubjectId)
@@ -1160,6 +1421,7 @@ class MainActivity : AppCompatActivity() {
             popup.menu.add(0, 3, 2, "Add Note")
             popup.menu.add(0, 4, 3, "Add Image / Screenshot")
             popup.menu.add(0, 5, 4, "Select Items")
+            popup.menu.add(0, 6, 5, "Sort: ${sessionPrefs.chapterSortOrder.label}")
             popup.setOnMenuItemClickListener { menuItem ->
                 when (menuItem.itemId) {
                     1 -> {
@@ -1167,8 +1429,11 @@ class MainActivity : AppCompatActivity() {
                         DoubtShareHelper.showShareCategoryDialog(this, allItems, chapterTitle)
                     }
                     2 -> {
-                        val items = repository.getDoubtsForVaultChapter(chapter.id, currentVaultFilter)
-                            .sortedBy { it.createdAtMillis }
+                        val items = repository.getDoubtsForVaultChapter(
+                            chapterId = chapter.id,
+                            filter = currentVaultFilter,
+                            sortOrder = sessionPrefs.chapterSortOrder
+                        )
                         if (items.isEmpty()) {
                             Toast.makeText(this, "No items to copy in this chapter", Toast.LENGTH_SHORT).show()
                         } else {
@@ -1183,6 +1448,7 @@ class MainActivity : AppCompatActivity() {
                     3 -> VaultDialogs.showAddVaultNoteDialog(this, repository, subject, chapter)
                     4 -> launchImagePickerForVaultChapter(subject.id, chapter.id, subject.name)
                     5 -> enterSelectionMode(initialIds = emptySet(), scopeSessionKey = null)
+                    6 -> showChapterSortDialog()
                 }
                 true
             }
@@ -1220,6 +1486,21 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun showChapterSortDialog() {
+        val modes = DoubtRepository.ChapterSortOrder.entries
+        val labels = modes.map { it.label }.toTypedArray()
+        val currentIdx = modes.indexOf(sessionPrefs.chapterSortOrder).coerceAtLeast(0)
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Sort Chapter Items")
+            .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
+                sessionPrefs.chapterSortOrder = modes[which]
+                refreshVaultView()
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun navigateVaultUp(): Boolean {
@@ -1438,6 +1719,7 @@ class MainActivity : AppCompatActivity() {
         pacePulseAnimator?.cancel()
         dialogThumbExecutor.shutdownNow()
         imageImportExecutor.shutdownNow()
+        backupExecutor.shutdownNow()
         recentAdapter.shutdown()
         vaultItemsAdapter.shutdown()
         super.onDestroy()
@@ -1490,10 +1772,22 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshDoubts() {
         val query = searchQuery
+        val tagFilter = selectedTagFilter
+        updateTagFilterUi(
+            button = binding.btnRecentTagFilter,
+            activeContainer = binding.layoutRecentActiveTag,
+            activeChip = binding.chipRecentActiveTag,
+            activeTag = tagFilter
+        )
+        val extraPred: ((DoubtItem) -> Boolean)? = if (query.isNotBlank() || !tagFilter.isNullOrBlank()) {
+            { item -> matchesSearch(item, query) && matchesTagFilter(item, tagFilter) }
+        } else {
+            null
+        }
         val allDayGroups = repository.getDayGroups(DoubtFilter.ALL)
         val allRecentItems = allDayGroups
             .flatMap { day -> day.sessions.flatMap { it.doubts } }
-            .let { list -> if (query.isNotBlank()) list.filter { matchesSearch(it, query) } else list }
+            .let { list -> if (extraPred != null) list.filter(extraPred) else list }
 
         val allCount = allRecentItems.size
         val orCount = allRecentItems.count { it.category == DoubtItem.CATEGORY_SKIPPED_OR }
@@ -1507,12 +1801,15 @@ class MainActivity : AppCompatActivity() {
         binding.chipFilterDoubts.text = if (doubtCount > 0) "Doubts $doubtCount" else getString(R.string.filter_doubts)
         binding.chipFilterSolved.text = if (solvedCount > 0) "Solved $solvedCount" else getString(R.string.filter_solved)
 
-        // Smart Organize Strip for unfiled Quick Captures / General items
+        // Smart Organize Strip for unfiled Quick Captures / General items (reappears if new unfiled captures arrive)
         val unfiledCount = allDayGroups
             .flatMap { it.sessions }
             .filter { it.isQuickFallback || it.isGeneral }
             .sumOf { it.doubts.size }
-        if (unfiledCount > 0 && !smartStripDismissed && query.isBlank()) {
+        if (unfiledCount < dismissedUnfiledCount) {
+            dismissedUnfiledCount = unfiledCount
+        }
+        if (unfiledCount > 0 && unfiledCount > dismissedUnfiledCount && query.isBlank() && tagFilter.isNullOrBlank()) {
             binding.layoutSmartStrip.visibility = View.VISIBLE
             binding.tvSmartStripText.text = if (unfiledCount == 1) {
                 "1 unfiled capture • Organize"
@@ -1525,7 +1822,7 @@ class MainActivity : AppCompatActivity() {
 
         val groups = repository.getDayGroups(
             filter = currentFilter,
-            extraPredicate = if (query.isNotBlank()) { item -> matchesSearch(item, query) } else null
+            extraPredicate = extraPred
         )
         val shouldCascade = !hasRunInitialRecentCascade && groups.isNotEmpty() && currentTab == MainTab.RECENT
         recentAdapter.submitGroups(groups) {
@@ -1537,6 +1834,10 @@ class MainActivity : AppCompatActivity() {
         binding.layoutEmpty.visibility = if (groups.isEmpty()) View.VISIBLE else View.GONE
         if (groups.isEmpty()) {
             when {
+                !tagFilter.isNullOrBlank() -> {
+                    binding.tvEmptyTitle.text = "No items tagged \"$tagFilter\""
+                    binding.tvEmptySubtitle.text = "Tap the active tag chip above to clear the filter."
+                }
                 query.isNotBlank() -> {
                     binding.tvEmptyTitle.text = "No matches for \"$query\""
                     binding.tvEmptySubtitle.text = "Try searching another doubt note, title, subject, or chapter."
@@ -1559,9 +1860,9 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        val exportEnabled = allDayGroups.isNotEmpty()
-        binding.btnExportAll.isEnabled = exportEnabled
-        binding.btnExportAll.alpha = if (exportEnabled) 1f else 0.38f
+        // Always keep Export/Backup accessible so users can restore a JSON backup even on an empty install.
+        binding.btnExportAll.isEnabled = true
+        binding.btnExportAll.alpha = 1f
     }
 
     private fun refreshVaultView() {
@@ -1580,13 +1881,22 @@ class MainActivity : AppCompatActivity() {
             subject == null -> {
                 // Level 1: Subjects List
                 binding.layoutVaultHeader.visibility = View.GONE
-                binding.scrollVaultFilters.visibility = View.GONE
+                binding.layoutVaultFiltersRow.visibility = View.GONE
+                binding.layoutVaultActiveTag.visibility = View.GONE
                 binding.fabVaultAdd.text = "New Subject"
                 if (currentTab == MainTab.VAULT && !isSelectionMode) {
                     binding.fabVaultAdd.visibility = View.VISIBLE
                 }
                 if (binding.rvVault.adapter !== vaultFolderAdapter) {
                     binding.rvVault.adapter = vaultFolderAdapter
+                }
+                val (totalVaulted, solvedVaulted, unsolvedVaulted) = repository.getVaultOverviewStats()
+                if (totalVaulted > 0 && query.isBlank()) {
+                    binding.layoutVaultOverview.visibility = View.VISIBLE
+                    binding.tvVaultOverviewStats.text = "$totalVaulted vaulted • $solvedVaulted solved • $unsolvedVaulted left"
+                    binding.btnVaultOverviewRevise.visibility = if (unsolvedVaulted > 0) View.VISIBLE else View.GONE
+                } else {
+                    binding.layoutVaultOverview.visibility = View.GONE
                 }
                 val allSubjects = vaultRepo.getSubjects()
                 val allDoubts = if (query.isNotBlank()) repository.getAllDoubts() else emptyList()
@@ -1636,7 +1946,9 @@ class MainActivity : AppCompatActivity() {
                 binding.tvVaultHeaderSubtitle.text = "$subSolved/$subTotal solved"
                 binding.btnVaultRevise.visibility = View.GONE
                 binding.btnVaultMore.visibility = View.GONE
-                binding.scrollVaultFilters.visibility = View.GONE
+                binding.layoutVaultOverview.visibility = View.GONE
+                binding.layoutVaultFiltersRow.visibility = View.GONE
+                binding.layoutVaultActiveTag.visibility = View.GONE
                 binding.fabVaultAdd.text = "New Chapter"
                 if (currentTab == MainTab.VAULT && !isSelectionMode) {
                     binding.fabVaultAdd.visibility = View.VISIBLE
@@ -1690,7 +2002,15 @@ class MainActivity : AppCompatActivity() {
                 binding.tvVaultHeaderSubtitle.text = subject.name
                 binding.btnVaultRevise.visibility = View.VISIBLE
                 binding.btnVaultMore.visibility = View.VISIBLE
-                binding.scrollVaultFilters.visibility = View.VISIBLE
+                binding.layoutVaultOverview.visibility = View.GONE
+                binding.layoutVaultFiltersRow.visibility = View.VISIBLE
+                val vaultTag = selectedVaultTagFilter
+                updateTagFilterUi(
+                    button = binding.btnVaultTagFilter,
+                    activeContainer = binding.layoutVaultActiveTag,
+                    activeChip = binding.chipVaultActiveTag,
+                    activeTag = vaultTag
+                )
                 binding.fabVaultAdd.text = "Add"
                 binding.fabVaultAdd.visibility = if (currentTab == MainTab.VAULT && !isSelectionMode) {
                     View.VISIBLE
@@ -1701,10 +2021,16 @@ class MainActivity : AppCompatActivity() {
                     binding.rvVault.adapter = vaultItemsAdapter
                 }
 
+                val extraVaultPred: ((DoubtItem) -> Boolean)? = if (searchQuery.isNotBlank() || !vaultTag.isNullOrBlank()) {
+                    { item -> matchesSearch(item, searchQuery) && matchesTagFilter(item, vaultTag) }
+                } else {
+                    null
+                }
                 val allChapterItems = repository.getDoubtsForVaultChapter(
                     chapterId = chapter.id,
                     filter = DoubtFilter.ALL,
-                    extraPredicate = if (searchQuery.isNotBlank()) { item -> matchesSearch(item, searchQuery) } else null
+                    extraPredicate = extraVaultPred,
+                    sortOrder = sessionPrefs.chapterSortOrder
                 )
                 val chAll = allChapterItems.size
                 val chOr = allChapterItems.count { it.category == DoubtItem.CATEGORY_SKIPPED_OR }
@@ -1722,7 +2048,8 @@ class MainActivity : AppCompatActivity() {
                 val items = repository.getDoubtsForVaultChapter(
                     chapterId = chapter.id,
                     filter = currentVaultFilter,
-                    extraPredicate = if (searchQuery.isNotBlank()) { item -> matchesSearch(item, searchQuery) } else null
+                    extraPredicate = extraVaultPred,
+                    sortOrder = sessionPrefs.chapterSortOrder
                 )
                 val levelKey = "items:${chapter.id}"
                 val shouldCascade = lastVaultCascadeLevel != levelKey && items.isNotEmpty() && currentTab == MainTab.VAULT
@@ -1733,15 +2060,15 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 binding.layoutVaultEmpty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
-                binding.tvVaultEmptyTitle.text = if (searchQuery.isNotBlank()) {
-                    "No matches for \"$searchQuery\""
-                } else {
-                    getString(R.string.vault_empty_items_title)
+                binding.tvVaultEmptyTitle.text = when {
+                    !vaultTag.isNullOrBlank() -> "No items tagged \"$vaultTag\""
+                    searchQuery.isNotBlank() -> "No matches for \"$searchQuery\""
+                    else -> getString(R.string.vault_empty_items_title)
                 }
-                binding.tvVaultEmptySubtitle.text = if (searchQuery.isNotBlank()) {
-                    "Clear search or switch filter chips."
-                } else {
-                    getString(R.string.vault_empty_items_subtitle)
+                binding.tvVaultEmptySubtitle.text = when {
+                    !vaultTag.isNullOrBlank() -> "Tap the active tag chip above to clear the filter."
+                    searchQuery.isNotBlank() -> "Clear search or switch filter chips."
+                    else -> getString(R.string.vault_empty_items_subtitle)
                 }
             }
         }
@@ -2138,7 +2465,7 @@ class MainActivity : AppCompatActivity() {
             ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
             ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
             ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
-            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(-1f, -1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
             ExifInterface.ORIENTATION_TRANSPOSE -> {
                 matrix.postRotate(90f)
                 matrix.postScale(-1f, 1f)
@@ -2201,16 +2528,25 @@ class MainActivity : AppCompatActivity() {
         val idsInScope: List<String> = when {
             currentTab == MainTab.VAULT && selectedVaultChapterId != null -> {
                 val chId = selectedVaultChapterId ?: return
+                val extraPred: ((DoubtItem) -> Boolean)? =
+                    if (searchQuery.isNotBlank() || !selectedVaultTagFilter.isNullOrBlank()) {
+                        { item -> matchesSearch(item, searchQuery) && matchesTagFilter(item, selectedVaultTagFilter) }
+                    } else null
                 repository.getDoubtsForVaultChapter(
                     chapterId = chId,
                     filter = currentVaultFilter,
-                    extraPredicate = if (searchQuery.isNotBlank()) { item -> matchesSearch(item, searchQuery) } else null
+                    extraPredicate = extraPred,
+                    sortOrder = sessionPrefs.chapterSortOrder
                 ).map { it.id }
             }
             selectionScopeSessionKey != null -> {
+                val extraPred: ((DoubtItem) -> Boolean)? =
+                    if (searchQuery.isNotBlank() || !selectedTagFilter.isNullOrBlank()) {
+                        { item -> matchesSearch(item, searchQuery) && matchesTagFilter(item, selectedTagFilter) }
+                    } else null
                 val groups = repository.getDayGroups(
                     filter = currentFilter,
-                    extraPredicate = if (searchQuery.isNotBlank()) { item -> matchesSearch(item, searchQuery) } else null
+                    extraPredicate = extraPred
                 )
                 groups.flatMap { it.sessions }
                     .firstOrNull { it.sectionKey == selectionScopeSessionKey }
@@ -2219,9 +2555,13 @@ class MainActivity : AppCompatActivity() {
                     .orEmpty()
             }
             else -> {
+                val extraPred: ((DoubtItem) -> Boolean)? =
+                    if (searchQuery.isNotBlank() || !selectedTagFilter.isNullOrBlank()) {
+                        { item -> matchesSearch(item, searchQuery) && matchesTagFilter(item, selectedTagFilter) }
+                    } else null
                 repository.getDayGroups(
                     filter = currentFilter,
-                    extraPredicate = if (searchQuery.isNotBlank()) { item -> matchesSearch(item, searchQuery) } else null
+                    extraPredicate = extraPred
                 ).flatMap { day -> day.sessions.flatMap { s -> s.doubts.map { it.id } } }
             }
         }
@@ -2431,7 +2771,25 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (targets.isEmpty()) {
-            Toast.makeText(this, "No other sessions to move into", Toast.LENGTH_SHORT).show()
+            if (items.any { !it.isVaulted }) {
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("No Other Sessions Yet")
+                    .setMessage("There are no other sessions to move these items into. Would you like to save them to your Subject Vault instead?")
+                    .setPositiveButton("Save All to Vault") { _, _ ->
+                        VaultDialogs.showSaveToVaultPickerForItems(
+                            context = this,
+                            vaultRepo = vaultRepo,
+                            doubtRepo = repository,
+                            items = items,
+                            pickerTitle = if (items.size == 1) "Move item" else "${items.size} items",
+                            onFiled = { _, _ -> onMoved?.invoke() }
+                        )
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            } else {
+                Toast.makeText(this, "No other sessions to move into", Toast.LENGTH_SHORT).show()
+            }
             return
         }
 
@@ -2622,17 +2980,20 @@ class MainActivity : AppCompatActivity() {
 
         private const val MAX_IMPORT_DIM_PX = 2048
         private const val IMPORT_JPEG_QUALITY = 80
+        private const val MAX_BACKUP_BYTES = 10L * 1024L * 1024L
         private const val UNDO_DURATION_MS = 4000L
         private const val EXAM_PACE_TICK_MS = 15_000L
 
         private const val STATE_TAB = "state_tab"
         private const val STATE_FILTER = "state_filter"
         private const val STATE_VAULT_FILTER = "state_vault_filter"
+        private const val STATE_RECENT_TAG_FILTER = "state_recent_tag_filter"
+        private const val STATE_VAULT_TAG_FILTER = "state_vault_tag_filter"
         private const val STATE_VAULT_SUBJECT_ID = "state_vault_subject_id"
         private const val STATE_VAULT_CHAPTER_ID = "state_vault_chapter_id"
         private const val STATE_SEARCH_QUERY = "state_search_query"
         private const val STATE_SEARCH_EXPANDED = "state_search_expanded"
-        private const val STATE_SMART_STRIP_DISMISSED = "state_smart_strip_dismissed"
+        private const val STATE_DISMISSED_UNFILED_COUNT = "state_dismissed_unfiled_count"
         private const val STATE_SELECTION_MODE = "state_selection_mode"
         private const val STATE_SELECTION_SCOPE_KEY = "state_selection_scope_key"
         private const val STATE_SELECTED_IDS = "state_selected_ids"
