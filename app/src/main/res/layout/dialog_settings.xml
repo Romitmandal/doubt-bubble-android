@@ -220,5 +220,42 @@
             app:iconTint="@color/primary"
             app:strokeColor="@color/card_stroke" />
 
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/bg_settings_group"
+            android:orientation="vertical"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="10dp">
+
+            <TextView
+                android:id="@+id/tvSettingsStorageStats"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFeatureSettings="tnum"
+                android:text="Private storage: 0 screenshots • 0 KB"
+                android:textColor="@color/text_secondary"
+                android:textSize="12.5sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnSettingsCleanOrphans"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="start|center_vertical"
+                android:minHeight="48dp"
+                android:paddingHorizontal="12dp"
+                android:text="Clean Unused Files"
+                android:textColor="@color/text_primary"
+                app:cornerRadius="@dimen/radius_md"
+                app:icon="@drawable/ic_delete"
+                app:iconPadding="10dp"
+                app:iconSize="18dp"
+                app:iconTint="@color/danger"
+                app:strokeColor="@color/card_stroke" />
+        </LinearLayout>
+
     </LinearLayout>
 </ScrollView>

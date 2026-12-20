@@ -21,6 +21,12 @@
         android:paddingTop="64dp"
         android:paddingBottom="96dp" />
 
+    <com.romit.doubtbubble.ui.CropOverlayView
+        android:id="@+id/cropOverlayView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
     <!-- Top Dark-Glass Chrome Bar -->
     <LinearLayout
         android:id="@+id/viewerChromeTop"
@@ -84,6 +90,25 @@
         android:paddingBottom="12dp">
 
         <TextView
+            android:id="@+id/tvViewerNotePreview"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/bg_viewer_pill_glass"
+            android:clickable="true"
+            android:ellipsize="end"
+            android:focusable="true"
+            android:lineSpacingExtra="2dp"
+            android:maxLines="2"
+            android:minHeight="40dp"
+            android:paddingHorizontal="14dp"
+            android:paddingVertical="9dp"
+            android:textColor="@color/viewer_text_primary"
+            android:textSize="12.5sp"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/tvViewerZoomHint"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="6dp"
@@ -94,6 +119,7 @@
             android:textSize="11.5sp" />
 
         <LinearLayout
+            android:id="@+id/layoutViewerActions"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
@@ -103,7 +129,7 @@
                 android:id="@+id/btnViewerRotate"
                 android:layout_width="@dimen/touch_target_min"
                 android:layout_height="@dimen/touch_target_min"
-                android:layout_marginEnd="10dp"
+                android:layout_marginEnd="8dp"
                 android:background="@drawable/bg_viewer_pill_glass"
                 android:contentDescription="Rotate screenshot 90 degrees"
                 android:padding="12dp"
@@ -111,10 +137,21 @@
                 app:tint="@color/viewer_text_primary" />
 
             <ImageButton
+                android:id="@+id/btnViewerCrop"
+                android:layout_width="@dimen/touch_target_min"
+                android:layout_height="@dimen/touch_target_min"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/bg_viewer_pill_glass"
+                android:contentDescription="Crop screenshot"
+                android:padding="12dp"
+                android:src="@drawable/ic_crop"
+                app:tint="@color/viewer_text_primary" />
+
+            <ImageButton
                 android:id="@+id/btnViewerEdit"
                 android:layout_width="@dimen/touch_target_min"
                 android:layout_height="@dimen/touch_target_min"
-                android:layout_marginEnd="10dp"
+                android:layout_marginEnd="8dp"
                 android:background="@drawable/bg_viewer_pill_glass"
                 android:contentDescription="Edit doubt note"
                 android:padding="12dp"
@@ -127,7 +164,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="48dp"
                 android:minHeight="48dp"
-                android:paddingHorizontal="20dp"
+                android:paddingHorizontal="18dp"
                 android:text="Share"
                 android:textColor="@color/viewer_text_primary"
                 android:textSize="13.5sp"
@@ -138,6 +175,47 @@
                 app:iconTint="@color/primary"
                 app:strokeColor="@color/overlay_glass_stroke"
                 app:strokeWidth="1dp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/layoutViewerCropActions"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnViewerCropCancel"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginEnd="12dp"
+                android:minHeight="48dp"
+                android:paddingHorizontal="20dp"
+                android:text="Cancel"
+                android:textColor="@color/viewer_text_primary"
+                android:textSize="13.5sp"
+                app:backgroundTint="@color/viewer_chrome_bg"
+                app:cornerRadius="999dp"
+                app:strokeColor="@color/overlay_glass_stroke"
+                app:strokeWidth="1dp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnViewerCropSave"
+                style="@style/Widget.Material3.Button"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:minHeight="48dp"
+                android:paddingHorizontal="22dp"
+                android:text="Save Crop"
+                android:textColor="@color/on_primary"
+                android:textSize="13.5sp"
+                app:backgroundTint="@color/primary"
+                app:cornerRadius="999dp"
+                app:icon="@drawable/ic_check"
+                app:iconSize="18dp"
+                app:iconTint="@color/on_primary" />
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>

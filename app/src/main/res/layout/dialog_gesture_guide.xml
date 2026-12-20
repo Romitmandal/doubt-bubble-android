@@ -58,7 +58,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:lineSpacingExtra="2dp"
-                android:text="• Sec A..D — Tag question section in one tap\n• +Q# — Auto-increment question number label\n• + Doubt — Type or dictate a doubt note immediately"
+                android:text="• Sec A..D — Tag question section in one tap\n• +Q# — Enter question number label (e.g. Q14)\n• + Doubt — Type a quick doubt note on the bar"
                 android:textColor="@color/text_primary"
                 android:textSize="13sp" />
         </LinearLayout>
