@@ -110,6 +110,16 @@ class DoubtAdapter(
         rebuildRows()
     }
 
+    fun evictThumbnail(path: String) {
+        if (path.isBlank()) return
+        thumbnailCache.remove(path)
+        currentList.forEachIndexed { index, row ->
+            if (row is Row.DoubtRow && row.doubt.imagePath == path) {
+                notifyItemChanged(index)
+            }
+        }
+    }
+
     fun shutdown() {
         thumbHandler.removeCallbacksAndMessages(null)
         thumbExecutor.shutdownNow()
