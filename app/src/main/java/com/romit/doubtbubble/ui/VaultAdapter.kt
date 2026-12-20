@@ -77,9 +77,11 @@ class VaultAdapter(
         }
 
         fun bind(row: VaultRow.SubjectRow) {
-            MotionTokens.cancelScaleSprings(binding.root)
+            MotionTokens.cancelAllSprings(binding.root)
             binding.root.scaleX = 1f
             binding.root.scaleY = 1f
+            binding.root.translationY = 0f
+            binding.root.alpha = 1f
             val subject = row.subject
             val accentColor = parseColorSafe(
                 subject.colorHex,
@@ -130,9 +132,11 @@ class VaultAdapter(
         }
 
         fun bind(row: VaultRow.ChapterRow) {
-            MotionTokens.cancelScaleSprings(binding.root)
+            MotionTokens.cancelAllSprings(binding.root)
             binding.root.scaleX = 1f
             binding.root.scaleY = 1f
+            binding.root.translationY = 0f
+            binding.root.alpha = 1f
             val chapter = row.chapter
             val accentColor = parseColorSafe(
                 row.accentColorHex,
