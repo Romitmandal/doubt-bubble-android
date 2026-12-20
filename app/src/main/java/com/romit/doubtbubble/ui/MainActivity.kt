@@ -420,7 +420,8 @@ class MainActivity : AppCompatActivity() {
             binding.tabVault.setTextColor(secondaryText)
             binding.layoutRecentContainer.visibility = View.VISIBLE
             binding.layoutVaultContainer.visibility = View.GONE
-            binding.fabVaultAdd.visibility = View.GONE
+            binding.fabVaultAdd.text = "Add"
+            binding.fabVaultAdd.visibility = if (isSelectionMode) View.GONE else View.VISIBLE
         }
         positionSegmentIndicator(animate = false)
         if (isSelectionMode) {
@@ -813,6 +814,8 @@ class MainActivity : AppCompatActivity() {
             SettingsDialog.show(
                 context = this,
                 sessionPrefs = sessionPrefs,
+                getStorageStats = { repository.getStorageStats() },
+                onCleanOrphans = { repository.cleanOrphanCaptureFiles() },
                 onExportRequested = { openExportBackupDialog() },
                 onBatteryCheckRequested = { promptBatteryOptimization(forcePrompt = true) },
                 onAutoDeleteChanged = { days ->
@@ -963,8 +966,10 @@ class MainActivity : AppCompatActivity() {
             binding.tabVault.setTextColor(secondaryText)
             binding.layoutRecentContainer.visibility = View.VISIBLE
             binding.layoutVaultContainer.visibility = View.GONE
-            binding.fabVaultAdd.visibility = View.GONE
+            binding.fabVaultAdd.text = "Add"
+            binding.fabVaultAdd.visibility = if (isSelectionMode) View.GONE else View.VISIBLE
             MotionTokens.popView(binding.tabRecent, 0.94f)
+            MotionTokens.popView(binding.fabVaultAdd, 0.85f)
             runCircularTabReveal(binding.layoutRecentContainer, fromRight = false)
         } else {
             binding.tabRecent.setTextColor(secondaryText)
@@ -1301,8 +1306,7 @@ class MainActivity : AppCompatActivity() {
         val density = resources.displayMetrics.density
         val bottomMarginPx = when {
             isSelectionMode -> (binding.layoutSelectionBar.height.takeIf { it > 0 } ?: (110 * density).toInt()) + (18 * density).toInt()
-            currentTab == MainTab.VAULT -> (78 * density).toInt()
-            else -> (16 * density).toInt()
+            else -> (78 * density).toInt()
         }
         val lp = bar.layoutParams as? android.widget.FrameLayout.LayoutParams
         if (lp != null && lp.bottomMargin != bottomMarginPx) {
@@ -1432,6 +1436,7 @@ class MainActivity : AppCompatActivity() {
                         val items = repository.getDoubtsForVaultChapter(
                             chapterId = chapter.id,
                             filter = currentVaultFilter,
+                            extraPredicate = buildVaultChapterExtraPredicate(selectedVaultTagFilter),
                             sortOrder = sessionPrefs.chapterSortOrder
                         )
                         if (items.isEmpty()) {
@@ -1457,6 +1462,22 @@ class MainActivity : AppCompatActivity() {
 
         binding.fabVaultAdd.setOnClickListener {
             MotionTokens.popView(binding.fabVaultAdd, 0.9f)
+            if (currentTab == MainTab.RECENT) {
+                val targetSession = buildRecentAddTargetSession()
+                val options = arrayOf("Add Note", "Add Image / Screenshot")
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Add to ${targetSession.title}")
+                    .setItems(options) { _, which ->
+                        if (which == 0) {
+                            DoubtEditorDialogs.showAddNoteToSessionDialog(this, repository, targetSession)
+                        } else {
+                            launchImagePickerForSession(targetSession)
+                        }
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+                return@setOnClickListener
+            }
             val subject = vaultRepo.getSubjectById(selectedVaultSubjectId)
             val chapter = vaultRepo.getChapterById(selectedVaultChapterId)
             when {
@@ -1576,7 +1597,6 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnBulkSolved.setOnClickListener {
             val items = getSelectedItems()
-            if (items.isEmpty()) return@setOnClickListener
             val prevStates = items.associate { it.id to it.isEffectivelySolved }
             val markSolved = !items.all { it.isEffectivelySolved }
             val updated = repository.bulkSetSolved(items.map { it.id }.toSet(), markSolved)
@@ -1706,6 +1726,8 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshAllViews()
+        recentAdapter.refreshStaleThumbnails()
+        vaultItemsAdapter.refreshStaleThumbnails()
         updateBubbleStatusUi()
         updateActiveSessionUi()
     }
@@ -1810,6 +1832,8 @@ class MainActivity : AppCompatActivity() {
             dismissedUnfiledCount = unfiledCount
         }
         if (unfiledCount > 0 && unfiledCount > dismissedUnfiledCount && query.isBlank() && tagFilter.isNullOrBlank()) {
+            MotionTokens.cancelViewSprings(binding.layoutSmartStrip, DynamicAnimation.ALPHA)
+            binding.layoutSmartStrip.alpha = 1f
             binding.layoutSmartStrip.visibility = View.VISIBLE
             binding.tvSmartStripText.text = if (unfiledCount == 1) {
                 "1 unfiled capture • Organize"
@@ -1863,6 +1887,51 @@ class MainActivity : AppCompatActivity() {
         // Always keep Export/Backup accessible so users can restore a JSON backup even on an empty install.
         binding.btnExportAll.isEnabled = true
         binding.btnExportAll.alpha = 1f
+        if (currentTab == MainTab.RECENT && !isSelectionMode) {
+            binding.fabVaultAdd.text = "Add"
+            binding.fabVaultAdd.visibility = View.VISIBLE
+        }
+    }
+
+    private fun buildVaultChapterExtraPredicate(tagFilter: String?): ((DoubtItem) -> Boolean)? {
+        return if (searchQuery.isNotBlank() || !tagFilter.isNullOrBlank()) {
+            { item -> matchesSearch(item, searchQuery) && matchesTagFilter(item, tagFilter) }
+        } else {
+            null
+        }
+    }
+
+    private fun buildRecentAddTargetSession(): SessionGroup {
+        val group = sessionPrefs.resolveCaptureGroup()
+        val start = group.startMillis
+        val targetDateIso = if (!group.isQuickFallback && start != null && start > 0L) {
+            runCatching {
+                Instant.ofEpochMilli(start)
+                    .atZone(ZoneId.systemDefault())
+                    .toLocalDate()
+                    .toString()
+            }.getOrElse { LocalDate.now().toString() }
+        } else {
+            LocalDate.now().toString()
+        }
+        val displayTitle = if (group.isQuickFallback) {
+            "Quick Captures"
+        } else {
+            group.sessionLabel.ifBlank { "Active Session" }
+        }
+        return SessionGroup(
+            sectionKey = group.sessionId ?: "quick:$targetDateIso",
+            dateIso = targetDateIso,
+            isGeneral = false,
+            sessionId = group.sessionId,
+            title = displayTitle,
+            sortTimestamp = System.currentTimeMillis(),
+            doubts = emptyList(),
+            isQuickFallback = group.isQuickFallback,
+            rawLabel = group.sessionLabel,
+            startMillis = group.startMillis,
+            endMillis = group.endMillis
+        )
     }
 
     private fun refreshVaultView() {
@@ -2021,11 +2090,11 @@ class MainActivity : AppCompatActivity() {
                     binding.rvVault.adapter = vaultItemsAdapter
                 }
 
-                val extraVaultPred: ((DoubtItem) -> Boolean)? = if (searchQuery.isNotBlank() || !vaultTag.isNullOrBlank()) {
-                    { item -> matchesSearch(item, searchQuery) && matchesTagFilter(item, vaultTag) }
-                } else {
-                    null
-                }
+                val extraVaultPred = buildVaultChapterExtraPredicate(vaultTag)
+                val unfilteredChapterCount = repository.getDoubtsForVaultChapter(
+                    chapterId = chapter.id,
+                    filter = DoubtFilter.ALL
+                ).size
                 val allChapterItems = repository.getDoubtsForVaultChapter(
                     chapterId = chapter.id,
                     filter = DoubtFilter.ALL,
@@ -2042,8 +2111,8 @@ class MainActivity : AppCompatActivity() {
                 binding.chipVaultSkipped.text = if (chOr > 0) "OR $chOr" else getString(R.string.filter_skipped_or)
                 binding.chipVaultDoubts.text = if (chDoubt > 0) "Doubts $chDoubt" else getString(R.string.filter_doubts)
                 binding.chipVaultSolved.text = if (chSolved > 0) "Solved $chSolved" else getString(R.string.filter_solved)
-                binding.btnVaultRevise.alpha = if (chAll > 0) 1f else 0.4f
-                binding.btnVaultRevise.isEnabled = chAll > 0
+                binding.btnVaultRevise.alpha = if (unfilteredChapterCount > 0) 1f else 0.4f
+                binding.btnVaultRevise.isEnabled = unfilteredChapterCount > 0
 
                 val items = repository.getDoubtsForVaultChapter(
                     chapterId = chapter.id,
@@ -2624,11 +2693,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnBulkShare.alpha = alpha
         binding.btnBulkDelete.alpha = alpha
 
-        if (currentTab == MainTab.VAULT) {
-            binding.fabVaultAdd.visibility = if (isSelectionMode) View.GONE else View.VISIBLE
-        } else {
-            binding.fabVaultAdd.visibility = View.GONE
-        }
+        binding.fabVaultAdd.visibility = if (isSelectionMode) View.GONE else View.VISIBLE
 
         val density = resources.displayMetrics.density
         if (isSelectionMode) {
@@ -2666,7 +2731,7 @@ class MainActivity : AppCompatActivity() {
                 binding.rvDoubts.paddingLeft,
                 binding.rvDoubts.paddingTop,
                 binding.rvDoubts.paddingRight,
-                resources.getDimensionPixelSize(R.dimen.space_6)
+                (88f * density).toInt()
             )
             binding.rvVault.setPadding(
                 binding.rvVault.paddingLeft,
