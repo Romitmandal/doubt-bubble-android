@@ -195,6 +195,12 @@ class MainActivity : AppCompatActivity() {
                     moveTaskToBack(true)
                 }
             } else {
+                if (OverlayService.isRunning) {
+                    val declineIntent = Intent(this, OverlayService::class.java).apply {
+                        action = OverlayService.ACTION_PROJECTION_DECLINED
+                    }
+                    startService(declineIntent)
+                }
                 Toast.makeText(this, "Screenshot permission declined", Toast.LENGTH_SHORT).show()
             }
             updateBubbleStatusUi()
@@ -258,6 +264,7 @@ class MainActivity : AppCompatActivity() {
             selectedVaultChapterId = savedInstanceState.getString(STATE_VAULT_CHAPTER_ID)
             searchQuery = savedInstanceState.getString(STATE_SEARCH_QUERY, "").orEmpty()
             isSearchExpanded = savedInstanceState.getBoolean(STATE_SEARCH_EXPANDED, false)
+            smartStripDismissed = savedInstanceState.getBoolean(STATE_SMART_STRIP_DISMISSED, false)
             isSelectionMode = savedInstanceState.getBoolean(STATE_SELECTION_MODE, false)
             selectionScopeSessionKey = savedInstanceState.getString(STATE_SELECTION_SCOPE_KEY)
             savedInstanceState.getStringArrayList(STATE_SELECTED_IDS)?.let {
@@ -297,6 +304,7 @@ class MainActivity : AppCompatActivity() {
         outState.putString(STATE_VAULT_CHAPTER_ID, selectedVaultChapterId)
         outState.putString(STATE_SEARCH_QUERY, searchQuery)
         outState.putBoolean(STATE_SEARCH_EXPANDED, isSearchExpanded)
+        outState.putBoolean(STATE_SMART_STRIP_DISMISSED, smartStripDismissed)
         outState.putBoolean(STATE_SELECTION_MODE, isSelectionMode)
         outState.putString(STATE_SELECTION_SCOPE_KEY, selectionScopeSessionKey)
         outState.putStringArrayList(STATE_SELECTED_IDS, ArrayList(selectedIds))
@@ -454,8 +462,9 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onThumbnailClick = { item, sourceView ->
-                val rect = Rect()
-                sourceView.getGlobalVisibleRect(rect)
+                val loc = IntArray(2)
+                sourceView.getLocationOnScreen(loc)
+                val rect = Rect(loc[0], loc[1], loc[0] + sourceView.width, loc[1] + sourceView.height)
                 ImageViewerDialog.show(this, item, rect) { DoubtShareHelper.shareDoubt(this, it) }
             },
             onShareClick = { item -> DoubtShareHelper.shareDoubt(this, item) },
@@ -610,8 +619,9 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onThumbnailClick = { item, sourceView ->
-                val rect = Rect()
-                sourceView.getGlobalVisibleRect(rect)
+                val loc = IntArray(2)
+                sourceView.getLocationOnScreen(loc)
+                val rect = Rect(loc[0], loc[1], loc[0] + sourceView.width, loc[1] + sourceView.height)
                 ImageViewerDialog.show(this, item, rect) { DoubtShareHelper.shareDoubt(this, it) }
             },
             onShareClick = { item -> DoubtShareHelper.shareDoubt(this, item) },
@@ -777,15 +787,24 @@ class MainActivity : AppCompatActivity() {
 
         searchView.pivotX = (searchView.parent as? View)?.width?.toFloat()?.takeIf { it > 0f }
             ?: resources.displayMetrics.widthPixels.toFloat()
-        if (searchView.isAttachedToWindow) {
-            val endRadius = hypot(searchView.width.toDouble().coerceAtLeast(360.0), searchView.height.toDouble().coerceAtLeast(48.0)).toFloat()
-            val revealCx = (searchView.width - (24f * resources.displayMetrics.density)).toInt().coerceAtLeast(0)
-            val revealCy = (searchView.height / 2).coerceAtLeast(0)
-            searchView.alpha = 1f
-            searchView.scaleX = 1f
-            MotionTokens.springFade(defaultBar, 0f) {
-                if (isSearchExpanded) defaultBar.visibility = View.INVISIBLE
+        searchView.alpha = 0f
+        searchView.scaleX = 1f
+        MotionTokens.springFade(defaultBar, 0f) {
+            if (isSearchExpanded) defaultBar.visibility = View.INVISIBLE
+        }
+        // Wait for layout pass so width/height are non-zero on first expand and reveal radiates from Search icon.
+        searchView.post {
+            if (!isSearchExpanded || !searchView.isAttachedToWindow) return@post
+            val w = searchView.width
+            val h = searchView.height
+            if (w <= 0 || h <= 0) {
+                MotionTokens.springFade(searchView, 1f)
+                return@post
             }
+            val endRadius = hypot(w.toDouble(), h.toDouble()).toFloat()
+            val revealCx = (w - (24f * resources.displayMetrics.density)).toInt().coerceIn(0, w)
+            val revealCy = h / 2
+            searchView.alpha = 1f
             try {
                 ViewAnimationUtils.createCircularReveal(searchView, revealCx, revealCy, 0f, endRadius).apply {
                     duration = 280L
@@ -794,20 +813,6 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Exception) {
                 MotionTokens.springFade(searchView, 1f)
             }
-        } else {
-            searchView.scaleX = 0.25f
-            searchView.alpha = 0f
-            MotionTokens.springFade(defaultBar, 0f) {
-                if (isSearchExpanded) defaultBar.visibility = View.INVISIBLE
-            }
-            MotionTokens.springFade(searchView, 1f)
-            MotionTokens.springTo(
-                view = searchView,
-                property = DynamicAnimation.SCALE_X,
-                finalValue = 1f,
-                stiffness = MotionTokens.SPATIAL_STIFFNESS,
-                dampingRatio = MotionTokens.SPATIAL_DAMPING
-            )
         }
         focusSearchInput()
     }
@@ -902,6 +907,7 @@ class MainActivity : AppCompatActivity() {
             runCircularTabReveal(binding.layoutVaultContainer, fromRight = true)
             refreshVaultView()
         }
+        repositionUndoPill()
     }
 
     private fun runCircularTabReveal(target: View, fromRight: Boolean) {
@@ -999,7 +1005,8 @@ class MainActivity : AppCompatActivity() {
                             items = allUnfiled,
                             sourceSessionKey = null,
                             sourceDateIso = primary.dateIso,
-                            sourceSessionId = primary.sessionId
+                            sourceSessionId = primary.sessionId,
+                            excludedSessionKeys = unfiledSessions.map { it.sectionKey }.toSet()
                         )
                         2 -> VaultDialogs.showSaveToVaultPickerForItems(
                             context = this,
@@ -1024,14 +1031,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showUndoPill(message: String, onUndo: () -> Unit) {
-        undoDismissRunnable?.let { uiHandler.removeCallbacks(it) }
-        undoTimerAnimator?.cancel()
-        pendingUndoAction = onUndo
-
+    private fun repositionUndoPill() {
         val bar = binding.layoutUndoBar
-        binding.tvUndoMessage.text = message
-
+        if (bar.visibility != View.VISIBLE) return
         val density = resources.displayMetrics.density
         val bottomMarginPx = when {
             isSelectionMode -> (binding.layoutSelectionBar.height.takeIf { it > 0 } ?: (110 * density).toInt()) + (18 * density).toInt()
@@ -1043,8 +1045,19 @@ class MainActivity : AppCompatActivity() {
             lp.bottomMargin = bottomMarginPx
             bar.layoutParams = lp
         }
+    }
 
+    private fun showUndoPill(message: String, onUndo: () -> Unit) {
+        undoDismissRunnable?.let { uiHandler.removeCallbacks(it) }
+        undoTimerAnimator?.cancel()
+        pendingUndoAction = onUndo
+
+        val bar = binding.layoutUndoBar
+        binding.tvUndoMessage.text = message
+
+        val density = resources.displayMetrics.density
         bar.visibility = View.VISIBLE
+        repositionUndoPill()
         if (!MotionTokens.isReducedMotion(this)) {
             bar.translationY = 48f * density
             bar.alpha = 0f
@@ -1404,7 +1417,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         stopExamPaceTicker()
-        undoDismissRunnable?.let { uiHandler.removeCallbacks(it) }
+        uiHandler.removeCallbacksAndMessages(null)
         undoTimerAnimator?.cancel()
         pacePulseAnimator?.cancel()
         dialogThumbExecutor.shutdownNow()
@@ -1461,7 +1474,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshDoubts() {
         val query = searchQuery
-        val allRecentItems = repository.getDayGroups(DoubtFilter.ALL)
+        val allDayGroups = repository.getDayGroups(DoubtFilter.ALL)
+        val allRecentItems = allDayGroups
             .flatMap { day -> day.sessions.flatMap { it.doubts } }
             .let { list -> if (query.isNotBlank()) list.filter { matchesSearch(it, query) } else list }
 
@@ -1478,7 +1492,7 @@ class MainActivity : AppCompatActivity() {
         binding.chipFilterSolved.text = if (solvedCount > 0) "Solved $solvedCount" else getString(R.string.filter_solved)
 
         // Smart Organize Strip for unfiled Quick Captures / General items
-        val unfiledCount = repository.getDayGroups(DoubtFilter.ALL)
+        val unfiledCount = allDayGroups
             .flatMap { it.sessions }
             .filter { it.isQuickFallback || it.isGeneral }
             .sumOf { it.doubts.size }
@@ -1497,10 +1511,12 @@ class MainActivity : AppCompatActivity() {
             filter = currentFilter,
             extraPredicate = if (query.isNotBlank()) { item -> matchesSearch(item, query) } else null
         )
-        recentAdapter.submitGroups(groups)
-        if (!hasRunInitialRecentCascade && groups.isNotEmpty() && currentTab == MainTab.RECENT) {
-            hasRunInitialRecentCascade = true
-            MotionTokens.runStaggerCascade(binding.rvDoubts)
+        val shouldCascade = !hasRunInitialRecentCascade && groups.isNotEmpty() && currentTab == MainTab.RECENT
+        recentAdapter.submitGroups(groups) {
+            if (shouldCascade && !hasRunInitialRecentCascade) {
+                hasRunInitialRecentCascade = true
+                MotionTokens.runStaggerCascade(binding.rvDoubts)
+            }
         }
         binding.layoutEmpty.visibility = if (groups.isEmpty()) View.VISIBLE else View.GONE
         if (groups.isEmpty()) {
@@ -1527,7 +1543,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        val exportEnabled = repository.getDayGroups(DoubtFilter.ALL).isNotEmpty()
+        val exportEnabled = allDayGroups.isNotEmpty()
         binding.btnExportAll.isEnabled = exportEnabled
         binding.btnExportAll.alpha = if (exportEnabled) 1f else 0.38f
     }
@@ -1576,10 +1592,12 @@ class MainActivity : AppCompatActivity() {
                         totalCount = total
                     )
                 }
-                vaultFolderAdapter.submitList(rows)
-                if (lastVaultCascadeLevel != "subjects" && rows.isNotEmpty() && currentTab == MainTab.VAULT) {
-                    lastVaultCascadeLevel = "subjects"
-                    MotionTokens.runStaggerCascade(binding.rvVault)
+                val shouldCascade = lastVaultCascadeLevel != "subjects" && rows.isNotEmpty() && currentTab == MainTab.VAULT
+                vaultFolderAdapter.submitList(rows) {
+                    if (shouldCascade && lastVaultCascadeLevel != "subjects") {
+                        lastVaultCascadeLevel = "subjects"
+                        MotionTokens.runStaggerCascade(binding.rvVault)
+                    }
                 }
                 binding.layoutVaultEmpty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
                 binding.tvVaultEmptyTitle.text = if (query.isNotBlank()) {
@@ -1628,11 +1646,13 @@ class MainActivity : AppCompatActivity() {
                         doubtCount = chItems.count { it.category == DoubtItem.CATEGORY_DOUBT }
                     )
                 }
-                vaultFolderAdapter.submitList(rows)
                 val levelKey = "chapters:${subject.id}"
-                if (lastVaultCascadeLevel != levelKey && rows.isNotEmpty() && currentTab == MainTab.VAULT) {
-                    lastVaultCascadeLevel = levelKey
-                    MotionTokens.runStaggerCascade(binding.rvVault)
+                val shouldCascade = lastVaultCascadeLevel != levelKey && rows.isNotEmpty() && currentTab == MainTab.VAULT
+                vaultFolderAdapter.submitList(rows) {
+                    if (shouldCascade && lastVaultCascadeLevel != levelKey) {
+                        lastVaultCascadeLevel = levelKey
+                        MotionTokens.runStaggerCascade(binding.rvVault)
+                    }
                 }
                 binding.layoutVaultEmpty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
                 binding.tvVaultEmptyTitle.text = if (query.isNotBlank()) {
@@ -1688,11 +1708,13 @@ class MainActivity : AppCompatActivity() {
                     filter = currentVaultFilter,
                     extraPredicate = if (searchQuery.isNotBlank()) { item -> matchesSearch(item, searchQuery) } else null
                 )
-                vaultItemsAdapter.submitFlatItems(items)
                 val levelKey = "items:${chapter.id}"
-                if (lastVaultCascadeLevel != levelKey && items.isNotEmpty() && currentTab == MainTab.VAULT) {
-                    lastVaultCascadeLevel = levelKey
-                    MotionTokens.runStaggerCascade(binding.rvVault)
+                val shouldCascade = lastVaultCascadeLevel != levelKey && items.isNotEmpty() && currentTab == MainTab.VAULT
+                vaultItemsAdapter.submitFlatItems(items) {
+                    if (shouldCascade && lastVaultCascadeLevel != levelKey) {
+                        lastVaultCascadeLevel = levelKey
+                        MotionTokens.runStaggerCascade(binding.rvVault)
+                    }
                 }
                 binding.layoutVaultEmpty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
                 binding.tvVaultEmptyTitle.text = if (searchQuery.isNotBlank()) {
@@ -1764,6 +1786,7 @@ class MainActivity : AppCompatActivity() {
             lastExamMinutesDisplay = remainingMins
 
             binding.vExamPaceTrack.post {
+                if (sessionPrefs.getActiveSession() == null) return@post
                 val trackW = binding.vExamPaceTrack.width
                 if (trackW > 0) {
                     val lp = binding.vExamPaceFill.layoutParams
@@ -2144,6 +2167,15 @@ class MainActivity : AppCompatActivity() {
     private fun toggleItemSelection(id: String) {
         if (!selectedIds.add(id)) {
             selectedIds.remove(id)
+        } else if (selectionScopeSessionKey != null && currentTab == MainTab.RECENT) {
+            // Automatically widen scope from single-session to global when an item from another session is picked.
+            val itemSectionKey = recentAdapter.currentList
+                .filterIsInstance<DoubtAdapter.Row.DoubtRow>()
+                .firstOrNull { it.doubt.id == id }
+                ?.sectionKey
+            if (itemSectionKey != null && itemSectionKey != selectionScopeSessionKey) {
+                selectionScopeSessionKey = null
+            }
         }
         syncSelectionToAdapters()
         updateSelectionBarUi(animate = false)
@@ -2247,6 +2279,7 @@ class MainActivity : AppCompatActivity() {
             val wasGone = bar.visibility != View.VISIBLE
             bar.visibility = View.VISIBLE
             bar.post {
+                if (!isSelectionMode) return@post
                 val extraBottom = (bar.height.takeIf { it > 0 } ?: (110 * density).toInt()) + (20 * density).toInt()
                 binding.rvDoubts.setPadding(
                     binding.rvDoubts.paddingLeft,
@@ -2260,6 +2293,7 @@ class MainActivity : AppCompatActivity() {
                     binding.rvVault.paddingRight,
                     extraBottom
                 )
+                repositionUndoPill()
             }
             if (animate && wasGone && !MotionTokens.isReducedMotion(this)) {
                 bar.translationY = density * 96f
@@ -2270,6 +2304,7 @@ class MainActivity : AppCompatActivity() {
                 bar.translationY = 0f
                 bar.alpha = 1f
             }
+            repositionUndoPill()
         } else {
             binding.rvDoubts.setPadding(
                 binding.rvDoubts.paddingLeft,
@@ -2299,6 +2334,7 @@ class MainActivity : AppCompatActivity() {
                 bar.translationY = 0f
                 bar.alpha = 1f
             }
+            repositionUndoPill()
         }
     }
 
@@ -2325,6 +2361,7 @@ class MainActivity : AppCompatActivity() {
         sourceSessionKey: String?,
         sourceDateIso: String?,
         sourceSessionId: String?,
+        excludedSessionKeys: Set<String> = emptySet(),
         onMoved: (() -> Unit)? = null
     ) {
         if (items.isEmpty()) return
@@ -2356,6 +2393,7 @@ class MainActivity : AppCompatActivity() {
         for (day in groups) {
             for (session in day.sessions) {
                 if (sourceSessionKey != null && session.sectionKey == sourceSessionKey) continue
+                if (excludedSessionKeys.contains(session.sectionKey)) continue
                 val sid = session.sessionId?.takeIf { it.isNotBlank() } ?: continue
                 if (active != null && sid == active.id) continue
                 val key = "$sid|${session.dateIso}"
@@ -2578,6 +2616,7 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_VAULT_CHAPTER_ID = "state_vault_chapter_id"
         private const val STATE_SEARCH_QUERY = "state_search_query"
         private const val STATE_SEARCH_EXPANDED = "state_search_expanded"
+        private const val STATE_SMART_STRIP_DISMISSED = "state_smart_strip_dismissed"
         private const val STATE_SELECTION_MODE = "state_selection_mode"
         private const val STATE_SELECTION_SCOPE_KEY = "state_selection_scope_key"
         private const val STATE_SELECTED_IDS = "state_selected_ids"
