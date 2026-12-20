@@ -9,6 +9,7 @@ import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.FloatPropertyCompat
 import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.dynamicanimation.animation.SpringForce
+import androidx.recyclerview.widget.RecyclerView
 import com.romit.doubtbubble.R
 
 /**
@@ -54,6 +55,10 @@ object MotionTokens {
         this.dampingRatio = EFFECTS_DAMPING
     }
 
+    private val endListeners = java.util.WeakHashMap<SpringAnimation, DynamicAnimation.OnAnimationEndListener>()
+    private val cascadeRunnables = java.util.WeakHashMap<RecyclerView, MutableList<Pair<View, Runnable>>>()
+    private val cascadeAttached = java.util.WeakHashMap<RecyclerView, Boolean>()
+
     fun springTo(
         view: View,
         property: DynamicAnimation.ViewProperty,
@@ -63,23 +68,19 @@ object MotionTokens {
         onEnd: (() -> Unit)? = null
     ): SpringAnimation? {
         if (isReducedMotion(view.context)) {
+            cancelViewSprings(view, property)
             property.setValue(view, finalValue)
             onEnd?.invoke()
             return null
         }
-        val tagKey = when (property) {
-            DynamicAnimation.SCALE_X -> R.id.tag_spring_scale_x
-            DynamicAnimation.SCALE_Y -> R.id.tag_spring_scale_y
-            DynamicAnimation.TRANSLATION_X -> R.id.tag_spring_translation_x
-            DynamicAnimation.TRANSLATION_Y -> R.id.tag_spring_translation_y
-            DynamicAnimation.ROTATION -> R.id.tag_spring_rotation
-            DynamicAnimation.ROTATION_Y -> R.id.tag_spring_rotation_y
-            DynamicAnimation.ALPHA -> R.id.tag_spring_alpha
-            else -> 0
-        }
+        val tagKey = springTagKeyFor(property)
         val existing = if (tagKey != 0) view.getTag(tagKey) as? SpringAnimation else null
         val anim = existing ?: SpringAnimation(view, property).also {
             if (tagKey != 0) view.setTag(tagKey, it)
+        }
+        // Remove any previous end listener so reversed animations never trigger stale callbacks.
+        endListeners.remove(anim)?.let { prev ->
+            anim.removeEndListener(prev)
         }
         anim.spring = SpringForce(finalValue).apply {
             this.stiffness = stiffness
@@ -94,13 +95,28 @@ object MotionTokens {
                     velocity: Float
                 ) {
                     anim.removeEndListener(this)
+                    if (endListeners[anim] === this) {
+                        endListeners.remove(anim)
+                    }
                     if (!canceled) onEnd()
                 }
             }
+            endListeners[anim] = listener
             anim.addEndListener(listener)
         }
         anim.animateToFinalPosition(finalValue)
         return anim
+    }
+
+    private fun springTagKeyFor(property: DynamicAnimation.ViewProperty): Int = when (property) {
+        DynamicAnimation.SCALE_X -> R.id.tag_spring_scale_x
+        DynamicAnimation.SCALE_Y -> R.id.tag_spring_scale_y
+        DynamicAnimation.TRANSLATION_X -> R.id.tag_spring_translation_x
+        DynamicAnimation.TRANSLATION_Y -> R.id.tag_spring_translation_y
+        DynamicAnimation.ROTATION -> R.id.tag_spring_rotation
+        DynamicAnimation.ROTATION_Y -> R.id.tag_spring_rotation_y
+        DynamicAnimation.ALPHA -> R.id.tag_spring_alpha
+        else -> 0
     }
 
     fun springRotate(view: View, degrees: Float) {
@@ -154,26 +170,80 @@ object MotionTokens {
     }
 
     fun cancelScaleSprings(view: View) {
-        (view.getTag(R.id.tag_spring_scale_x) as? SpringAnimation)?.cancel()
-        (view.getTag(R.id.tag_spring_scale_y) as? SpringAnimation)?.cancel()
+        cancelViewSprings(view, DynamicAnimation.SCALE_X, DynamicAnimation.SCALE_Y)
     }
 
-    fun runStaggerCascade(recyclerView: androidx.recyclerview.widget.RecyclerView) {
+    fun cancelViewSprings(view: View, vararg properties: DynamicAnimation.ViewProperty) {
+        for (prop in properties) {
+            val tagKey = springTagKeyFor(prop)
+            if (tagKey == 0) continue
+            val anim = view.getTag(tagKey) as? SpringAnimation ?: continue
+            endListeners.remove(anim)?.let { anim.removeEndListener(it) }
+            anim.cancel()
+        }
+    }
+
+    fun cancelAllSprings(view: View) {
+        cancelViewSprings(
+            view,
+            DynamicAnimation.SCALE_X,
+            DynamicAnimation.SCALE_Y,
+            DynamicAnimation.TRANSLATION_X,
+            DynamicAnimation.TRANSLATION_Y,
+            DynamicAnimation.ROTATION,
+            DynamicAnimation.ROTATION_Y,
+            DynamicAnimation.ALPHA
+        )
+    }
+
+    fun cancelStaggerCascade(recyclerView: RecyclerView) {
+        val pending = cascadeRunnables.remove(recyclerView) ?: return
+        for ((child, task) in pending) {
+            child.removeCallbacks(task)
+            cancelViewSprings(child, DynamicAnimation.TRANSLATION_Y, DynamicAnimation.ALPHA)
+            child.translationY = 0f
+            child.alpha = 1f
+        }
+    }
+
+    fun runStaggerCascade(recyclerView: RecyclerView) {
+        cancelStaggerCascade(recyclerView)
         if (isReducedMotion(recyclerView.context)) return
+        if (cascadeAttached[recyclerView] != true) {
+            cascadeAttached[recyclerView] = true
+            recyclerView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) = Unit
+                override fun onViewDetachedFromWindow(v: View) {
+                    cancelStaggerCascade(recyclerView)
+                }
+            })
+            recyclerView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                override fun onScrollStateChanged(rv: RecyclerView, newState: Int) {
+                    if (newState != RecyclerView.SCROLL_STATE_IDLE) {
+                        cancelStaggerCascade(rv)
+                    }
+                }
+            })
+        }
         val density = recyclerView.resources.displayMetrics.density
         val startOffsetY = 18f * density
         recyclerView.post {
+            if (!recyclerView.isAttachedToWindow) return@post
             val count = minOf(recyclerView.childCount, 8)
+            if (count <= 0) return@post
+            val list = mutableListOf<Pair<View, Runnable>>()
+            cascadeRunnables[recyclerView] = list
             for (i in 0 until count) {
                 val child = recyclerView.getChildAt(i) ?: continue
+                cancelViewSprings(child, DynamicAnimation.TRANSLATION_Y, DynamicAnimation.ALPHA)
                 child.translationY = startOffsetY
                 child.alpha = 0f
                 val delayMs = i * 35L
-                child.postDelayed({
+                val task = Runnable {
                     if (!child.isAttachedToWindow) {
                         child.translationY = 0f
                         child.alpha = 1f
-                        return@postDelayed
+                        return@Runnable
                     }
                     springTo(
                         view = child,
@@ -183,7 +253,9 @@ object MotionTokens {
                         dampingRatio = SPATIAL_DAMPING
                     )
                     springFade(child, 1f)
-                }, delayMs)
+                }
+                list.add(child to task)
+                child.postDelayed(task, delayMs)
             }
         }
     }
