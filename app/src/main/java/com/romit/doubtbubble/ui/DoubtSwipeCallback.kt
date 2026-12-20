@@ -103,10 +103,16 @@ class DoubtSwipeCallback(
             dampingRatio = MotionTokens.SPATIAL_DAMPING
         ) {
             itemView.translationX = 0f
-            adapter?.notifyItemChanged(pos)
+            val curPos = viewHolder.bindingAdapterPosition
+            if (curPos != RecyclerView.NO_POSITION) {
+                adapter?.notifyItemChanged(curPos)
+            }
             dispatchAction()
         } ?: run {
-            adapter?.notifyItemChanged(pos)
+            val curPos = viewHolder.bindingAdapterPosition
+            if (curPos != RecyclerView.NO_POSITION) {
+                adapter?.notifyItemChanged(curPos)
+            }
             dispatchAction()
         }
     }
@@ -126,6 +132,9 @@ class DoubtSwipeCallback(
         }
 
         val itemView = viewHolder.itemView
+        if (isCurrentlyActive) {
+            MotionTokens.cancelViewSprings(itemView, DynamicAnimation.TRANSLATION_X)
+        }
         val maxSwipe = itemView.width * MAX_SWIPE_FRACTION
         val clampedDx = dX.coerceIn(-maxSwipe, maxSwipe)
         val thresholdPx = itemView.width * SWIPE_THRESHOLD
