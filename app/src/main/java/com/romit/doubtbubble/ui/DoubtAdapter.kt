@@ -88,18 +88,18 @@ class DoubtAdapter(
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
-    fun submitGroups(groups: List<DayGroup>) {
+    fun submitGroups(groups: List<DayGroup>, onCommitted: (() -> Unit)? = null) {
         isFlatMode = false
         latestGroups = groups
         latestFlatItems = emptyList()
-        rebuildRows()
+        rebuildRows(onCommitted)
     }
 
-    fun submitFlatItems(items: List<DoubtItem>) {
+    fun submitFlatItems(items: List<DoubtItem>, onCommitted: (() -> Unit)? = null) {
         isFlatMode = true
         latestGroups = emptyList()
         latestFlatItems = items
-        rebuildRows()
+        rebuildRows(onCommitted)
     }
 
     fun setSelectionState(enabled: Boolean, ids: Set<String>) {
@@ -123,7 +123,7 @@ class DoubtAdapter(
         rebuildRows()
     }
 
-    private fun rebuildRows() {
+    private fun rebuildRows(onCommitted: (() -> Unit)? = null) {
         if (isFlatMode) {
             submitList(
                 latestFlatItems.map { item ->
@@ -133,7 +133,8 @@ class DoubtAdapter(
                         inSelectionMode = selectionMode,
                         sectionKey = null
                     )
-                }
+                },
+                onCommitted
             )
             return
         }
@@ -166,7 +167,7 @@ class DoubtAdapter(
                 }
             }
         }
-        submitList(newRows)
+        submitList(newRows, onCommitted)
     }
 
     private fun loadThumbnailAsync(path: String, target: android.widget.ImageView) {
@@ -259,6 +260,9 @@ class DoubtAdapter(
     ) : RecyclerView.ViewHolder(binding.root) {
 
         fun bind(row: Row.DayHeader) {
+            MotionTokens.cancelAllSprings(binding.root)
+            binding.root.translationY = 0f
+            binding.root.alpha = 1f
             binding.tvDayTitle.text = "Day ${row.dayNumber} • ${row.displayDate}"
             val countLabel = if (row.totalDoubtCount == 1) "1 item" else "${row.totalDoubtCount} items"
             binding.tvDayCount.text = if (row.resolvedCount > 0) {
@@ -274,6 +278,9 @@ class DoubtAdapter(
     ) : RecyclerView.ViewHolder(binding.root) {
 
         fun bind(row: Row.SessionHeader) {
+            MotionTokens.cancelAllSprings(binding.root)
+            binding.root.translationY = 0f
+            binding.root.alpha = 1f
             val session = row.session
             val count = session.doubts.size
             val orCount = session.doubts.count { it.category == DoubtItem.CATEGORY_SKIPPED_OR }
@@ -338,9 +345,12 @@ class DoubtAdapter(
             inSelectionMode: Boolean,
             sectionKey: String?
         ) {
-            MotionTokens.cancelScaleSprings(binding.root)
+            MotionTokens.cancelAllSprings(binding.root)
             binding.root.scaleX = 1f
             binding.root.scaleY = 1f
+            binding.root.translationX = 0f
+            binding.root.translationY = 0f
+            binding.root.alpha = 1f
             val ctx = binding.root.context
             val density = ctx.resources.displayMetrics.density
             val displayLabel = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
