@@ -2,7 +2,7 @@
 
 Lightweight, offline-first Android app (Kotlin, XML, ViewBinding, Material Design 3) for capturing MCQ doubts, notes, and screenshots over quiz websites and study apps via a floating overlay, Subject/Chapter Vault, and Active Recall revision deck.
 
-- **Current Version:** `2.2.0` (`versionCode = 25`)
+- **Current Version:** `2.3.0` (`versionCode = 26`)
 - **Min / Target SDK:** Android 8.0 (`minSdk = 26`) → Android 14 (`targetSdk = 34`)
 - **Theme Modes:** **System Default**, **Light**, and **Dark** (persisted across restarts and synced across floating overlay card & mini-bar)
 - **Storage:** 100% local (`doubts.json`, `vault.json`, private captures + `SharedPreferences`), zero accounts or forced backend

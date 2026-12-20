@@ -3,6 +3,7 @@ package com.romit.doubtbubble.data
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import com.romit.doubtbubble.model.DoubtItem
 import org.json.JSONArray
 import org.json.JSONObject
@@ -98,6 +99,13 @@ class DoubtRepository private constructor(context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
     private val doubts = mutableListOf<DoubtItem>()
+
+    @Volatile
+    var lastLoadError: String? = null
+        private set
+
+    @Volatile
+    private var loadFailedOnExistingData = false
 
     init {
         loadFromDisk()
@@ -1686,6 +1694,8 @@ class DoubtRepository private constructor(context: Context) {
     private fun loadFromDisk() {
         synchronized(lock) {
             doubts.clear()
+            lastLoadError = null
+            loadFailedOnExistingData = false
             if (!storageFile.exists()) return
             try {
                 val raw = storageFile.readText()
@@ -1695,8 +1705,10 @@ class DoubtRepository private constructor(context: Context) {
                     val obj = arr.optJSONObject(i) ?: continue
                     doubts.add(parseDoubtJson(obj, validateLocalImageExists = false))
                 }
-            } catch (_: Exception) {
-                // Keep empty list if storage is corrupted
+            } catch (e: Exception) {
+                lastLoadError = e.message ?: "Could not read doubts.json"
+                loadFailedOnExistingData = true
+                Log.e(TAG, "Failed to load doubts.json; preserving existing file on disk", e)
             }
         }
     }
@@ -1834,6 +1846,10 @@ class DoubtRepository private constructor(context: Context) {
     }
 
     private fun saveToDiskLocked() {
+        if (loadFailedOnExistingData) {
+            Log.w(TAG, "Skipping write to doubts.json to preserve unreadable existing file")
+            return
+        }
         val arr = buildJsonArrayLocked()
         val parent = storageFile.parentFile
         if (parent != null && !parent.exists()) {
@@ -1865,6 +1881,7 @@ class DoubtRepository private constructor(context: Context) {
     }
 
     companion object {
+        private const val TAG = "DoubtRepository"
         const val CAPTURES_DIR_NAME = "doubt_captures"
 
         @Volatile

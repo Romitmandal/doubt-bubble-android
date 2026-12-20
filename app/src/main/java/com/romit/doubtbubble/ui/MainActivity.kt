@@ -414,7 +414,7 @@ class MainActivity : AppCompatActivity() {
             binding.tabVault.setTextColor(primaryText)
             binding.layoutRecentContainer.visibility = View.GONE
             binding.layoutVaultContainer.visibility = View.VISIBLE
-            binding.fabVaultAdd.visibility = View.VISIBLE
+            binding.fabVaultAdd.visibility = if (isSelectionMode) View.GONE else View.VISIBLE
         } else {
             binding.tabRecent.setTextColor(primaryText)
             binding.tabVault.setTextColor(secondaryText)
@@ -1307,7 +1307,7 @@ class MainActivity : AppCompatActivity() {
         val density = resources.displayMetrics.density
         val bottomMarginPx = when {
             isSelectionMode -> (binding.layoutSelectionBar.height.takeIf { it > 0 } ?: (110 * density).toInt()) + (18 * density).toInt()
-            else -> (78 * density).toInt()
+            else -> (84 * density).toInt()
         }
         val lp = bar.layoutParams as? android.widget.FrameLayout.LayoutParams
         if (lp != null && lp.bottomMargin != bottomMarginPx) {

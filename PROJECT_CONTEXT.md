@@ -1,6 +1,6 @@
 # PROJECT_CONTEXT.md — DoubtBubble Architecture & Technical Reference
 
-Complete technical reference for **`Romitmandal/doubt-bubble-android`** verified against actual source code (`versionName = "2.2.0"`, `versionCode = 25`).
+Complete technical reference for **`Romitmandal/doubt-bubble-android`** verified against actual source code (`versionName = "2.3.0"`, `versionCode = 26`).
 
 > **Note on removed features:** Legacy Gemini API key rotation, `GeminiTranscriber.kt`, `overlay_mic_target.xml`, and experimental voice dictation were intentionally removed. Always treat `app/build.gradle.kts` and the Kotlin/XML sources as authoritative.
 
@@ -12,7 +12,7 @@ Complete technical reference for **`Romitmandal/doubt-bubble-android`** verified
 |---|---|---|
 | App Name | `DoubtBubble` | `settings.gradle.kts`, `strings.xml` |
 | `applicationId` / `namespace` | `com.romit.doubtbubble` | `app/build.gradle.kts` |
-| Version | `versionCode = 25`, `versionName = "2.2.0"` | `app/build.gradle.kts` |
+| Version | `versionCode = 26`, `versionName = "2.3.0"` | `app/build.gradle.kts` |
 | SDK Levels | `minSdk = 26`, `compileSdk = 34`, `targetSdk = 34` | `app/build.gradle.kts` |
 | Toolchain | AGP `8.5.2`, Kotlin `1.9.24`, Java/JVM `17`, Gradle `8.7` | `build.gradle.kts`, `.github/workflows/android-build.yml` |
 | ViewBinding | Enabled (`buildFeatures { viewBinding = true }`) | `app/build.gradle.kts` |

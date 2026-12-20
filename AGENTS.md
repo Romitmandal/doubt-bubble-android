@@ -19,7 +19,7 @@ Read this file **and** [`PROJECT_CONTEXT.md`](PROJECT_CONTEXT.md) before modifyi
    - `app/build.gradle.kts` configures `signingConfigs.getByName("debug")` to use `app/fixed-debug.keystore` (`storePassword = "android"`, `keyAlias = "androiddebugkey"`, `keyPassword = "android"`), shared by both `debug` and `release` build types.
    - **NEVER** delete `app/fixed-debug.keystore`, revert to ephemeral runner keystores, or add GitHub Secrets decode steps—doing so causes `"App not installed as package conflicts with an existing package"` errors and forces uninstalling (wiping local `doubts.json`).
 4. **Versioning (`app/build.gradle.kts`):**
-   - Authoritative state: `applicationId = "com.romit.doubtbubble"`, `versionCode = 25`, `versionName = "2.2.0"`, `compileSdk = 34`, `minSdk = 26`, `targetSdk = 34`.
+   - Authoritative state: `applicationId = "com.romit.doubtbubble"`, `versionCode = 26`, `versionName = "2.3.0"`, `compileSdk = 34`, `minSdk = 26`, `targetSdk = 34`.
    - Do **NOT** bump `versionCode` / `versionName` on docs-only commits or redesign review branches until preparing an actual release.
 5. **Dependencies & Tooling Restraint:**
    - Kotlin `1.9.24`, AGP `8.5.2`, ViewBinding enabled (`buildFeatures { viewBinding = true }`).
