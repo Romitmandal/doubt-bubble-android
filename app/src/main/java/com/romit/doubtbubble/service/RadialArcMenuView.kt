@@ -84,11 +84,13 @@ class RadialArcMenuView(context: Context) : View(context) {
 
     private var expansionSpring: SpringAnimation? = null
 
-    private val orbitRadius = dp(92f)
+    private val baseOrbitRadius = dp(96f)
+    private val tiltedOrbitRadius = dp(112f)
     private val nodeRadius = dp(24f)
     private val activeNodeScale = 1.24f
+    private val minNodeSeparation = 2f * nodeRadius * 1.18f
     private val deadZoneRadius = dp(38f)
-    private val maxSelectRadius = dp(185f)
+    private val maxSelectRadius = dp(195f)
 
     // Paints
     private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -153,7 +155,7 @@ class RadialArcMenuView(context: Context) : View(context) {
         textSize = 12f * density
     }
 
-    private val trackRect = RectF()
+    private val trackPath = Path()
     private val badgeRect = RectF()
     private val iconPath = Path()
 
@@ -301,32 +303,33 @@ class RadialArcMenuView(context: Context) : View(context) {
         return RectF(left, top, right, bottom)
     }
 
-    private fun baseStartAndSweep(): Pair<Float, Float> {
+    private fun baseArcSpec(): Triple<Float, Float, Float> {
         val insets = safeInsets()
-        val maxNodeExtent = orbitRadius + nodeRadius * activeNodeScale + dp(8f)
-        val nearTop = anchorY - maxNodeExtent < insets.top
-        val nearBottom = anchorY + maxNodeExtent > height - insets.bottom
+        val probeExtent = tiltedOrbitRadius + nodeRadius * activeNodeScale + dp(8f)
+        val nearTop = anchorY - probeExtent < insets.top
+        val nearBottom = anchorY + probeExtent > height - insets.bottom
 
-        // Tilt the 135-degree fan away from top/bottom system bars & camera cutouts.
+        // Keep fanRight strictly inside [-85°, +85°] and !fanRight strictly inside [95°, 265°]
+        // so nodes never curve backward behind the docked edge and overlap when clamped.
         return if (fanRight) {
             when {
-                nearTop && !nearBottom -> -22f to 135f
-                nearBottom && !nearTop -> -113f to 135f
-                else -> -67.5f to 135f
+                nearTop && !nearBottom -> Triple(-12f, 97f, tiltedOrbitRadius)
+                nearBottom && !nearTop -> Triple(-85f, 97f, tiltedOrbitRadius)
+                else -> Triple(-67.5f, 135f, baseOrbitRadius)
             }
         } else {
             when {
-                nearTop && !nearBottom -> 67f to 135f
-                nearBottom && !nearTop -> 158f to 135f
-                else -> 112.5f to 135f
+                nearTop && !nearBottom -> Triple(95f, 97f, tiltedOrbitRadius)
+                nearBottom && !nearTop -> Triple(168f, 97f, tiltedOrbitRadius)
+                else -> Triple(112.5f, 135f, baseOrbitRadius)
             }
         }
     }
 
     private fun recomputeNodeCenters(scaleFactor: Float) {
         val insets = safeInsets()
-        val radius = orbitRadius * scaleFactor
-        val (startDeg, sweepDeg) = baseStartAndSweep()
+        val (startDeg, sweepDeg, targetRadius) = baseArcSpec()
+        val radius = targetRadius * scaleFactor
         val pad = nodeRadius * activeNodeScale + dp(8f)
         val minX = insets.left + pad
         val maxX = (width - insets.right - pad).coerceAtLeast(minX)
@@ -346,6 +349,38 @@ class RadialArcMenuView(context: Context) : View(context) {
             val rawCy = anchorY + (sin(angRad) * radius).toFloat()
             nodeCx[i] = if (width > 0) rawCx.coerceIn(minX, maxX) else rawCx
             nodeCy[i] = if (height > 0) rawCy.coerceIn(minY, maxY) else rawCy
+        }
+
+        // Fast pairwise separation pass so clamped/corner nodes never overlap.
+        if (width > 0 && height > 0 && actions.size > 1) {
+            val minDist = minNodeSeparation * scaleFactor.coerceIn(0.35f, 1.05f)
+            val maxPushPasses = 10
+            for (pass in 0 until maxPushPasses) {
+                var moved = false
+                for (i in 0 until actions.size - 1) {
+                    for (j in i + 1 until actions.size) {
+                        var dx = nodeCx[j] - nodeCx[i]
+                        var dy = nodeCy[j] - nodeCy[i]
+                        var dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                        if (dist < minDist) {
+                            if (dist < 0.01f) {
+                                dx = 0f
+                                dy = 1f
+                                dist = 1f
+                            }
+                            val push = (minDist - dist) * 0.5f
+                            val nx = dx / dist
+                            val ny = dy / dist
+                            nodeCx[i] = (nodeCx[i] - nx * push).coerceIn(minX, maxX)
+                            nodeCy[i] = (nodeCy[i] - ny * push).coerceIn(minY, maxY)
+                            nodeCx[j] = (nodeCx[j] + nx * push).coerceIn(minX, maxX)
+                            nodeCy[j] = (nodeCy[j] + ny * push).coerceIn(minY, maxY)
+                            moved = true
+                        }
+                    }
+                }
+                if (!moved) break
+            }
         }
     }
 
@@ -394,25 +429,34 @@ class RadialArcMenuView(context: Context) : View(context) {
         recomputeNodeCenters(1f)
         var finalMinNodeTop = Float.MAX_VALUE
         var finalMaxNodeBottom = -Float.MAX_VALUE
+        var finalMinNodeLeft = Float.MAX_VALUE
+        var finalMaxNodeRight = -Float.MAX_VALUE
         for (i in actions.indices) {
             val maxR = nodeRadius * activeNodeScale
             finalMinNodeTop = minOf(finalMinNodeTop, nodeCy[i] - maxR)
             finalMaxNodeBottom = maxOf(finalMaxNodeBottom, nodeCy[i] + maxR)
+            finalMinNodeLeft = minOf(finalMinNodeLeft, nodeCx[i] - maxR)
+            finalMaxNodeRight = maxOf(finalMaxNodeRight, nodeCx[i] + maxR)
         }
 
         recomputeNodeCenters(expansion)
-        val currentRadius = orbitRadius * expansion
-        val (startAngle, sweepAngle) = baseStartAndSweep()
 
-        // Subtle arc rail
-        trackRect.set(
-            anchorX - currentRadius,
-            anchorY - currentRadius,
-            anchorX + currentRadius,
-            anchorY + currentRadius
-        )
-        trackPaint.alpha = (clamped * 65).toInt()
-        canvas.drawArc(trackRect, startAngle, sweepAngle, false, trackPaint)
+        // Draw track rail matching the actual rendered node span (never an unclamped off-screen arc).
+        trackPath.reset()
+        if (actions.isNotEmpty()) {
+            trackPath.moveTo(nodeCx[0], nodeCy[0])
+            for (i in 1 until actions.size - 1) {
+                val midX = (nodeCx[i] + nodeCx[i + 1]) * 0.5f
+                val midY = (nodeCy[i] + nodeCy[i + 1]) * 0.5f
+                trackPath.quadTo(nodeCx[i], nodeCy[i], midX, midY)
+            }
+            val last = actions.size - 1
+            if (last >= 1) {
+                trackPath.lineTo(nodeCx[last], nodeCy[last])
+            }
+        }
+        trackPaint.alpha = (clamped * 68).toInt()
+        canvas.drawPath(trackPath, trackPaint)
 
         // Anchor dead-zone ring
         canvas.drawCircle(anchorX, anchorY, dp(28f) * clamped, anchorFillPaint)
@@ -492,17 +536,29 @@ class RadialArcMenuView(context: Context) : View(context) {
             badgeTop = belowTop
             badgeCenterX = anchorX.coerceIn(minAllowedLeft + badgeW / 2f, maxAllowedRight - badgeW / 2f)
         } else {
-            // Cramped vertically (e.g., short landscape screen): place cleanly on opposite side of fan.
+            // Cramped vertically (e.g., short landscape screen): place cleanly outside the fan & cutouts.
             badgeTop = (anchorY - badgeH / 2f).coerceIn(
                 insets.top + dp(6f),
                 (height - insets.bottom - badgeH - dp(6f)).coerceAtLeast(insets.top + dp(6f))
             )
             val desiredCenterX = if (fanRight) {
-                anchorX - dp(42f) - badgeW / 2f
+                minOf(anchorX - dp(42f) - badgeW / 2f, finalMinNodeLeft - clearance - badgeW / 2f)
             } else {
-                anchorX + dp(42f) + badgeW / 2f
+                maxOf(anchorX + dp(42f) + badgeW / 2f, finalMaxNodeRight + clearance + badgeW / 2f)
             }
-            badgeCenterX = desiredCenterX.coerceIn(minAllowedLeft + badgeW / 2f, maxAllowedRight - badgeW / 2f)
+            // If there is no room on the docked edge side, place clear on the opposite side of the fan.
+            val fallbackOppositeX = if (fanRight) {
+                finalMaxNodeRight + clearance + badgeW / 2f
+            } else {
+                finalMinNodeLeft - clearance - badgeW / 2f
+            }
+            val fitsDockedSide = if (fanRight) {
+                desiredCenterX - badgeW / 2f >= minAllowedLeft
+            } else {
+                desiredCenterX + badgeW / 2f <= maxAllowedRight
+            }
+            badgeCenterX = (if (fitsDockedSide) desiredCenterX else fallbackOppositeX)
+                .coerceIn(minAllowedLeft + badgeW / 2f, maxAllowedRight - badgeW / 2f)
         }
 
         badgeRect.set(badgeCenterX - badgeW / 2f, badgeTop, badgeCenterX + badgeW / 2f, badgeTop + badgeH)

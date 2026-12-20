@@ -5,13 +5,18 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.romit.doubtbubble.R
 import com.romit.doubtbubble.data.DoubtRepository
 import com.romit.doubtbubble.data.DoubtRepository.DoubtFilter
 import com.romit.doubtbubble.data.DoubtRepository.SessionGroup
 import com.romit.doubtbubble.data.SessionPrefs
+import com.romit.doubtbubble.data.VaultRepository
 import com.romit.doubtbubble.model.DoubtItem
 import java.io.File
 
@@ -364,21 +369,67 @@ object DoubtShareHelper {
         }
     }
 
-    fun showExportDialog(context: Context, repository: DoubtRepository) {
-        val options = arrayOf(
-            "Share All as Plain Text",
-            "Share All as JSON Backup",
-            "Copy All to Clipboard"
-        )
-        MaterialAlertDialogBuilder(context)
-            .setTitle("Export / Backup Doubts")
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> shareText(context, repository.exportAllAsText(), "DoubtBubble Doubts")
-                    1 -> shareText(context, repository.exportAllAsJson(), "DoubtBubble JSON Backup")
-                    2 -> copyText(context, repository.exportAllAsText(), "Copied all doubts to clipboard")
-                }
+    fun showExportDialog(
+        context: Context,
+        repository: DoubtRepository,
+        vaultRepo: VaultRepository? = null,
+        onSaveBackupFile: (() -> Unit)? = null,
+        onRestoreBackupFile: (() -> Unit)? = null
+    ) {
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        if (onSaveBackupFile != null) {
+            actions.add("Save Backup File (.json)" to onSaveBackupFile)
+        }
+        if (onRestoreBackupFile != null) {
+            actions.add("Restore / Import Backup (.json)" to onRestoreBackupFile)
+        }
+        actions.add("Share All as Plain Text" to {
+            shareText(context, repository.exportAllAsText(), "DoubtBubble Doubts")
+        })
+        actions.add("Share All as JSON Backup" to {
+            val payload = if (vaultRepo != null) {
+                repository.exportBackupV2Json(vaultRepo)
+            } else {
+                repository.exportAllAsJson()
             }
+            shareText(context, payload, "DoubtBubble JSON Backup")
+        })
+        actions.add("Copy All to Clipboard" to {
+            copyText(context, repository.exportAllAsText(), "Copied all doubts to clipboard")
+        })
+
+        val density = context.resources.displayMetrics.density
+        val padH = (24 * density).toInt()
+        val padTop = (20 * density).toInt()
+        val padBottom = (8 * density).toInt()
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padH, padTop, padH, padBottom)
+            addView(
+                TextView(context).apply {
+                    text = "Export / Backup Doubts"
+                    textSize = 18f
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+                }
+            )
+            addView(
+                TextView(context).apply {
+                    text = "Screenshot JPEGs stay private inside app storage; JSON backs up all metadata, notes, tags & Vault folders."
+                    textSize = 12f
+                    setPadding(0, (4 * density).toInt(), 0, 0)
+                    setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
+                }
+            )
+        }
+
+        val labels = actions.map { it.first }.toTypedArray()
+        MaterialAlertDialogBuilder(context)
+            .setCustomTitle(header)
+            .setItems(labels) { _, which ->
+                actions.getOrNull(which)?.second?.invoke()
+            }
+            .setNegativeButton("Close", null)
             .show()
     }
 
