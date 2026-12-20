@@ -235,7 +235,9 @@ class DoubtSwipeCallback(
 
     fun flushPendingForView(view: View) {
         MotionTokens.cancelViewSprings(view, DynamicAnimation.TRANSLATION_X)
-        pendingSwipeActions.remove(view)?.invoke()
+        pendingSwipeActions.remove(view)?.let { pending ->
+            view.post { pending() }
+        }
     }
 
     override fun clearView(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder) {
@@ -246,7 +248,7 @@ class DoubtSwipeCallback(
         itemView.scaleY = 1f
         val pos = viewHolder.bindingAdapterPosition
         if (pos == RecyclerView.NO_POSITION) {
-            clearPendingForView(itemView)
+            flushPendingForView(itemView)
         }
         val row = if (pos != RecyclerView.NO_POSITION) getRowAt(pos) as? DoubtAdapter.Row.DoubtRow else null
         itemView.alpha = if (row?.doubt?.isEffectivelySolved == true) 0.78f else 1.0f

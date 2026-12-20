@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.PointF
+import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.util.AttributeSet
 import android.view.GestureDetector
@@ -28,6 +29,7 @@ class ZoomableImageView @JvmOverloads constructor(
     }
 
     var swipeDownListener: SwipeDownListener? = null
+    var isInteractionEnabled: Boolean = true
 
     private val matrixValues = FloatArray(9)
     private val imgMatrix = Matrix()
@@ -49,6 +51,25 @@ class ZoomableImageView @JvmOverloads constructor(
 
     fun isAtBaseZoom(): Boolean = currentScaleFactor <= 1.03f
 
+    fun resetZoom() {
+        fitToScreen()
+    }
+
+    fun getDisplayedImageRect(): RectF? {
+        val d = drawable ?: return null
+        val dw = d.intrinsicWidth.toFloat()
+        val dh = d.intrinsicHeight.toFloat()
+        if (dw <= 0f || dh <= 0f) return null
+        val rect = RectF(0f, 0f, dw, dh)
+        imgMatrix.mapRect(rect)
+        rect.offset(paddingLeft.toFloat(), paddingTop.toFloat())
+        return rect
+    }
+
+    private fun availWidth(): Float = (width - paddingLeft - paddingRight).coerceAtLeast(1).toFloat()
+
+    private fun availHeight(): Float = (height - paddingTop - paddingBottom).coerceAtLeast(1).toFloat()
+
     private val scaleDetector = ScaleGestureDetector(
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -58,7 +79,9 @@ class ZoomableImageView @JvmOverloads constructor(
                 val applied = target / currentScaleFactor
                 if (applied != 1f) {
                     currentScaleFactor = target
-                    imgMatrix.postScale(applied, applied, detector.focusX, detector.focusY)
+                    val focusX = detector.focusX - paddingLeft
+                    val focusY = detector.focusY - paddingTop
+                    imgMatrix.postScale(applied, applied, focusX, focusY)
                     clampTranslation()
                     imageMatrix = imgMatrix
                 }
@@ -76,7 +99,9 @@ class ZoomableImageView @JvmOverloads constructor(
                 } else {
                     val applied = doubleTapScaleFactor / currentScaleFactor
                     currentScaleFactor = doubleTapScaleFactor
-                    imgMatrix.postScale(applied, applied, e.x, e.y)
+                    val focusX = e.x - paddingLeft
+                    val focusY = e.y - paddingTop
+                    imgMatrix.postScale(applied, applied, focusX, focusY)
                     clampTranslation()
                     imageMatrix = imgMatrix
                 }
@@ -106,6 +131,7 @@ class ZoomableImageView @JvmOverloads constructor(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!isInteractionEnabled) return false
         scaleDetector.onTouchEvent(event)
         gestureDetector.onTouchEvent(event)
 
@@ -184,11 +210,11 @@ class ZoomableImageView @JvmOverloads constructor(
 
     private fun fitToScreen() {
         val d = drawable ?: return
-        val vw = width.toFloat()
-        val vh = height.toFloat()
+        val vw = availWidth()
+        val vh = availHeight()
         val dw = d.intrinsicWidth.toFloat()
         val dh = d.intrinsicHeight.toFloat()
-        if (vw <= 0f || vh <= 0f || dw <= 0f || dh <= 0f) return
+        if (width <= 0 || height <= 0 || dw <= 0f || dh <= 0f) return
 
         val scale = minOf(vw / dw, vh / dh)
         baseScale = scale
@@ -205,8 +231,8 @@ class ZoomableImageView @JvmOverloads constructor(
 
     private fun clampTranslation() {
         val d = drawable ?: return
-        val vw = width.toFloat()
-        val vh = height.toFloat()
+        val vw = availWidth()
+        val vh = availHeight()
         val contentW = d.intrinsicWidth * baseScale * currentScaleFactor
         val contentH = d.intrinsicHeight * baseScale * currentScaleFactor
 

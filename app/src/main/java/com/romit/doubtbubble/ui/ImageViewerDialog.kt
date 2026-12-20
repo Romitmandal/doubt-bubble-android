@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.graphics.Rect
+import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
@@ -47,8 +48,10 @@ object ImageViewerDialog {
         }
 
         var currentBitmap: Bitmap = initialBitmap
-        var isRotating = false
-        val rotateExecutor = Executors.newSingleThreadExecutor()
+        var isProcessing = false
+        var isCropMode = false
+        var isNoteExpanded = false
+        val imageExecutor = Executors.newSingleThreadExecutor()
         val mainHandler = Handler(Looper.getMainLooper())
 
         val binding = DialogImageViewerBinding.inflate(LayoutInflater.from(context))
@@ -69,9 +72,49 @@ object ImageViewerDialog {
             }
         }
 
-        binding.tvViewerTitle.text = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
+        val defaultTitle = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
+        val noteText = item.content.trim()
+        binding.tvViewerTitle.text = defaultTitle
         binding.ivFullImage.setImageBitmap(currentBitmap)
         binding.btnViewerEdit.visibility = if (onEditClick != null) View.VISIBLE else View.GONE
+        if (noteText.isNotBlank()) {
+            binding.tvViewerNotePreview.visibility = View.VISIBLE
+            binding.tvViewerNotePreview.text = noteText
+            binding.tvViewerNotePreview.maxLines = 2
+            binding.tvViewerNotePreview.setOnClickListener {
+                isNoteExpanded = !isNoteExpanded
+                binding.tvViewerNotePreview.maxLines = if (isNoteExpanded) 6 else 2
+            }
+        } else {
+            binding.tvViewerNotePreview.visibility = View.GONE
+        }
+
+        val setCropMode: (Boolean) -> Unit = { enabled ->
+            isCropMode = enabled
+            binding.ivFullImage.isInteractionEnabled = !enabled
+            if (enabled) {
+                binding.ivFullImage.resetZoom()
+                binding.tvViewerTitle.text = "Crop Screenshot"
+                binding.tvViewerNotePreview.visibility = View.GONE
+                binding.tvViewerZoomHint.visibility = View.GONE
+                binding.layoutViewerActions.visibility = View.GONE
+                binding.layoutViewerCropActions.visibility = View.VISIBLE
+                binding.cropOverlayView.visibility = View.VISIBLE
+                binding.ivFullImage.post {
+                    if (!dialog.isShowing || isClosing || !isCropMode) return@post
+                    binding.ivFullImage.getDisplayedImageRect()?.let { bounds ->
+                        binding.cropOverlayView.setImageBounds(bounds)
+                    }
+                }
+            } else {
+                binding.tvViewerTitle.text = defaultTitle
+                binding.cropOverlayView.visibility = View.GONE
+                binding.layoutViewerCropActions.visibility = View.GONE
+                binding.layoutViewerActions.visibility = View.VISIBLE
+                binding.tvViewerZoomHint.visibility = View.VISIBLE
+                binding.tvViewerNotePreview.visibility = if (noteText.isNotBlank()) View.VISIBLE else View.GONE
+            }
+        }
 
         val closeWithAnimation: () -> Unit = {
             if (!isClosing) {
@@ -160,24 +203,83 @@ object ImageViewerDialog {
             }
         }
 
-        binding.btnViewerClose.setOnClickListener { closeWithAnimation() }
+        binding.btnViewerClose.setOnClickListener {
+            if (isCropMode && !isProcessing) {
+                setCropMode(false)
+            } else {
+                closeWithAnimation()
+            }
+        }
         binding.btnViewerShare.setOnClickListener { onShareClick(item) }
         binding.btnViewerEdit.setOnClickListener {
-            if (isClosing) return@setOnClickListener
+            if (isClosing || isProcessing) return@setOnClickListener
             isClosing = true
             safeDismiss()
             onEditClick?.invoke(item)
         }
+        binding.btnViewerCrop.setOnClickListener {
+            if (isClosing || isProcessing) return@setOnClickListener
+            setCropMode(true)
+        }
+        binding.btnViewerCropCancel.setOnClickListener {
+            if (isProcessing) return@setOnClickListener
+            setCropMode(false)
+        }
+        binding.btnViewerCropSave.setOnClickListener {
+            if (isClosing || isProcessing || imageExecutor.isShutdown) return@setOnClickListener
+            val normRect = binding.cropOverlayView.getNormalizedCropRect()
+            if (normRect == null || normRect.width() < 0.04f || normRect.height() < 0.04f) {
+                Toast.makeText(context, "Adjust crop box first", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            isProcessing = true
+            binding.btnViewerCropSave.isEnabled = false
+            binding.btnViewerCropCancel.isEnabled = false
+            try {
+                imageExecutor.execute {
+                    val cropped = cropImageFileNormalized(file, normRect)
+                    mainHandler.post {
+                        isProcessing = false
+                        val hostAlive = context !is Activity || (!context.isFinishing && !context.isDestroyed)
+                        if (!dialog.isShowing || !hostAlive || isClosing) {
+                            if (cropped != null && !cropped.isRecycled) cropped.recycle()
+                            return@post
+                        }
+                        binding.btnViewerCropSave.isEnabled = true
+                        binding.btnViewerCropCancel.isEnabled = true
+                        if (cropped != null) {
+                            val previous = currentBitmap
+                            currentBitmap = cropped
+                            binding.ivFullImage.setImageBitmap(cropped)
+                            if (previous !== cropped && !previous.isRecycled) {
+                                previous.recycle()
+                            }
+                            setCropMode(false)
+                            onImageRotated?.invoke(file.absolutePath)
+                            Toast.makeText(context, "Screenshot cropped", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, "Could not crop screenshot", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            } catch (_: RejectedExecutionException) {
+                isProcessing = false
+                binding.btnViewerCropSave.isEnabled = true
+                binding.btnViewerCropCancel.isEnabled = true
+            }
+        }
         binding.btnViewerRotate.setOnClickListener {
-            if (isClosing || isRotating || rotateExecutor.isShutdown) return@setOnClickListener
-            isRotating = true
+            if (isClosing || isProcessing || imageExecutor.isShutdown) return@setOnClickListener
+            isProcessing = true
             binding.btnViewerRotate.isEnabled = false
             binding.btnViewerRotate.alpha = 0.5f
+            binding.btnViewerCrop.isEnabled = false
+            binding.btnViewerCrop.alpha = 0.5f
             try {
-                rotateExecutor.execute {
+                imageExecutor.execute {
                     val rotated = rotateImageFileClockwise90(file)
                     mainHandler.post {
-                        isRotating = false
+                        isProcessing = false
                         val hostAlive = context !is Activity || (!context.isFinishing && !context.isDestroyed)
                         if (!dialog.isShowing || !hostAlive || isClosing) {
                             if (rotated != null && !rotated.isRecycled) rotated.recycle()
@@ -185,6 +287,8 @@ object ImageViewerDialog {
                         }
                         binding.btnViewerRotate.isEnabled = true
                         binding.btnViewerRotate.alpha = 1f
+                        binding.btnViewerCrop.isEnabled = true
+                        binding.btnViewerCrop.alpha = 1f
                         if (rotated != null) {
                             val previous = currentBitmap
                             currentBitmap = rotated
@@ -199,15 +303,21 @@ object ImageViewerDialog {
                     }
                 }
             } catch (_: RejectedExecutionException) {
-                isRotating = false
+                isProcessing = false
                 binding.btnViewerRotate.isEnabled = true
                 binding.btnViewerRotate.alpha = 1f
+                binding.btnViewerCrop.isEnabled = true
+                binding.btnViewerCrop.alpha = 1f
             }
         }
 
         dialog.setOnKeyListener { _, keyCode, event ->
             if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-                closeWithAnimation()
+                if (isCropMode && !isProcessing) {
+                    setCropMode(false)
+                } else {
+                    closeWithAnimation()
+                }
                 true
             } else {
                 false
@@ -216,13 +326,15 @@ object ImageViewerDialog {
 
         dialog.setOnDismissListener {
             mainHandler.removeCallbacksAndMessages(null)
-            rotateExecutor.shutdownNow()
+            imageExecutor.shutdownNow()
             MotionTokens.cancelAllSprings(binding.vViewerScrim)
             MotionTokens.cancelAllSprings(binding.viewerChromeTop)
             MotionTokens.cancelAllSprings(binding.viewerChromeBottom)
             MotionTokens.cancelAllSprings(binding.ivFullImage)
             binding.ivFullImage.swipeDownListener = null
+            binding.ivFullImage.isInteractionEnabled = true
             binding.ivFullImage.setImageDrawable(null)
+            binding.cropOverlayView.visibility = View.GONE
             if (!currentBitmap.isRecycled) {
                 currentBitmap.recycle()
             }
@@ -273,6 +385,49 @@ object ImageViewerDialog {
         }
 
         dialog.show()
+    }
+
+    private fun cropImageFileNormalized(file: File, normRect: RectF): Bitmap? {
+        val parent = file.parentFile ?: return null
+        val tmpFile = File(parent, "${file.name}.tmp")
+        var source: Bitmap? = null
+        var cropped: Bitmap? = null
+        return try {
+            source = decodeSampledBitmap(file, MAX_DIMENSION_PX)
+                ?: decodeSampledBitmap(file, FALLBACK_DIMENSION_PX)
+                ?: return null
+            val left = (normRect.left * source.width).toInt().coerceIn(0, source.width - 1)
+            val top = (normRect.top * source.height).toInt().coerceIn(0, source.height - 1)
+            val right = (normRect.right * source.width).toInt().coerceIn(left + 1, source.width)
+            val bottom = (normRect.bottom * source.height).toInt().coerceIn(top + 1, source.height)
+            val cropW = (right - left).coerceAtLeast(1)
+            val cropH = (bottom - top).coerceAtLeast(1)
+            cropped = Bitmap.createBitmap(source, left, top, cropW, cropH)
+            if (cropped !== source && !source.isRecycled) {
+                source.recycle()
+                source = null
+            }
+            FileOutputStream(tmpFile).use { out ->
+                if (!cropped.compress(Bitmap.CompressFormat.JPEG, ROTATE_JPEG_QUALITY, out)) {
+                    throw IllegalStateException("JPEG compress failed")
+                }
+            }
+            if (!tmpFile.renameTo(file)) {
+                tmpFile.copyTo(file, overwrite = true)
+                tmpFile.delete()
+            }
+            cropped
+        } catch (_: OutOfMemoryError) {
+            if (tmpFile.exists()) tmpFile.delete()
+            if (cropped != null && !cropped.isRecycled) cropped.recycle()
+            if (source != null && !source.isRecycled) source.recycle()
+            null
+        } catch (_: Exception) {
+            if (tmpFile.exists()) tmpFile.delete()
+            if (cropped != null && !cropped.isRecycled) cropped.recycle()
+            if (source != null && !source.isRecycled) source.recycle()
+            null
+        }
     }
 
     private fun rotateImageFileClockwise90(file: File): Bitmap? {
