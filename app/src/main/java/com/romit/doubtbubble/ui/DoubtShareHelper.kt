@@ -47,7 +47,8 @@ object DoubtShareHelper {
             Toast.makeText(context, "No shareable images found", Toast.LENGTH_SHORT).show()
             return
         }
-        val caption = buildShareCaption(items)
+        val hasMixedTextNotes = imageItems.size < items.size
+        val caption = buildShareCaption(items, markTextOnlyNotes = hasMixedTextNotes)
         val intent = if (uris.size == 1) {
             val uri = uris[0]
             Intent(Intent.ACTION_SEND).apply {
@@ -311,7 +312,7 @@ object DoubtShareHelper {
         }
     }
 
-    fun buildShareCaption(items: List<DoubtItem>): String {
+    fun buildShareCaption(items: List<DoubtItem>, markTextOnlyNotes: Boolean = false): String {
         val trailingTag = Regex("\\s*•\\s*(?:OR|DOUBT)\\s*$", RegexOption.IGNORE_CASE)
         return items.mapIndexed { index, item ->
             val rawLabel = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
@@ -321,8 +322,10 @@ object DoubtShareHelper {
                 DoubtItem.CATEGORY_DOUBT -> "DOUBT"
                 else -> "NOTE"
             }
+            val isTextOnly = item.imagePath.isNullOrBlank() || !File(item.imagePath).exists()
+            val textOnlyTag = if (markTextOnlyNotes && isTextOnly) " (text note — no image)" else ""
             val note = item.content.trim()
-            val base = "${index + 1}. $label ($category)"
+            val base = "${index + 1}. $label ($category)$textOnlyTag"
             if (note.isNotBlank()) "$base — $note" else base
         }.joinToString("\n")
     }
