@@ -1,5 +1,6 @@
 package com.romit.doubtbubble.ui
 
+import android.app.Activity
 import android.app.Dialog
 import android.content.Context
 import android.graphics.Bitmap
@@ -44,6 +45,16 @@ object ImageViewerDialog {
         val dismissThresholdPx = 120f * density
         var isClosing = false
 
+        val safeDismiss: () -> Unit = {
+            try {
+                val hostAlive = context !is Activity || (!context.isFinishing && !context.isDestroyed)
+                if (dialog.isShowing && hostAlive) {
+                    dialog.dismiss()
+                }
+            } catch (_: Exception) {
+            }
+        }
+
         binding.tvViewerTitle.text = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
         binding.ivFullImage.setImageBitmap(bitmap)
 
@@ -51,14 +62,14 @@ object ImageViewerDialog {
             if (!isClosing) {
                 isClosing = true
                 if (MotionTokens.isReducedMotion(context)) {
-                    dialog.dismiss()
+                    safeDismiss()
                 } else {
                     MotionTokens.springFade(binding.vViewerScrim, 0f)
                     MotionTokens.springFade(binding.viewerChromeTop, 0f)
                     MotionTokens.springFade(binding.viewerChromeBottom, 0f)
-                    if (sourceRect != null && !sourceRect.isEmpty && binding.ivFullImage.width > 0) {
-                        val vw = binding.ivFullImage.width.toFloat()
-                        val vh = binding.ivFullImage.height.toFloat()
+                    if (sourceRect != null && !sourceRect.isEmpty && binding.viewerRoot.width > 0) {
+                        val vw = binding.viewerRoot.width.toFloat()
+                        val vh = binding.viewerRoot.height.toFloat()
                         val destCenterX = vw / 2f
                         val destCenterY = vh / 2f
                         val targetScale = max(
@@ -66,7 +77,7 @@ object ImageViewerDialog {
                             sourceRect.height().toFloat() / vh
                         ).coerceIn(0.12f, 0.9f)
                         val loc = IntArray(2)
-                        binding.ivFullImage.getLocationOnScreen(loc)
+                        binding.viewerRoot.getLocationOnScreen(loc)
                         val tx = sourceRect.exactCenterX() - (loc[0] + destCenterX)
                         val ty = sourceRect.exactCenterY() - (loc[1] + destCenterY)
                         MotionTokens.springTo(
@@ -85,7 +96,7 @@ object ImageViewerDialog {
                             binding.ivFullImage, DynamicAnimation.SCALE_Y, targetScale,
                             MotionTokens.SNAPPY_STIFFNESS, 0.85f
                         ) {
-                            dialog.dismiss()
+                            safeDismiss()
                         }
                     } else {
                         val exitY = binding.ivFullImage.translationY + 180f * density
@@ -94,7 +105,7 @@ object ImageViewerDialog {
                             binding.ivFullImage, DynamicAnimation.TRANSLATION_Y, exitY,
                             MotionTokens.SNAPPY_STIFFNESS, 0.9f
                         ) {
-                            dialog.dismiss()
+                            safeDismiss()
                         }
                     }
                 }
@@ -143,6 +154,10 @@ object ImageViewerDialog {
         }
 
         dialog.setOnDismissListener {
+            MotionTokens.cancelAllSprings(binding.vViewerScrim)
+            MotionTokens.cancelAllSprings(binding.viewerChromeTop)
+            MotionTokens.cancelAllSprings(binding.viewerChromeBottom)
+            MotionTokens.cancelAllSprings(binding.ivFullImage)
             binding.ivFullImage.swipeDownListener = null
             binding.ivFullImage.setImageDrawable(null)
             if (!bitmap.isRecycled) {
@@ -150,25 +165,25 @@ object ImageViewerDialog {
             }
         }
 
-        // Hero entrance morph from tapped thumbnail Rect
+        // Hero entrance morph from tapped thumbnail Rect (same screen coordinate space via viewerRoot)
         if (!MotionTokens.isReducedMotion(context)) {
             binding.vViewerScrim.alpha = 0f
             binding.viewerChromeTop.alpha = 0f
             binding.viewerChromeBottom.alpha = 0f
-            binding.ivFullImage.post {
-                if (isClosing) return@post
+            binding.viewerRoot.post {
+                if (isClosing || !dialog.isShowing) return@post
                 MotionTokens.springFade(binding.vViewerScrim, 1f)
                 MotionTokens.springFade(binding.viewerChromeTop, 1f)
                 MotionTokens.springFade(binding.viewerChromeBottom, 1f)
-                if (sourceRect != null && !sourceRect.isEmpty && binding.ivFullImage.width > 0) {
-                    val vw = binding.ivFullImage.width.toFloat()
-                    val vh = binding.ivFullImage.height.toFloat()
+                if (sourceRect != null && !sourceRect.isEmpty && binding.viewerRoot.width > 0) {
+                    val vw = binding.viewerRoot.width.toFloat()
+                    val vh = binding.viewerRoot.height.toFloat()
                     val startScale = max(
                         sourceRect.width().toFloat() / vw,
                         sourceRect.height().toFloat() / vh
                     ).coerceIn(0.18f, 0.92f)
                     val loc = IntArray(2)
-                    binding.ivFullImage.getLocationOnScreen(loc)
+                    binding.viewerRoot.getLocationOnScreen(loc)
                     val startTx = sourceRect.exactCenterX() - (loc[0] + vw / 2f)
                     val startTy = sourceRect.exactCenterY() - (loc[1] + vh / 2f)
                     binding.ivFullImage.scaleX = startScale
