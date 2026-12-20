@@ -1,6 +1,8 @@
 package com.romit.doubtbubble.ui
 
 import android.Manifest
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -98,6 +100,7 @@ class MainActivity : AppCompatActivity() {
     private var pacePulseAnimator: ObjectAnimator? = null
     private var undoDismissRunnable: Runnable? = null
     private var undoTimerAnimator: ObjectAnimator? = null
+    private var searchRevealAnimator: Animator? = null
     private var pendingUndoAction: (() -> Unit)? = null
 
     private var currentTab: MainTab = MainTab.RECENT
@@ -806,11 +809,20 @@ class MainActivity : AppCompatActivity() {
             val revealCy = h / 2
             searchView.alpha = 1f
             try {
-                ViewAnimationUtils.createCircularReveal(searchView, revealCx, revealCy, 0f, endRadius).apply {
+                searchRevealAnimator?.cancel()
+                searchRevealAnimator = ViewAnimationUtils.createCircularReveal(searchView, revealCx, revealCy, 0f, endRadius).apply {
                     duration = 280L
+                    addListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) {
+                            if (searchRevealAnimator === animation) {
+                                searchRevealAnimator = null
+                            }
+                        }
+                    })
                     start()
                 }
             } catch (_: Exception) {
+                searchRevealAnimator = null
                 MotionTokens.springFade(searchView, 1f)
             }
         }
@@ -820,6 +832,8 @@ class MainActivity : AppCompatActivity() {
     private fun collapseSearchBar() {
         if (!isSearchExpanded) return
         isSearchExpanded = false
+        searchRevealAnimator?.cancel()
+        searchRevealAnimator = null
         val searchView = binding.layoutSearchExpanded
         val defaultBar = binding.layoutTopBarDefault
 
@@ -1419,6 +1433,8 @@ class MainActivity : AppCompatActivity() {
         stopExamPaceTicker()
         uiHandler.removeCallbacksAndMessages(null)
         undoTimerAnimator?.cancel()
+        searchRevealAnimator?.cancel()
+        searchRevealAnimator = null
         pacePulseAnimator?.cancel()
         dialogThumbExecutor.shutdownNow()
         imageImportExecutor.shutdownNow()
@@ -2122,7 +2138,7 @@ class MainActivity : AppCompatActivity() {
             ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
             ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
             ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
-            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(-1f, -1f)
             ExifInterface.ORIENTATION_TRANSPOSE -> {
                 matrix.postRotate(90f)
                 matrix.postScale(-1f, 1f)
