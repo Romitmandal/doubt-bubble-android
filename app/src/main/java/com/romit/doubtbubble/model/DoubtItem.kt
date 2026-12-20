@@ -35,14 +35,14 @@ data class DoubtItem(
         val PRESET_TAGS = listOf("Hard", "Formula", "Silly Mistake", "Revise")
 
         private val TRAILING_TAG_REGEX = Regex("\\s*•\\s*(?:OR|DOUBT|NOTE)\\s*$", RegexOption.IGNORE_CASE)
-        private val CAPTURE_NUM_REGEX = Regex("#\\d+")
+        private val CAPTURE_LABEL_REGEX = Regex("^#\\d+\\b|\\s*•\\s*(?:OR|DOUBT)\\s*$", RegexOption.IGNORE_CASE)
         private val WHITESPACE_REGEX = Regex("\\s+")
 
         fun hasCategorySuffix(label: String): Boolean =
             TRAILING_TAG_REGEX.containsMatchIn(label)
 
         fun isCaptureLikeLabel(label: String): Boolean =
-            CAPTURE_NUM_REGEX.containsMatchIn(label)
+            CAPTURE_LABEL_REGEX.containsMatchIn(label.trim())
 
         fun normalizeTag(raw: String): String {
             return raw.trim()
