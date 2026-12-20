@@ -507,7 +507,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
                     android:clipToPadding="false"
-                    android:paddingBottom="@dimen/space_6" />
+                    android:paddingBottom="88dp" />
 
                 <LinearLayout
                     android:id="@+id/layoutEmpty"
@@ -855,7 +855,7 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Extended FAB for Vault (New Subject / New Chapter / Add Note or Image) -->
+    <!-- Extended FAB for Recent (Add) and Vault (New Subject / New Chapter / Add) -->
     <com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
         android:id="@+id/fabVaultAdd"
         android:layout_width="wrap_content"
