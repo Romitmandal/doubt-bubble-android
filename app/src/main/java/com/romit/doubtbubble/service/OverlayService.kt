@@ -160,6 +160,9 @@ class OverlayService : Service() {
                     showCard()
                 }
             }
+            ACTION_PROJECTION_DECLINED -> {
+                pendingVaultAfterProjection = false
+            }
             ACTION_SET_PROJECTION -> {
                 val resultCode = intent.getIntExtra(EXTRA_PROJECTION_RESULT_CODE, Activity.RESULT_CANCELED)
                 val projData = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1089,6 +1092,7 @@ class OverlayService : Service() {
                         bubbleBinding.root.performHapticFeedback(failHaptic)
                         Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
                         if (result.needsPermission) {
+                            pendingVaultAfterProjection = openVaultPickerAfter
                             hasActiveProjection = false
                             notifyRunningChanged(isRunning)
                             launchProjectionPermissionActivity()
@@ -1123,22 +1127,15 @@ class OverlayService : Service() {
     }
 
     private fun snapBubbleToEdge() {
-        if (!isBubbleAttached) return
         val screenW = resources.displayMetrics.widthPixels
-        val bubbleW = bubbleBinding.root.width.takeIf { it > 0 } ?: dp(52)
-        val margin = dp(8)
-        val targetX = if (bubbleParams.x + bubbleW / 2 < screenW / 2) {
-            margin
-        } else {
-            (screenW - bubbleW - margin).coerceAtLeast(margin)
-        }
+        val targetX = if (bubbleParams.x + dp(26) < screenW / 2) 0 else (screenW - dp(52)).coerceAtLeast(0)
         snapAnimator?.cancel()
         snapAnimator = ValueAnimator.ofInt(bubbleParams.x, targetX).apply {
-            duration = 200L
+            duration = 180L
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
+                bubbleParams.x = anim.animatedValue as Int
                 if (isBubbleAttached) {
-                    bubbleParams.x = anim.animatedValue as Int
                     updateViewLayoutSafe(bubbleBinding.root, bubbleParams)
                 }
             }
@@ -1146,7 +1143,6 @@ class OverlayService : Service() {
         }
     }
 
-    @SuppressLint("ClickableViewAccessibility")
     private fun attachCardDragListener(dragHandle: View) {
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
         var startX = 0
@@ -1935,6 +1931,7 @@ class OverlayService : Service() {
         private const val ACTION_STOP = "com.romit.doubtbubble.action.STOP"
         private const val ACTION_OPEN_CARD = "com.romit.doubtbubble.action.OPEN_CARD"
         const val ACTION_SET_PROJECTION = "com.romit.doubtbubble.action.SET_PROJECTION"
+        const val ACTION_PROJECTION_DECLINED = "com.romit.doubtbubble.action.PROJECTION_DECLINED"
         const val EXTRA_PROJECTION_RESULT_CODE = "extra_projection_result_code"
         const val EXTRA_PROJECTION_DATA = "extra_projection_data"
 
