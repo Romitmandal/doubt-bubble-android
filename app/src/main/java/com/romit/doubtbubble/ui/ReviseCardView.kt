@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -44,6 +45,8 @@ class ReviseCardView @JvmOverloads constructor(
     private val boundsRect = RectF()
     private val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var cachedSheenShader: LinearGradient? = null
+    private val sheenMatrix = Matrix()
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textSize = 15f * density
@@ -67,6 +70,25 @@ class ReviseCardView @JvmOverloads constructor(
         boundsRect.set(0f, 0f, w.toFloat(), h.toFloat())
         clipPath.reset()
         clipPath.addRoundRect(boundsRect, cornerRadius, cornerRadius, Path.Direction.CW)
+        if (w > 0 && h > 0) {
+            val band = w * 0.28f
+            val center = w * 0.5f
+            cachedSheenShader = LinearGradient(
+                center - band, 0f,
+                center + band * 0.8f, h * 0.65f,
+                intArrayOf(
+                    Color.TRANSPARENT,
+                    Color.argb(60, 255, 255, 255),
+                    Color.TRANSPARENT
+                ),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            sheenPaint.shader = cachedSheenShader
+        } else {
+            cachedSheenShader = null
+            sheenPaint.shader = null
+        }
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
@@ -86,6 +108,7 @@ class ReviseCardView @JvmOverloads constructor(
                 val dy = ev.rawY - downRawY
                 if (abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.15f) {
                     isDragging = true
+                    MotionTokens.cancelAllSprings(this)
                     parent?.requestDisallowInterceptTouchEvent(true)
                     return true
                 }
@@ -105,6 +128,7 @@ class ReviseCardView @JvmOverloads constructor(
         velocityTracker?.addMovement(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                MotionTokens.cancelAllSprings(this)
                 downRawX = event.rawX
                 downRawY = event.rawY
                 isDragging = true
@@ -128,7 +152,8 @@ class ReviseCardView @JvmOverloads constructor(
                 }
                 return true
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_UP -> {
+                velocityTracker?.addMovement(event)
                 velocityTracker?.computeCurrentVelocity(1000)
                 val vx = velocityTracker?.xVelocity ?: 0f
                 val dx = event.rawX - downRawX
@@ -147,6 +172,14 @@ class ReviseCardView @JvmOverloads constructor(
                     }
                     else -> resetPosition(animated = true)
                 }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                velocityTracker?.recycle()
+                velocityTracker = null
+                isDragging = false
+                crossedThreshold = false
+                resetPosition(animated = true)
                 return true
             }
         }
@@ -183,6 +216,7 @@ class ReviseCardView @JvmOverloads constructor(
 
     fun resetPosition(animated: Boolean) {
         if (!animated || MotionTokens.isReducedMotion(context)) {
+            MotionTokens.cancelAllSprings(this)
             translationX = 0f
             translationY = 0f
             rotation = 0f
@@ -198,6 +232,13 @@ class ReviseCardView @JvmOverloads constructor(
         MotionTokens.springTo(this, DynamicAnimation.ROTATION_Y, 0f)
         MotionTokens.springFade(this, 1f)
         invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        MotionTokens.cancelAllSprings(this)
+        velocityTracker?.recycle()
+        velocityTracker = null
+        super.onDetachedFromWindow()
     }
 
     fun animateEntrance() {
@@ -247,23 +288,14 @@ class ReviseCardView @JvmOverloads constructor(
         }
         canvas.drawRect(boundsRect, tintPaint)
 
-        // Moving diagonal specular sheen reflecting drag direction
-        val sheenCenter = w * (0.5f + fraction * 0.45f)
-        val band = w * 0.28f
-        val sheenAlpha = (abs(fraction) * 58f).toInt().coerceIn(0, 60)
-        val shader = LinearGradient(
-            sheenCenter - band, 0f,
-            sheenCenter + band * 0.8f, h * 0.65f,
-            intArrayOf(
-                Color.TRANSPARENT,
-                Color.argb(sheenAlpha, 255, 255, 255),
-                Color.TRANSPARENT
-            ),
-            floatArrayOf(0f, 0.5f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        sheenPaint.shader = shader
-        canvas.drawRect(boundsRect, sheenPaint)
+        // Moving diagonal specular sheen reflecting drag direction (reuses cached shader via Matrix)
+        val shader = cachedSheenShader
+        if (shader != null) {
+            sheenMatrix.setTranslate(fraction * w * 0.45f, 0f)
+            shader.setLocalMatrix(sheenMatrix)
+            sheenPaint.alpha = (abs(fraction) * 245f).toInt().coerceIn(0, 255)
+            canvas.drawRect(boundsRect, sheenPaint)
+        }
 
         // Crisp pill stamp when dragged noticeably
         val badgeAlpha = ((abs(fraction) - 0.18f) * 320f).toInt().coerceIn(0, 255)
