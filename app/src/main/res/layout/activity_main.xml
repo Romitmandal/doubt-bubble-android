@@ -349,60 +349,105 @@
             android:layout_weight="1"
             android:orientation="vertical">
 
-            <HorizontalScrollView
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="@dimen/space_1"
-                android:overScrollMode="never"
-                android:scrollbars="none">
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
-                <com.google.android.material.chip.ChipGroup
-                    android:id="@+id/chipGroupFilter"
+                <HorizontalScrollView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:overScrollMode="never"
+                    android:scrollbars="none">
+
+                    <com.google.android.material.chip.ChipGroup
+                        android:id="@+id/chipGroupFilter"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        app:chipSpacingHorizontal="8dp"
+                        app:selectionRequired="true"
+                        app:singleLine="true"
+                        app:singleSelection="true">
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipFilterAll"
+                            style="@style/Widget.DoubtBubble.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:checked="true"
+                            android:fontFeatureSettings="tnum"
+                            android:text="@string/filter_all"
+                            android:textSize="12.5sp" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipFilterSkipped"
+                            style="@style/Widget.DoubtBubble.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:fontFeatureSettings="tnum"
+                            android:text="@string/filter_skipped_or"
+                            android:textSize="12.5sp" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipFilterDoubts"
+                            style="@style/Widget.DoubtBubble.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:fontFeatureSettings="tnum"
+                            android:text="@string/filter_doubts"
+                            android:textSize="12.5sp" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipFilterSolved"
+                            style="@style/Widget.DoubtBubble.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:fontFeatureSettings="tnum"
+                            android:text="@string/filter_solved"
+                            android:textSize="12.5sp" />
+                    </com.google.android.material.chip.ChipGroup>
+                </HorizontalScrollView>
+
+                <ImageButton
+                    android:id="@+id/btnRecentTagFilter"
+                    android:layout_width="@dimen/touch_target_min"
+                    android:layout_height="@dimen/touch_target_min"
+                    android:layout_marginStart="4dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Filter by tag"
+                    android:padding="13dp"
+                    android:src="@drawable/ic_tag"
+                    app:tint="@color/text_secondary" />
+            </LinearLayout>
+
+            <!-- Active Tag Filter Chip (Recent) -->
+            <LinearLayout
+                android:id="@+id/layoutRecentActiveTag"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/space_1"
+                android:gravity="center_vertical"
+                android:minHeight="48dp"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipRecentActiveTag"
+                    style="@style/Widget.Material3.Chip.Input"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    app:chipSpacingHorizontal="8dp"
-                    app:selectionRequired="true"
-                    app:singleLine="true"
-                    app:singleSelection="true">
-
-                    <com.google.android.material.chip.Chip
-                        android:id="@+id/chipFilterAll"
-                        style="@style/Widget.DoubtBubble.Chip.Filter"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:checked="true"
-                        android:fontFeatureSettings="tnum"
-                        android:text="@string/filter_all"
-                        android:textSize="12.5sp" />
-
-                    <com.google.android.material.chip.Chip
-                        android:id="@+id/chipFilterSkipped"
-                        style="@style/Widget.DoubtBubble.Chip.Filter"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:fontFeatureSettings="tnum"
-                        android:text="@string/filter_skipped_or"
-                        android:textSize="12.5sp" />
-
-                    <com.google.android.material.chip.Chip
-                        android:id="@+id/chipFilterDoubts"
-                        style="@style/Widget.DoubtBubble.Chip.Filter"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:fontFeatureSettings="tnum"
-                        android:text="@string/filter_doubts"
-                        android:textSize="12.5sp" />
-
-                    <com.google.android.material.chip.Chip
-                        android:id="@+id/chipFilterSolved"
-                        style="@style/Widget.DoubtBubble.Chip.Filter"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:fontFeatureSettings="tnum"
-                        android:text="@string/filter_solved"
-                        android:textSize="12.5sp" />
-                </com.google.android.material.chip.ChipGroup>
-            </HorizontalScrollView>
+                    android:minHeight="48dp"
+                    android:textColor="@color/on_primary_container"
+                    android:textSize="12sp"
+                    app:chipBackgroundColor="@color/primary_container"
+                    app:chipStrokeColor="@color/primary"
+                    app:chipStrokeWidth="1dp"
+                    app:closeIconEnabled="true"
+                    app:closeIconTint="@color/on_primary_container" />
+            </LinearLayout>
 
             <!-- Slim Dismissible Smart Organize Strip (shown when unfiled Quick/General items exist) -->
             <LinearLayout
@@ -592,63 +637,161 @@
                     app:tint="@color/text_secondary" />
             </LinearLayout>
 
+            <!-- Slim Vault Overview Strip (Level 1 Subjects Home) -->
+            <LinearLayout
+                android:id="@+id/layoutVaultOverview"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/space_2"
+                android:background="@drawable/bg_exam_pace_chip"
+                android:gravity="center_vertical"
+                android:minHeight="48dp"
+                android:orientation="horizontal"
+                android:paddingStart="12dp"
+                android:paddingEnd="4dp"
+                android:visibility="gone">
+
+                <ImageView
+                    android:layout_width="16dp"
+                    android:layout_height="16dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_bookmark"
+                    app:tint="@color/vault_accent" />
+
+                <TextView
+                    android:id="@+id/tvVaultOverviewStats"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:fontFeatureSettings="tnum"
+                    android:maxLines="1"
+                    android:text="0 vaulted • 0 solved • 0 left"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnVaultOverviewRevise"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:minWidth="48dp"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="12dp"
+                    android:text="Revise"
+                    android:textColor="@color/success"
+                    android:textSize="12.5sp"
+                    app:icon="@drawable/ic_play"
+                    app:iconPadding="4dp"
+                    app:iconSize="16dp"
+                    app:iconTint="@color/success" />
+            </LinearLayout>
+
             <!-- Chapter Filter Chips (shown only at Chapter Detail level) -->
-            <HorizontalScrollView
-                android:id="@+id/scrollVaultFilters"
+            <LinearLayout
+                android:id="@+id/layoutVaultFiltersRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="@dimen/space_1"
-                android:overScrollMode="never"
-                android:scrollbars="none"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
                 android:visibility="gone">
 
-                <com.google.android.material.chip.ChipGroup
-                    android:id="@+id/chipGroupVaultFilter"
+                <HorizontalScrollView
+                    android:id="@+id/scrollVaultFilters"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:overScrollMode="never"
+                    android:scrollbars="none">
+
+                    <com.google.android.material.chip.ChipGroup
+                        android:id="@+id/chipGroupVaultFilter"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        app:chipSpacingHorizontal="8dp"
+                        app:selectionRequired="true"
+                        app:singleLine="true"
+                        app:singleSelection="true">
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipVaultAll"
+                            style="@style/Widget.DoubtBubble.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:checked="true"
+                            android:fontFeatureSettings="tnum"
+                            android:text="@string/filter_all"
+                            android:textSize="12.5sp" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipVaultSkipped"
+                            style="@style/Widget.DoubtBubble.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:fontFeatureSettings="tnum"
+                            android:text="@string/filter_skipped_or"
+                            android:textSize="12.5sp" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipVaultDoubts"
+                            style="@style/Widget.DoubtBubble.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:fontFeatureSettings="tnum"
+                            android:text="@string/filter_doubts"
+                            android:textSize="12.5sp" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipVaultSolved"
+                            style="@style/Widget.DoubtBubble.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:fontFeatureSettings="tnum"
+                            android:text="@string/filter_solved"
+                            android:textSize="12.5sp" />
+                    </com.google.android.material.chip.ChipGroup>
+                </HorizontalScrollView>
+
+                <ImageButton
+                    android:id="@+id/btnVaultTagFilter"
+                    android:layout_width="@dimen/touch_target_min"
+                    android:layout_height="@dimen/touch_target_min"
+                    android:layout_marginStart="4dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Filter chapter by tag"
+                    android:padding="13dp"
+                    android:src="@drawable/ic_tag"
+                    app:tint="@color/text_secondary" />
+            </LinearLayout>
+
+            <!-- Active Tag Filter Chip (Vault Chapter) -->
+            <LinearLayout
+                android:id="@+id/layoutVaultActiveTag"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/space_1"
+                android:gravity="center_vertical"
+                android:minHeight="48dp"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipVaultActiveTag"
+                    style="@style/Widget.Material3.Chip.Input"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    app:chipSpacingHorizontal="8dp"
-                    app:selectionRequired="true"
-                    app:singleLine="true"
-                    app:singleSelection="true">
-
-                    <com.google.android.material.chip.Chip
-                        android:id="@+id/chipVaultAll"
-                        style="@style/Widget.DoubtBubble.Chip.Filter"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:checked="true"
-                        android:fontFeatureSettings="tnum"
-                        android:text="@string/filter_all"
-                        android:textSize="12.5sp" />
-
-                    <com.google.android.material.chip.Chip
-                        android:id="@+id/chipVaultSkipped"
-                        style="@style/Widget.DoubtBubble.Chip.Filter"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:fontFeatureSettings="tnum"
-                        android:text="@string/filter_skipped_or"
-                        android:textSize="12.5sp" />
-
-                    <com.google.android.material.chip.Chip
-                        android:id="@+id/chipVaultDoubts"
-                        style="@style/Widget.DoubtBubble.Chip.Filter"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:fontFeatureSettings="tnum"
-                        android:text="@string/filter_doubts"
-                        android:textSize="12.5sp" />
-
-                    <com.google.android.material.chip.Chip
-                        android:id="@+id/chipVaultSolved"
-                        style="@style/Widget.DoubtBubble.Chip.Filter"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:fontFeatureSettings="tnum"
-                        android:text="@string/filter_solved"
-                        android:textSize="12.5sp" />
-                </com.google.android.material.chip.ChipGroup>
-            </HorizontalScrollView>
+                    android:minHeight="48dp"
+                    android:textColor="@color/on_primary_container"
+                    android:textSize="12sp"
+                    app:chipBackgroundColor="@color/primary_container"
+                    app:chipStrokeColor="@color/primary"
+                    app:chipStrokeWidth="1dp"
+                    app:closeIconEnabled="true"
+                    app:closeIconTint="@color/on_primary_container" />
+            </LinearLayout>
 
             <FrameLayout
                 android:layout_width="match_parent"
