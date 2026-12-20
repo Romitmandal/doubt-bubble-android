@@ -10,6 +10,7 @@ import android.util.AttributeSet
 import android.view.View
 import android.view.animation.LinearInterpolator
 import kotlin.math.cos
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -117,7 +118,7 @@ class ConfettiBurstView @JvmOverloads constructor(
                 lastFrameMs = now
                 val dt = dtMs / 1000f
                 val gravity = 560f * density
-                val drag = 0.96f
+                val drag = 0.96.pow(dt * 60.0).toFloat()
 
                 val it = particles.iterator()
                 while (it.hasNext()) {
