@@ -60,7 +60,11 @@ object DoubtEditorDialogs {
                     return@setPositiveButton
                 }
                 val pendingTag = dialogBinding.etEditNewTag.text?.toString().orEmpty()
-                if (pendingTag.isNotBlank() && !addNormalizedTag(activeTags, pendingTag) &&
+                val normalizedPending = DoubtItem.normalizeTag(pendingTag)
+                val isDuplicatePending = normalizedPending.isNotEmpty() &&
+                    activeTags.any { it.equals(normalizedPending, ignoreCase = true) }
+                if (normalizedPending.isNotEmpty() && !isDuplicatePending &&
+                    !addNormalizedTag(activeTags, normalizedPending) &&
                     activeTags.size >= DoubtItem.MAX_TAGS
                 ) {
                     Toast.makeText(
@@ -188,9 +192,12 @@ object DoubtEditorDialogs {
             .setView(dialogBinding.root)
             .setPositiveButton("Apply") { _, _ ->
                 val pendingTag = dialogBinding.etBulkNewTag.text?.toString().orEmpty()
+                val normalizedPending = DoubtItem.normalizeTag(pendingTag)
+                val isDuplicatePending = normalizedPending.isNotEmpty() &&
+                    tagsToAdd.any { it.equals(normalizedPending, ignoreCase = true) }
                 var pendingTagDropped = false
-                if (pendingTag.isNotBlank()) {
-                    val added = addNormalizedTag(tagsToAdd, pendingTag)
+                if (normalizedPending.isNotEmpty() && !isDuplicatePending) {
+                    val added = addNormalizedTag(tagsToAdd, normalizedPending)
                     if (!added && tagsToAdd.size >= DoubtItem.MAX_TAGS) {
                         pendingTagDropped = true
                     }
@@ -377,7 +384,11 @@ object DoubtEditorDialogs {
                     else -> ""
                 }
                 val pendingTag = dialogBinding.etEditNewTag.text?.toString().orEmpty()
-                if (pendingTag.isNotBlank() && !addNormalizedTag(activeTags, pendingTag) &&
+                val normalizedPending = DoubtItem.normalizeTag(pendingTag)
+                val isDuplicatePending = normalizedPending.isNotEmpty() &&
+                    activeTags.any { it.equals(normalizedPending, ignoreCase = true) }
+                if (normalizedPending.isNotEmpty() && !isDuplicatePending &&
+                    !addNormalizedTag(activeTags, normalizedPending) &&
                     activeTags.size >= DoubtItem.MAX_TAGS
                 ) {
                     Toast.makeText(
