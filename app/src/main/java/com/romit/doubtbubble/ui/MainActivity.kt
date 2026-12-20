@@ -1,29 +1,32 @@
 package com.romit.doubtbubble.ui
 
 import android.Manifest
+import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.graphics.Rect
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
-import android.view.WindowManager
+import android.view.ViewAnimationUtils
+import android.view.animation.LinearInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.widget.ImageView
 import android.widget.PopupMenu
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -31,11 +34,10 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.exifinterface.media.ExifInterface
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
-import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.romit.doubtbubble.R
 import com.romit.doubtbubble.data.DoubtRepository
@@ -44,8 +46,6 @@ import com.romit.doubtbubble.data.DoubtRepository.SessionGroup
 import com.romit.doubtbubble.data.SessionPrefs
 import com.romit.doubtbubble.data.VaultRepository
 import com.romit.doubtbubble.databinding.ActivityMainBinding
-import com.romit.doubtbubble.databinding.DialogBulkTagBinding
-import com.romit.doubtbubble.databinding.DialogEditDoubtBinding
 import com.romit.doubtbubble.databinding.DialogRenameSessionBinding
 import com.romit.doubtbubble.model.DoubtItem
 import com.romit.doubtbubble.service.OverlayService
@@ -57,6 +57,7 @@ import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import kotlin.math.hypot
 
 class MainActivity : AppCompatActivity() {
 
@@ -91,12 +92,23 @@ class MainActivity : AppCompatActivity() {
     private lateinit var vaultItemsSwipeHelper: ItemTouchHelper
     private val dialogThumbExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val imageImportExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private var paceTickRunnable: Runnable? = null
+    private var pacePulseAnimator: ObjectAnimator? = null
+    private var undoDismissRunnable: Runnable? = null
+    private var undoTimerAnimator: ObjectAnimator? = null
+    private var pendingUndoAction: (() -> Unit)? = null
 
     private var currentTab: MainTab = MainTab.RECENT
     private var currentFilter: DoubtFilter = DoubtFilter.ALL
     private var currentVaultFilter: DoubtFilter = DoubtFilter.ALL
     private var searchQuery: String = ""
     private var isSearchExpanded = false
+    private var smartStripDismissed = false
+    private var lastSelectionCountDisplay = 0
+    private var lastExamMinutesDisplay = -1
+    private var hasRunInitialRecentCascade = false
+    private var lastVaultCascadeLevel: String? = null
 
     private var selectedVaultSubjectId: String? = null
     private var selectedVaultChapterId: String? = null
@@ -254,12 +266,20 @@ class MainActivity : AppCompatActivity() {
             pendingImageTarget = restorePendingImageTarget(savedInstanceState)
         }
 
+        binding.tvSelectionCount.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+        binding.tvSelectionCount.setTextSizeSp(14f)
+        binding.tvSelectionCount.setValue("0 selected", 0, 0, animate = false)
+        binding.tvSessionTimeLeft.setTextColor(ContextCompat.getColor(this, R.color.primary))
+        binding.tvSessionTimeLeft.setTextSizeSp(11.5f)
+
         setupAdaptersAndLists()
         setupTopBarAndSearch()
         setupSegmentedSwitch()
         setupFilterChips()
+        setupSmartOrganizeStrip()
         setupVaultChrome()
         setupSelectionBar()
+        setupUndoBar()
         setupBubbleAndSessionControls()
         setupBackHandler()
         applyRestoredUiState()
@@ -424,31 +444,60 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupAdaptersAndLists() {
         recentAdapter = DoubtAdapter(
-            onCopySession = { session -> handleCopySession(session) },
-            onShareAllSession = { session -> showShareSessionFilterDialog(session) },
+            onCopySession = { session -> DoubtShareHelper.handleCopySession(this, repository, sessionPrefs, session) },
+            onShareAllSession = { session -> DoubtShareHelper.showShareSessionFilterDialog(this, repository, session) },
             onSessionMoreClick = { anchor, session -> showSessionMoreMenu(anchor, session) },
-            onItemClick = { item -> showEditDialog(item) },
-            onThumbnailClick = { item ->
-                ImageViewerDialog.show(this, item) { shareDoubt(it) }
+            onItemClick = { item ->
+                DoubtEditorDialogs.showEditDialog(this, repository, dialogThumbExecutor, item) {
+                    DoubtShareHelper.shareDoubt(this, it)
+                }
             },
-            onShareClick = { item -> shareDoubt(item) },
-            onSetSolved = { item, solved -> repository.setSolved(item.id, solved) },
+            onThumbnailClick = { item, sourceView ->
+                val rect = Rect()
+                sourceView.getGlobalVisibleRect(rect)
+                ImageViewerDialog.show(this, item, rect) { DoubtShareHelper.shareDoubt(this, it) }
+            },
+            onShareClick = { item -> DoubtShareHelper.shareDoubt(this, item) },
+            onSetSolved = { item, solved, anchorView ->
+                val prev = item.isEffectivelySolved
+                repository.setSolved(item.id, solved)
+                if (solved) {
+                    binding.confettiOverlay.burstFromView(anchorView, count = 20)
+                }
+                showUndoPill(
+                    if (solved) "Marked solved" else "Marked unsolved"
+                ) {
+                    repository.restoreSolvedStates(mapOf(item.id to prev))
+                }
+            },
             onMoveClick = { item -> showMoveToSessionDialog(item) },
-            onDeleteClick = { item -> confirmDelete(item) },
-            onDoubtNoteClick = { item -> showEditDialog(item, focusDoubtNote = true) },
+            onDeleteClick = { item -> DoubtEditorDialogs.confirmDelete(this, repository, item) },
+            onDoubtNoteClick = { item ->
+                DoubtEditorDialogs.showEditDialog(this, repository, dialogThumbExecutor, item, focusDoubtNote = true) {
+                    DoubtShareHelper.shareDoubt(this, it)
+                }
+            },
             onSaveToVaultClick = { item ->
                 VaultDialogs.showSaveToVaultPicker(this, vaultRepo, repository, item)
             },
             onRemoveFromVaultClick = { item ->
+                val snap = DoubtRepository.VaultSnapshot(
+                    vaultSubjectId = item.vaultSubjectId,
+                    vaultChapterId = item.vaultChapterId,
+                    isVaulted = item.isVaulted,
+                    isDirectVaultNote = item.isDirectVaultNote
+                )
                 repository.removeFromVault(item.id)
-                Toast.makeText(this, "Removed from Vault (kept in Recent)", Toast.LENGTH_SHORT).show()
+                showUndoPill("Removed from Vault (kept in Recent)") {
+                    repository.restoreVaultStates(mapOf(item.id to snap))
+                }
             },
             onChangeMetaClick = { item ->
                 val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
-                showBulkTagDialog(listOf(item), label)
+                DoubtEditorDialogs.showBulkTagDialog(this, repository, listOf(item), label, ::showUndoPill)
             },
-            onItemLongClick = { item ->
-                enterSelectionMode(initialIds = setOf(item.id), scopeSessionKey = null)
+            onItemLongClick = { item, sectionKey ->
+                enterSelectionMode(initialIds = setOf(item.id), scopeSessionKey = sectionKey)
             },
             onToggleSelect = { item ->
                 toggleItemSelection(item.id)
@@ -473,7 +522,17 @@ class MainActivity : AppCompatActivity() {
                 if (pos in 0 until recentAdapter.itemCount) recentAdapter.currentList[pos] else null
             },
             onToggleSolved = { item ->
-                repository.setSolved(item.id, !item.isEffectivelySolved)
+                val prev = item.isEffectivelySolved
+                val next = !prev
+                repository.setSolved(item.id, next)
+                if (next) {
+                    burstConfettiAtAdapterItem(binding.rvDoubts, recentAdapter.currentList.indexOfFirst {
+                        it is DoubtAdapter.Row.DoubtRow && it.doubt.id == item.id
+                    })
+                }
+                showUndoPill(if (next) "Marked solved" else "Marked unsolved") {
+                    repository.restoreSolvedStates(mapOf(item.id to prev))
+                }
             },
             onSaveToVault = { item ->
                 VaultDialogs.showSaveToVaultPicker(this, vaultRepo, repository, item)
@@ -525,33 +584,73 @@ class MainActivity : AppCompatActivity() {
                     }
                     refreshAllViews()
                 }
+            },
+            onSubjectRevise = { subject ->
+                startActivity(
+                    ReviseActivity.createIntent(
+                        context = this,
+                        title = subject.name,
+                        subjectId = subject.id,
+                        unsolvedOnly = true
+                    )
+                )
+            },
+            onRingCompleted100 = { ringView ->
+                binding.confettiOverlay.burstFromView(ringView, count = 24)
             }
         )
 
         vaultItemsAdapter = DoubtAdapter(
             onCopySession = {},
             onShareAllSession = {},
-            onItemClick = { item -> showEditDialog(item) },
-            onThumbnailClick = { item ->
-                ImageViewerDialog.show(this, item) { shareDoubt(it) }
+            onItemClick = { item ->
+                DoubtEditorDialogs.showEditDialog(this, repository, dialogThumbExecutor, item) {
+                    DoubtShareHelper.shareDoubt(this, it)
+                }
             },
-            onShareClick = { item -> shareDoubt(item) },
-            onSetSolved = { item, solved -> repository.setSolved(item.id, solved) },
+            onThumbnailClick = { item, sourceView ->
+                val rect = Rect()
+                sourceView.getGlobalVisibleRect(rect)
+                ImageViewerDialog.show(this, item, rect) { DoubtShareHelper.shareDoubt(this, it) }
+            },
+            onShareClick = { item -> DoubtShareHelper.shareDoubt(this, item) },
+            onSetSolved = { item, solved, anchorView ->
+                val prev = item.isEffectivelySolved
+                repository.setSolved(item.id, solved)
+                if (solved) {
+                    binding.confettiOverlay.burstFromView(anchorView, count = 20)
+                }
+                showUndoPill(if (solved) "Marked solved" else "Marked unsolved") {
+                    repository.restoreSolvedStates(mapOf(item.id to prev))
+                }
+            },
             onMoveClick = { item -> showMoveToSessionDialog(item) },
-            onDeleteClick = { item -> confirmDelete(item) },
-            onDoubtNoteClick = { item -> showEditDialog(item, focusDoubtNote = true) },
+            onDeleteClick = { item -> DoubtEditorDialogs.confirmDelete(this, repository, item) },
+            onDoubtNoteClick = { item ->
+                DoubtEditorDialogs.showEditDialog(this, repository, dialogThumbExecutor, item, focusDoubtNote = true) {
+                    DoubtShareHelper.shareDoubt(this, it)
+                }
+            },
             onSaveToVaultClick = { item ->
                 VaultDialogs.showSaveToVaultPicker(this, vaultRepo, repository, item)
             },
             onRemoveFromVaultClick = { item ->
+                val snap = DoubtRepository.VaultSnapshot(
+                    vaultSubjectId = item.vaultSubjectId,
+                    vaultChapterId = item.vaultChapterId,
+                    isVaulted = item.isVaulted,
+                    isDirectVaultNote = item.isDirectVaultNote
+                )
                 repository.removeFromVault(item.id)
-                Toast.makeText(this, "Removed from Vault (kept in Recent)", Toast.LENGTH_SHORT).show()
+                showUndoPill("Removed from Vault (kept in Recent)") {
+                    repository.restoreVaultStates(mapOf(item.id to snap))
+                }
             },
             onChangeMetaClick = { item ->
                 val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
-                showBulkTagDialog(listOf(item), label)
+                DoubtEditorDialogs.showBulkTagDialog(this, repository, listOf(item), label, ::showUndoPill)
             },
-            onItemLongClick = { item ->
+            onItemLongClick = { item, _ ->
                 enterSelectionMode(initialIds = setOf(item.id), scopeSessionKey = null)
             },
             onToggleSelect = { item ->
@@ -577,7 +676,17 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onToggleSolved = { item ->
-                repository.setSolved(item.id, !item.isEffectivelySolved)
+                val prev = item.isEffectivelySolved
+                val next = !prev
+                repository.setSolved(item.id, next)
+                if (next) {
+                    burstConfettiAtAdapterItem(binding.rvVault, vaultItemsAdapter.currentList.indexOfFirst {
+                        it is DoubtAdapter.Row.DoubtRow && it.doubt.id == item.id
+                    })
+                }
+                showUndoPill(if (next) "Marked solved" else "Marked unsolved") {
+                    repository.restoreSolvedStates(mapOf(item.id to prev))
+                }
             },
             onSaveToVault = { item ->
                 VaultDialogs.showSaveToVaultPicker(this, vaultRepo, repository, item)
@@ -627,14 +736,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnExportAll.setOnClickListener {
-            showExportDialog()
+            DoubtShareHelper.showExportDialog(this, repository)
         }
 
         binding.btnSettings.setOnClickListener {
             SettingsDialog.show(
                 context = this,
                 sessionPrefs = sessionPrefs,
-                onExportRequested = { showExportDialog() },
+                onExportRequested = { DoubtShareHelper.showExportDialog(this, repository) },
                 onBatteryCheckRequested = { promptBatteryOptimization(forcePrompt = true) },
                 onAutoDeleteChanged = { days ->
                     val removed = repository.purgeOldDoubts(days)
@@ -667,19 +776,38 @@ class MainActivity : AppCompatActivity() {
 
         searchView.pivotX = (searchView.parent as? View)?.width?.toFloat()?.takeIf { it > 0f }
             ?: resources.displayMetrics.widthPixels.toFloat()
-        searchView.scaleX = 0.25f
-        searchView.alpha = 0f
-        MotionTokens.springFade(defaultBar, 0f) {
-            if (isSearchExpanded) defaultBar.visibility = View.INVISIBLE
+        if (searchView.isAttachedToWindow) {
+            val endRadius = hypot(searchView.width.toDouble().coerceAtLeast(360.0), searchView.height.toDouble().coerceAtLeast(48.0)).toFloat()
+            val revealCx = (searchView.width - (24f * resources.displayMetrics.density)).toInt().coerceAtLeast(0)
+            val revealCy = (searchView.height / 2).coerceAtLeast(0)
+            searchView.alpha = 1f
+            searchView.scaleX = 1f
+            MotionTokens.springFade(defaultBar, 0f) {
+                if (isSearchExpanded) defaultBar.visibility = View.INVISIBLE
+            }
+            try {
+                ViewAnimationUtils.createCircularReveal(searchView, revealCx, revealCy, 0f, endRadius).apply {
+                    duration = 280L
+                    start()
+                }
+            } catch (_: Exception) {
+                MotionTokens.springFade(searchView, 1f)
+            }
+        } else {
+            searchView.scaleX = 0.25f
+            searchView.alpha = 0f
+            MotionTokens.springFade(defaultBar, 0f) {
+                if (isSearchExpanded) defaultBar.visibility = View.INVISIBLE
+            }
+            MotionTokens.springFade(searchView, 1f)
+            MotionTokens.springTo(
+                view = searchView,
+                property = DynamicAnimation.SCALE_X,
+                finalValue = 1f,
+                stiffness = MotionTokens.SPATIAL_STIFFNESS,
+                dampingRatio = MotionTokens.SPATIAL_DAMPING
+            )
         }
-        MotionTokens.springFade(searchView, 1f)
-        MotionTokens.springTo(
-            view = searchView,
-            property = DynamicAnimation.SCALE_X,
-            finalValue = 1f,
-            stiffness = MotionTokens.SPATIAL_STIFFNESS,
-            dampingRatio = MotionTokens.SPATIAL_DAMPING
-        )
         focusSearchInput()
     }
 
@@ -761,6 +889,7 @@ class MainActivity : AppCompatActivity() {
             binding.layoutVaultContainer.visibility = View.GONE
             binding.fabVaultAdd.visibility = View.GONE
             MotionTokens.popView(binding.tabRecent, 0.94f)
+            runCircularTabReveal(binding.layoutRecentContainer, fromRight = false)
         } else {
             binding.tabRecent.setTextColor(secondaryText)
             binding.tabVault.setTextColor(primaryText)
@@ -769,7 +898,25 @@ class MainActivity : AppCompatActivity() {
             binding.fabVaultAdd.visibility = if (isSelectionMode) View.GONE else View.VISIBLE
             MotionTokens.popView(binding.tabVault, 0.94f)
             MotionTokens.popView(binding.fabVaultAdd, 0.85f)
+            runCircularTabReveal(binding.layoutVaultContainer, fromRight = true)
             refreshVaultView()
+        }
+    }
+
+    private fun runCircularTabReveal(target: View, fromRight: Boolean) {
+        if (MotionTokens.isReducedMotion(this) || !target.isAttachedToWindow) return
+        target.post {
+            if (!target.isAttachedToWindow || target.width <= 0 || target.height <= 0) return@post
+            val cx = if (fromRight) (target.width * 0.78f).toInt() else (target.width * 0.22f).toInt()
+            val cy = 0
+            val radius = hypot(target.width.toDouble(), target.height.toDouble()).toFloat()
+            try {
+                ViewAnimationUtils.createCircularReveal(target, cx, cy, 0f, radius).apply {
+                    duration = 260L
+                    start()
+                }
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -824,47 +971,190 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun setupSmartOrganizeStrip() {
+        binding.btnSmartStripDismiss.setOnClickListener {
+            smartStripDismissed = true
+            MotionTokens.springFade(binding.layoutSmartStrip, 0f) {
+                if (smartStripDismissed) binding.layoutSmartStrip.visibility = View.GONE
+            }
+        }
+        binding.layoutSmartStrip.setOnClickListener {
+            val unfiledSessions = repository.getDayGroups(DoubtFilter.ALL)
+                .flatMap { it.sessions }
+                .filter { it.isQuickFallback || it.isGeneral }
+            val primary = unfiledSessions.firstOrNull() ?: return@setOnClickListener
+            val allUnfiled = unfiledSessions.flatMap { it.doubts }
+            val options = arrayOf(
+                "Rename \"${primary.title}\"",
+                "Move All (${allUnfiled.size}) to Session",
+                "Save All (${allUnfiled.size}) to Vault"
+            )
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Organize ${allUnfiled.size} unfiled capture(s)")
+                .setItems(options) { _, which ->
+                    when (which) {
+                        0 -> showRenameSessionDialog(primary)
+                        1 -> showMoveItemsDialog(
+                            items = allUnfiled,
+                            sourceSessionKey = null,
+                            sourceDateIso = primary.dateIso,
+                            sourceSessionId = primary.sessionId
+                        )
+                        2 -> VaultDialogs.showSaveToVaultPickerForItems(
+                            context = this,
+                            vaultRepo = vaultRepo,
+                            doubtRepo = repository,
+                            items = allUnfiled,
+                            pickerTitle = "Unfiled captures"
+                        )
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
+    private fun setupUndoBar() {
+        binding.btnUndoAction.setOnClickListener {
+            val action = pendingUndoAction
+            pendingUndoAction = null
+            hideUndoPill(animate = true)
+            action?.invoke()
+        }
+    }
+
+    private fun showUndoPill(message: String, onUndo: () -> Unit) {
+        undoDismissRunnable?.let { uiHandler.removeCallbacks(it) }
+        undoTimerAnimator?.cancel()
+        pendingUndoAction = onUndo
+
+        val bar = binding.layoutUndoBar
+        binding.tvUndoMessage.text = message
+
+        val density = resources.displayMetrics.density
+        val bottomMarginPx = when {
+            isSelectionMode -> (binding.layoutSelectionBar.height.takeIf { it > 0 } ?: (110 * density).toInt()) + (18 * density).toInt()
+            currentTab == MainTab.VAULT -> (78 * density).toInt()
+            else -> (16 * density).toInt()
+        }
+        val lp = bar.layoutParams as? android.widget.FrameLayout.LayoutParams
+        if (lp != null && lp.bottomMargin != bottomMarginPx) {
+            lp.bottomMargin = bottomMarginPx
+            bar.layoutParams = lp
+        }
+
+        bar.visibility = View.VISIBLE
+        if (!MotionTokens.isReducedMotion(this)) {
+            bar.translationY = 48f * density
+            bar.alpha = 0f
+            MotionTokens.springTo(bar, DynamicAnimation.TRANSLATION_Y, 0f)
+            MotionTokens.springFade(bar, 1f)
+        } else {
+            bar.translationY = 0f
+            bar.alpha = 1f
+        }
+
+        // Shrinking timer bar across ~4 seconds
+        binding.vUndoTimerFill.pivotX = 0f
+        binding.vUndoTimerFill.scaleX = 1f
+        if (!MotionTokens.isReducedMotion(this)) {
+            undoTimerAnimator = ObjectAnimator.ofFloat(binding.vUndoTimerFill, View.SCALE_X, 1f, 0f).apply {
+                duration = UNDO_DURATION_MS
+                interpolator = LinearInterpolator()
+                start()
+            }
+        }
+
+        val dismissTask = Runnable {
+            pendingUndoAction = null
+            hideUndoPill(animate = true)
+        }
+        undoDismissRunnable = dismissTask
+        uiHandler.postDelayed(dismissTask, UNDO_DURATION_MS)
+    }
+
+    private fun hideUndoPill(animate: Boolean) {
+        undoDismissRunnable?.let { uiHandler.removeCallbacks(it) }
+        undoDismissRunnable = null
+        undoTimerAnimator?.cancel()
+        undoTimerAnimator = null
+        val bar = binding.layoutUndoBar
+        if (bar.visibility != View.VISIBLE) return
+        if (!animate || MotionTokens.isReducedMotion(this)) {
+            bar.visibility = View.GONE
+            return
+        }
+        MotionTokens.springFade(bar, 0f)
+        MotionTokens.springTo(
+            bar,
+            DynamicAnimation.TRANSLATION_Y,
+            40f * resources.displayMetrics.density,
+            MotionTokens.SNAPPY_STIFFNESS,
+            MotionTokens.SNAPPY_DAMPING
+        ) {
+            if (pendingUndoAction == null) bar.visibility = View.GONE
+        }
+    }
+
+    private fun burstConfettiAtAdapterItem(rv: androidx.recyclerview.widget.RecyclerView, position: Int) {
+        if (position < 0) return
+        val vh = rv.findViewHolderForAdapterPosition(position) ?: return
+        val anchor = vh.itemView.findViewById<View>(R.id.cbSolved) ?: vh.itemView
+        binding.confettiOverlay.burstFromView(anchor, count = 20)
+    }
+
     private fun setupVaultChrome() {
         binding.btnVaultBack.setOnClickListener {
             navigateVaultUp()
         }
 
-        binding.btnVaultShareChapter.setOnClickListener {
+        binding.btnVaultRevise.setOnClickListener {
             val chapter = vaultRepo.getChapterById(selectedVaultChapterId) ?: return@setOnClickListener
             val subject = vaultRepo.getSubjectById(selectedVaultSubjectId)
             val title = if (subject != null) "${subject.name} • ${chapter.name}" else chapter.name
-            val allItems = repository.getDoubtsForVaultChapter(chapter.id, DoubtFilter.ALL)
-            showShareCategoryDialog(allItems, title)
-        }
-
-        binding.btnVaultCopyChapter.setOnClickListener {
-            val chapter = vaultRepo.getChapterById(selectedVaultChapterId) ?: return@setOnClickListener
-            val items = repository.getDoubtsForVaultChapter(chapter.id, currentVaultFilter)
-                .sortedBy { it.createdAtMillis }
-            if (items.isEmpty()) {
-                Toast.makeText(this, "No items to copy in this chapter", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            val text = items.mapIndexed { idx, item ->
-                val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
-                val note = item.content.trim()
-                if (note.isNotBlank()) "${idx + 1}. $label\n$note" else "${idx + 1}. $label"
-            }.joinToString("\n\n")
-            copyText(text, "Copied ${items.size} item(s)")
+            startActivity(
+                ReviseActivity.createIntent(
+                    context = this,
+                    title = title,
+                    chapterId = chapter.id,
+                    unsolvedOnly = false
+                )
+            )
         }
 
         binding.btnVaultMore.setOnClickListener { anchor ->
             val chapter = vaultRepo.getChapterById(selectedVaultChapterId) ?: return@setOnClickListener
             val subject = vaultRepo.getSubjectById(selectedVaultSubjectId) ?: return@setOnClickListener
+            val chapterTitle = "${subject.name} • ${chapter.name}"
             val popup = PopupMenu(anchor.context, anchor)
-            popup.menu.add(0, 1, 0, "Add Note")
-            popup.menu.add(0, 2, 1, "Add Image / Screenshot")
-            popup.menu.add(0, 3, 2, "Select Items")
+            popup.menu.add(0, 1, 0, "Share All")
+            popup.menu.add(0, 2, 1, "Copy All")
+            popup.menu.add(0, 3, 2, "Add Note")
+            popup.menu.add(0, 4, 3, "Add Image / Screenshot")
+            popup.menu.add(0, 5, 4, "Select Items")
             popup.setOnMenuItemClickListener { menuItem ->
                 when (menuItem.itemId) {
-                    1 -> VaultDialogs.showAddVaultNoteDialog(this, repository, subject, chapter)
-                    2 -> launchImagePickerForVaultChapter(subject.id, chapter.id, subject.name)
-                    3 -> enterSelectionMode(initialIds = emptySet(), scopeSessionKey = null)
+                    1 -> {
+                        val allItems = repository.getDoubtsForVaultChapter(chapter.id, DoubtFilter.ALL)
+                        DoubtShareHelper.showShareCategoryDialog(this, allItems, chapterTitle)
+                    }
+                    2 -> {
+                        val items = repository.getDoubtsForVaultChapter(chapter.id, currentVaultFilter)
+                            .sortedBy { it.createdAtMillis }
+                        if (items.isEmpty()) {
+                            Toast.makeText(this, "No items to copy in this chapter", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val text = items.mapIndexed { idx, item ->
+                                val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
+                                val note = item.content.trim()
+                                if (note.isNotBlank()) "${idx + 1}. $label\n$note" else "${idx + 1}. $label"
+                            }.joinToString("\n\n")
+                            DoubtShareHelper.copyText(this, text, "Copied ${items.size} item(s)")
+                        }
+                    }
+                    3 -> VaultDialogs.showAddVaultNoteDialog(this, repository, subject, chapter)
+                    4 -> launchImagePickerForVaultChapter(subject.id, chapter.id, subject.name)
+                    5 -> enterSelectionMode(initialIds = emptySet(), scopeSessionKey = null)
                 }
                 true
             }
@@ -949,26 +1239,53 @@ class MainActivity : AppCompatActivity() {
                 onFiled = { _, _ -> exitSelectionMode(animate = true) }
             )
         }
+        binding.btnBulkUnvault.setOnClickListener {
+            val items = getSelectedItems()
+            if (items.isEmpty()) return@setOnClickListener
+            val snapshots = items.associate { item ->
+                item.id to DoubtRepository.VaultSnapshot(
+                    vaultSubjectId = item.vaultSubjectId,
+                    vaultChapterId = item.vaultChapterId,
+                    isVaulted = item.isVaulted,
+                    isDirectVaultNote = item.isDirectVaultNote
+                )
+            }
+            val removed = repository.bulkRemoveFromVault(items.map { it.id }.toSet())
+            exitSelectionMode(animate = true)
+            if (removed > 0) {
+                showUndoPill("Removed $removed from Vault") {
+                    repository.restoreVaultStates(snapshots)
+                }
+            }
+        }
         binding.btnBulkTag.setOnClickListener {
             val items = getSelectedItems()
             if (items.isEmpty()) return@setOnClickListener
-            showBulkTagDialog(items, "${items.size} selected item(s)") {
+            DoubtEditorDialogs.showBulkTagDialog(this, repository, items, "${items.size} selected item(s)", ::showUndoPill) {
                 exitSelectionMode(animate = true)
             }
         }
         binding.btnBulkSolved.setOnClickListener {
             val items = getSelectedItems()
             if (items.isEmpty()) return@setOnClickListener
+            val prevStates = items.associate { it.id to it.isEffectivelySolved }
             val markSolved = !items.all { it.isEffectivelySolved }
             val updated = repository.bulkSetSolved(items.map { it.id }.toSet(), markSolved)
             val label = if (markSolved) "solved" else "unsolved"
-            Toast.makeText(this, "Marked $updated item(s) as $label", Toast.LENGTH_SHORT).show()
+            if (markSolved) {
+                binding.confettiOverlay.burstFromView(it, count = 22)
+            }
             exitSelectionMode(animate = true)
+            if (updated > 0) {
+                showUndoPill("Marked $updated item(s) as $label") {
+                    repository.restoreSolvedStates(prevStates)
+                }
+            }
         }
         binding.btnBulkShare.setOnClickListener {
             val items = getSelectedItems().sortedBy { it.createdAtMillis }
             if (items.isEmpty()) return@setOnClickListener
-            shareMixedItems(items, "DoubtBubble (${items.size} items)")
+            DoubtShareHelper.shareMixedItems(this, items, "DoubtBubble (${items.size} items)")
         }
         binding.btnBulkDelete.setOnClickListener {
             val items = getSelectedItems()
@@ -1063,10 +1380,14 @@ class MainActivity : AppCompatActivity() {
         refreshAllViews()
         updateBubbleStatusUi()
         updateActiveSessionUi()
+        startExamPaceTicker()
     }
 
     override fun onStop() {
         super.onStop()
+        stopExamPaceTicker()
+        pacePulseAnimator?.cancel()
+        pacePulseAnimator = null
         repository.removeListener(repoListener)
         vaultRepo.removeListener(vaultListener)
         sessionPrefs.removeListener(sessionPrefsListener)
@@ -1081,11 +1402,32 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        stopExamPaceTicker()
+        undoDismissRunnable?.let { uiHandler.removeCallbacks(it) }
+        undoTimerAnimator?.cancel()
+        pacePulseAnimator?.cancel()
         dialogThumbExecutor.shutdownNow()
         imageImportExecutor.shutdownNow()
         recentAdapter.shutdown()
         vaultItemsAdapter.shutdown()
         super.onDestroy()
+    }
+
+    private fun startExamPaceTicker() {
+        stopExamPaceTicker()
+        val task = object : Runnable {
+            override fun run() {
+                updateActiveSessionUi()
+                uiHandler.postDelayed(this, EXAM_PACE_TICK_MS)
+            }
+        }
+        paceTickRunnable = task
+        uiHandler.postDelayed(task, EXAM_PACE_TICK_MS)
+    }
+
+    private fun stopExamPaceTicker() {
+        paceTickRunnable?.let { uiHandler.removeCallbacks(it) }
+        paceTickRunnable = null
     }
 
     private fun refreshAllViews() {
@@ -1118,11 +1460,47 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshDoubts() {
         val query = searchQuery
+        val allRecentItems = repository.getDayGroups(DoubtFilter.ALL)
+            .flatMap { day -> day.sessions.flatMap { it.doubts } }
+            .let { list -> if (query.isNotBlank()) list.filter { matchesSearch(it, query) } else list }
+
+        val allCount = allRecentItems.size
+        val orCount = allRecentItems.count { it.category == DoubtItem.CATEGORY_SKIPPED_OR }
+        val doubtCount = allRecentItems.count {
+            it.category == DoubtItem.CATEGORY_DOUBT || it.category == DoubtItem.CATEGORY_NOTE
+        }
+        val solvedCount = allRecentItems.count { it.isEffectivelySolved }
+
+        binding.chipFilterAll.text = if (allCount > 0) "All $allCount" else getString(R.string.filter_all)
+        binding.chipFilterSkipped.text = if (orCount > 0) "OR $orCount" else getString(R.string.filter_skipped_or)
+        binding.chipFilterDoubts.text = if (doubtCount > 0) "Doubts $doubtCount" else getString(R.string.filter_doubts)
+        binding.chipFilterSolved.text = if (solvedCount > 0) "Solved $solvedCount" else getString(R.string.filter_solved)
+
+        // Smart Organize Strip for unfiled Quick Captures / General items
+        val unfiledCount = repository.getDayGroups(DoubtFilter.ALL)
+            .flatMap { it.sessions }
+            .filter { it.isQuickFallback || it.isGeneral }
+            .sumOf { it.doubts.size }
+        if (unfiledCount > 0 && !smartStripDismissed && query.isBlank()) {
+            binding.layoutSmartStrip.visibility = View.VISIBLE
+            binding.tvSmartStripText.text = if (unfiledCount == 1) {
+                "1 unfiled capture • Organize"
+            } else {
+                "$unfiledCount unfiled captures • Organize"
+            }
+        } else {
+            binding.layoutSmartStrip.visibility = View.GONE
+        }
+
         val groups = repository.getDayGroups(
             filter = currentFilter,
             extraPredicate = if (query.isNotBlank()) { item -> matchesSearch(item, query) } else null
         )
         recentAdapter.submitGroups(groups)
+        if (!hasRunInitialRecentCascade && groups.isNotEmpty() && currentTab == MainTab.RECENT) {
+            hasRunInitialRecentCascade = true
+            MotionTokens.runStaggerCascade(binding.rvDoubts)
+        }
         binding.layoutEmpty.visibility = if (groups.isEmpty()) View.VISIBLE else View.GONE
         if (groups.isEmpty()) {
             when {
@@ -1198,6 +1576,10 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
                 vaultFolderAdapter.submitList(rows)
+                if (lastVaultCascadeLevel != "subjects" && rows.isNotEmpty() && currentTab == MainTab.VAULT) {
+                    lastVaultCascadeLevel = "subjects"
+                    MotionTokens.runStaggerCascade(binding.rvVault)
+                }
                 binding.layoutVaultEmpty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
                 binding.tvVaultEmptyTitle.text = if (query.isNotBlank()) {
                     "No Vault matches for \"$searchQuery\""
@@ -1217,8 +1599,7 @@ class MainActivity : AppCompatActivity() {
                 val (subSolved, subTotal) = repository.getSubjectStats(subject.id)
                 binding.tvVaultHeaderSubtitle.visibility = View.VISIBLE
                 binding.tvVaultHeaderSubtitle.text = "$subSolved/$subTotal solved"
-                binding.btnVaultShareChapter.visibility = View.GONE
-                binding.btnVaultCopyChapter.visibility = View.GONE
+                binding.btnVaultRevise.visibility = View.GONE
                 binding.btnVaultMore.visibility = View.GONE
                 binding.scrollVaultFilters.visibility = View.GONE
                 binding.fabVaultAdd.text = "New Chapter"
@@ -1247,6 +1628,11 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
                 vaultFolderAdapter.submitList(rows)
+                val levelKey = "chapters:${subject.id}"
+                if (lastVaultCascadeLevel != levelKey && rows.isNotEmpty() && currentTab == MainTab.VAULT) {
+                    lastVaultCascadeLevel = levelKey
+                    MotionTokens.runStaggerCascade(binding.rvVault)
+                }
                 binding.layoutVaultEmpty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
                 binding.tvVaultEmptyTitle.text = if (query.isNotBlank()) {
                     "No chapters matching \"$searchQuery\""
@@ -1260,13 +1646,12 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             else -> {
-                // Level 3: Items inside Chapter
+                // Level 3: Items inside Chapter (360dp-friendly: Back + Title + Revise + ⋮)
                 binding.layoutVaultHeader.visibility = View.VISIBLE
                 binding.tvVaultHeaderTitle.text = chapter.name
                 binding.tvVaultHeaderSubtitle.visibility = View.VISIBLE
                 binding.tvVaultHeaderSubtitle.text = subject.name
-                binding.btnVaultShareChapter.visibility = View.VISIBLE
-                binding.btnVaultCopyChapter.visibility = View.VISIBLE
+                binding.btnVaultRevise.visibility = View.VISIBLE
                 binding.btnVaultMore.visibility = View.VISIBLE
                 binding.scrollVaultFilters.visibility = View.VISIBLE
                 binding.fabVaultAdd.text = "Add"
@@ -1279,12 +1664,35 @@ class MainActivity : AppCompatActivity() {
                     binding.rvVault.adapter = vaultItemsAdapter
                 }
 
+                val allChapterItems = repository.getDoubtsForVaultChapter(
+                    chapterId = chapter.id,
+                    filter = DoubtFilter.ALL,
+                    extraPredicate = if (searchQuery.isNotBlank()) { item -> matchesSearch(item, searchQuery) } else null
+                )
+                val chAll = allChapterItems.size
+                val chOr = allChapterItems.count { it.category == DoubtItem.CATEGORY_SKIPPED_OR }
+                val chDoubt = allChapterItems.count {
+                    it.category == DoubtItem.CATEGORY_DOUBT || it.category == DoubtItem.CATEGORY_NOTE
+                }
+                val chSolved = allChapterItems.count { it.isEffectivelySolved }
+                binding.chipVaultAll.text = if (chAll > 0) "All $chAll" else getString(R.string.filter_all)
+                binding.chipVaultSkipped.text = if (chOr > 0) "OR $chOr" else getString(R.string.filter_skipped_or)
+                binding.chipVaultDoubts.text = if (chDoubt > 0) "Doubts $chDoubt" else getString(R.string.filter_doubts)
+                binding.chipVaultSolved.text = if (chSolved > 0) "Solved $chSolved" else getString(R.string.filter_solved)
+                binding.btnVaultRevise.alpha = if (chAll > 0) 1f else 0.4f
+                binding.btnVaultRevise.isEnabled = chAll > 0
+
                 val items = repository.getDoubtsForVaultChapter(
                     chapterId = chapter.id,
                     filter = currentVaultFilter,
                     extraPredicate = if (searchQuery.isNotBlank()) { item -> matchesSearch(item, searchQuery) } else null
                 )
                 vaultItemsAdapter.submitFlatItems(items)
+                val levelKey = "items:${chapter.id}"
+                if (lastVaultCascadeLevel != levelKey && items.isNotEmpty() && currentTab == MainTab.VAULT) {
+                    lastVaultCascadeLevel = levelKey
+                    MotionTokens.runStaggerCascade(binding.rvVault)
+                }
                 binding.layoutVaultEmpty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
                 binding.tvVaultEmptyTitle.text = if (searchQuery.isNotBlank()) {
                     "No matches for \"$searchQuery\""
@@ -1324,9 +1732,68 @@ class MainActivity : AppCompatActivity() {
         if (active != null) {
             binding.tvMainActiveSession.text = sessionPrefs.formatStripSummary(active)
             binding.btnMainResetSession.visibility = View.VISIBLE
+            binding.vExamPaceTrack.visibility = View.VISIBLE
+            binding.tvSessionTimeLeft.visibility = View.VISIBLE
+
+            val now = System.currentTimeMillis()
+            val totalMs = (active.endMillis - active.startMillis).coerceAtLeast(1L)
+            val elapsedMs = (now - active.startMillis).coerceIn(0L, totalMs)
+            val remainingMs = (active.endMillis - now).coerceAtLeast(0L)
+            val fraction = (elapsedMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+            val remainingMins = ((remainingMs + 59_999L) / 60_000L).toInt()
+            val remainingLabel = when {
+                remainingMins >= 60 -> "${remainingMins / 60}h ${remainingMins % 60}m"
+                remainingMins > 0 -> "${remainingMins}m left"
+                else -> "Ending"
+            }
+
+            val paceColor = when {
+                fraction >= 0.90f || remainingMins <= 15 -> ContextCompat.getColor(this, R.color.danger)
+                fraction >= 0.75f -> ContextCompat.getColor(this, R.color.dial_orange)
+                else -> ContextCompat.getColor(this, R.color.primary)
+            }
+            binding.vExamPaceFill.setBackgroundColor(paceColor)
+            binding.tvSessionTimeLeft.setTextColor(paceColor)
+            binding.tvSessionTimeLeft.setValue(
+                newText = remainingLabel,
+                numericHint = remainingMins,
+                previousNumericHint = if (lastExamMinutesDisplay >= 0) lastExamMinutesDisplay else null,
+                animate = true
+            )
+            lastExamMinutesDisplay = remainingMins
+
+            binding.vExamPaceTrack.post {
+                val trackW = binding.vExamPaceTrack.width
+                if (trackW > 0) {
+                    val lp = binding.vExamPaceFill.layoutParams
+                    lp.width = (trackW * fraction).toInt().coerceAtLeast((4f * resources.displayMetrics.density).toInt())
+                    binding.vExamPaceFill.layoutParams = lp
+                }
+            }
+
+            val isUrgent = fraction >= 0.90f || remainingMins <= 15
+            if (isUrgent && !MotionTokens.isReducedMotion(this)) {
+                if (pacePulseAnimator?.isRunning != true) {
+                    pacePulseAnimator = ObjectAnimator.ofFloat(binding.vExamPaceFill, View.ALPHA, 1f, 0.42f, 1f).apply {
+                        duration = 1400L
+                        repeatCount = ObjectAnimator.INFINITE
+                        start()
+                    }
+                }
+            } else {
+                pacePulseAnimator?.cancel()
+                pacePulseAnimator = null
+                binding.vExamPaceFill.alpha = 1f
+            }
         } else {
+            pacePulseAnimator?.cancel()
+            pacePulseAnimator = null
+            binding.vExamPaceFill.alpha = 1f
             binding.tvMainActiveSession.text = getString(R.string.no_time_set)
             binding.btnMainResetSession.visibility = View.GONE
+            binding.vExamPaceTrack.visibility = View.GONE
+            binding.tvSessionTimeLeft.visibility = View.GONE
+            lastExamMinutesDisplay = -1
         }
     }
 
@@ -1353,7 +1820,7 @@ class MainActivity : AppCompatActivity() {
         popup.setOnMenuItemClickListener { menuItem ->
             when (menuItem.itemId) {
                 SESS_MENU_RENAME -> showRenameSessionDialog(session)
-                SESS_MENU_ADD_NOTE -> showAddNoteToSessionDialog(session)
+                SESS_MENU_ADD_NOTE -> DoubtEditorDialogs.showAddNoteToSessionDialog(this, repository, session)
                 SESS_MENU_ADD_IMAGE -> launchImagePickerForSession(session)
                 SESS_MENU_MOVE_ALL -> {
                     if (fullItems.isEmpty()) {
@@ -1384,7 +1851,7 @@ class MainActivity : AppCompatActivity() {
                     if (fullItems.isEmpty()) {
                         Toast.makeText(this, "No items in this session", Toast.LENGTH_SHORT).show()
                     } else {
-                        showBulkTagDialog(fullItems, session.title)
+                        DoubtEditorDialogs.showBulkTagDialog(this, repository, fullItems, session.title, ::showUndoPill)
                     }
                 }
                 SESS_MENU_SOLVED_ALL -> {
@@ -1398,7 +1865,7 @@ class MainActivity : AppCompatActivity() {
                 SESS_MENU_SELECT -> {
                     enterSelectionMode(initialIds = emptySet(), scopeSessionKey = session.sectionKey)
                 }
-                SESS_MENU_CLEAR -> confirmClearSession(session)
+                SESS_MENU_CLEAR -> DoubtShareHelper.confirmClearSession(this, repository, session)
             }
             true
         }
@@ -1549,7 +2016,9 @@ class MainActivity : AppCompatActivity() {
                     if (!isFinishing && !isDestroyed) {
                         val dest = if (target is PendingImageTarget.VaultTarget) "Vault chapter" else "session"
                         Toast.makeText(this, "Added image to $dest", Toast.LENGTH_SHORT).show()
-                        showEditDialog(added.item, focusDoubtNote = false)
+                        DoubtEditorDialogs.showEditDialog(this, repository, dialogThumbExecutor, added.item, focusDoubtNote = false) {
+                            DoubtShareHelper.shareDoubt(this, it)
+                        }
                     }
                 }
             }
@@ -1573,6 +2042,17 @@ class MainActivity : AppCompatActivity() {
                 sample *= 2
             }
 
+            val exifOrientation = try {
+                contentResolver.openInputStream(uri)?.use { stream ->
+                    ExifInterface(stream).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL
+                    )
+                } ?: ExifInterface.ORIENTATION_NORMAL
+            } catch (_: Exception) {
+                ExifInterface.ORIENTATION_NORMAL
+            }
+
             var bitmap: Bitmap? = null
             for (attempt in 0..2) {
                 try {
@@ -1588,7 +2068,8 @@ class MainActivity : AppCompatActivity() {
                     sample *= 2
                 }
             }
-            val decoded = bitmap ?: return null
+            val rawDecoded = bitmap ?: return null
+            val decoded = applyExifOrientation(rawDecoded, exifOrientation)
             try {
                 FileOutputStream(tmpFile).use { out ->
                     if (!decoded.compress(Bitmap.CompressFormat.JPEG, IMPORT_JPEG_QUALITY, out)) {
@@ -1597,6 +2078,7 @@ class MainActivity : AppCompatActivity() {
                 }
             } finally {
                 if (!decoded.isRecycled) decoded.recycle()
+                if (rawDecoded !== decoded && !rawDecoded.isRecycled) rawDecoded.recycle()
             }
             if (!tmpFile.renameTo(finalFile)) {
                 tmpFile.copyTo(finalFile, overwrite = true)
@@ -1606,6 +2088,37 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
             if (tmpFile.exists()) tmpFile.delete()
             null
+        }
+    }
+
+    private fun applyExifOrientation(source: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
+            else -> return source
+        }
+        return try {
+            val rotated = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+            if (rotated !== source && !source.isRecycled) {
+                source.recycle()
+            }
+            rotated
+        } catch (_: OutOfMemoryError) {
+            source
+        } catch (_: Exception) {
+            source
         }
     }
 
@@ -1686,10 +2199,29 @@ class MainActivity : AppCompatActivity() {
     private fun updateSelectionBarUi(animate: Boolean) {
         val bar = binding.layoutSelectionBar
         val count = selectedIds.size
-        binding.tvSelectionCount.text = if (count == 1) "1 selected" else "$count selected"
+        val countText = if (count == 1) "1 selected" else "$count selected"
+        binding.tvSelectionCount.setValue(
+            newText = countText,
+            numericHint = count,
+            previousNumericHint = lastSelectionCountDisplay,
+            animate = animate || lastSelectionCountDisplay != count
+        )
+        lastSelectionCountDisplay = count
+
+        val inVaultChapter = currentTab == MainTab.VAULT && selectedVaultChapterId != null
+        binding.btnBulkUnvault.visibility = if (inVaultChapter) View.VISIBLE else View.GONE
+
+        val scopedLabel = when {
+            inVaultChapter -> "All in Chapter"
+            selectionScopeSessionKey != null -> "All in Session"
+            else -> "Select All"
+        }
+        binding.btnSelectionAll.text = scopedLabel
+
         val hasItems = count > 0
         binding.btnBulkMove.isEnabled = hasItems
         binding.btnBulkVault.isEnabled = hasItems
+        binding.btnBulkUnvault.isEnabled = hasItems
         binding.btnBulkTag.isEnabled = hasItems
         binding.btnBulkSolved.isEnabled = hasItems
         binding.btnBulkShare.isEnabled = hasItems
@@ -1697,6 +2229,7 @@ class MainActivity : AppCompatActivity() {
         val alpha = if (hasItems) 1f else 0.4f
         binding.btnBulkMove.alpha = alpha
         binding.btnBulkVault.alpha = alpha
+        binding.btnBulkUnvault.alpha = alpha
         binding.btnBulkTag.alpha = alpha
         binding.btnBulkSolved.alpha = alpha
         binding.btnBulkShare.alpha = alpha
@@ -1708,11 +2241,27 @@ class MainActivity : AppCompatActivity() {
             binding.fabVaultAdd.visibility = View.GONE
         }
 
+        val density = resources.displayMetrics.density
         if (isSelectionMode) {
             val wasGone = bar.visibility != View.VISIBLE
             bar.visibility = View.VISIBLE
+            bar.post {
+                val extraBottom = (bar.height.takeIf { it > 0 } ?: (110 * density).toInt()) + (20 * density).toInt()
+                binding.rvDoubts.setPadding(
+                    binding.rvDoubts.paddingLeft,
+                    binding.rvDoubts.paddingTop,
+                    binding.rvDoubts.paddingRight,
+                    extraBottom
+                )
+                binding.rvVault.setPadding(
+                    binding.rvVault.paddingLeft,
+                    binding.rvVault.paddingTop,
+                    binding.rvVault.paddingRight,
+                    extraBottom
+                )
+            }
             if (animate && wasGone && !MotionTokens.isReducedMotion(this)) {
-                bar.translationY = resources.displayMetrics.density * 96f
+                bar.translationY = density * 96f
                 bar.alpha = 0f
                 MotionTokens.springTo(bar, DynamicAnimation.TRANSLATION_Y, 0f)
                 MotionTokens.springFade(bar, 1f)
@@ -1721,12 +2270,24 @@ class MainActivity : AppCompatActivity() {
                 bar.alpha = 1f
             }
         } else {
+            binding.rvDoubts.setPadding(
+                binding.rvDoubts.paddingLeft,
+                binding.rvDoubts.paddingTop,
+                binding.rvDoubts.paddingRight,
+                resources.getDimensionPixelSize(R.dimen.space_6)
+            )
+            binding.rvVault.setPadding(
+                binding.rvVault.paddingLeft,
+                binding.rvVault.paddingTop,
+                binding.rvVault.paddingRight,
+                (88f * density).toInt()
+            )
             if (animate && bar.visibility == View.VISIBLE && !MotionTokens.isReducedMotion(this)) {
                 MotionTokens.springFade(bar, 0f)
                 MotionTokens.springTo(
                     bar,
                     DynamicAnimation.TRANSLATION_Y,
-                    resources.displayMetrics.density * 96f,
+                    density * 96f,
                     MotionTokens.SNAPPY_STIFFNESS,
                     MotionTokens.SNAPPY_DAMPING
                 ) {
@@ -1738,295 +2299,6 @@ class MainActivity : AppCompatActivity() {
                 bar.alpha = 1f
             }
         }
-    }
-
-    private fun shareMixedItems(items: List<DoubtItem>, subjectTitle: String) {
-        val imageItems = items.filter { item ->
-            val path = item.imagePath?.takeIf { it.isNotBlank() }
-            path != null && File(path).exists()
-        }
-        if (imageItems.isEmpty()) {
-            val body = items.mapIndexed { idx, item ->
-                val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
-                val note = item.content.trim()
-                val tagSuffix = if (item.tags.isNotEmpty()) " [${item.tags.joinToString(", ")}]" else ""
-                if (note.isNotBlank()) "${idx + 1}. $label$tagSuffix\n$note" else "${idx + 1}. $label$tagSuffix"
-            }.joinToString("\n\n")
-            shareText(body, subjectTitle)
-            return
-        }
-
-        val uris = ArrayList<Uri>()
-        for (item in imageItems) {
-            val path = item.imagePath ?: continue
-            val file = File(path)
-            if (!file.exists() || !file.isFile) continue
-            try {
-                uris.add(FileProvider.getUriForFile(this, "${packageName}.fileprovider", file))
-            } catch (_: Exception) {
-            }
-        }
-        if (uris.isEmpty()) {
-            Toast.makeText(this, "No shareable images found", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val caption = buildShareCaption(items)
-        val intent = if (uris.size == 1) {
-            val uri = uris[0]
-            Intent(Intent.ACTION_SEND).apply {
-                type = "image/jpeg"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_TEXT, caption)
-                putExtra(Intent.EXTRA_SUBJECT, subjectTitle)
-                clipData = ClipData.newUri(contentResolver, "DoubtBubble screenshot", uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-        } else {
-            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                type = "image/jpeg"
-                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-                putExtra(Intent.EXTRA_TEXT, caption)
-                putExtra(Intent.EXTRA_SUBJECT, subjectTitle)
-                val clip = ClipData.newUri(contentResolver, "DoubtBubble screenshot", uris[0])
-                for (i in 1 until uris.size) {
-                    clip.addItem(ClipData.Item(uris[i]))
-                }
-                clipData = clip
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-        }
-        try {
-            startActivity(Intent.createChooser(intent, "Share selected items"))
-        } catch (_: Exception) {
-            Toast.makeText(this, "Unable to share selected items", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun handleCopySession(session: SessionGroup) {
-        val plainDoubts = repository.formatSessionForCopy(session)
-        if (plainDoubts.isBlank()) {
-            Toast.makeText(this, "No doubts in this section", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val count = session.doubts.size
-        copyText(plainDoubts, "Copied $count ${if (count == 1) "item" else "items"}")
-
-        if (sessionPrefs.askToClearAfterCopyAll) {
-            val vaultedCount = repository.countVaultedInSession(session.dateIso, session.sessionId)
-            val nonVaulted = (count - vaultedCount).coerceAtLeast(0)
-            if (vaultedCount > 0 && nonVaulted == 0) {
-                MaterialAlertDialogBuilder(this)
-                    .setTitle("Clear Copied Session?")
-                    .setMessage("All $count item(s) in \"${session.title}\" are saved in your Vault. Delete them permanently or keep them?")
-                    .setPositiveButton("Delete All ($count)") { _, _ ->
-                        repository.deleteSessionDoubts(session.dateIso, session.sessionId, skipVaulted = false)
-                        Toast.makeText(this, "Session cleared", Toast.LENGTH_SHORT).show()
-                    }
-                    .setNegativeButton("Keep", null)
-                    .show()
-            } else if (vaultedCount > 0) {
-                MaterialAlertDialogBuilder(this)
-                    .setTitle("Clear Copied Session?")
-                    .setMessage("$vaultedCount item(s) are saved in your Vault. Clear only non-vaulted items ($nonVaulted) or delete everything?")
-                    .setPositiveButton("Keep Vaulted ($nonVaulted)") { _, _ ->
-                        repository.deleteSessionDoubts(session.dateIso, session.sessionId, skipVaulted = true)
-                        Toast.makeText(this, "Cleared $nonVaulted item(s) • Vaulted kept safe", Toast.LENGTH_SHORT).show()
-                    }
-                    .setNeutralButton("Delete All ($count)") { _, _ ->
-                        repository.deleteSessionDoubts(session.dateIso, session.sessionId, skipVaulted = false)
-                        Toast.makeText(this, "Session cleared", Toast.LENGTH_SHORT).show()
-                    }
-                    .setNegativeButton("Keep", null)
-                    .show()
-            } else {
-                MaterialAlertDialogBuilder(this)
-                    .setTitle("Clear Copied Session?")
-                    .setMessage("Remove all $count item(s) from \"${session.title}\"?")
-                    .setPositiveButton("Clear") { _, _ ->
-                        repository.deleteSessionDoubts(session.dateIso, session.sessionId)
-                        Toast.makeText(this, "Session cleared", Toast.LENGTH_SHORT).show()
-                    }
-                    .setNegativeButton("Keep", null)
-                    .show()
-            }
-        }
-    }
-
-    private fun confirmClearSession(session: SessionGroup) {
-        val count = session.doubts.size
-        val vaultedCount = repository.countVaultedInSession(session.dateIso, session.sessionId)
-        val nonVaulted = (count - vaultedCount).coerceAtLeast(0)
-        if (vaultedCount > 0 && nonVaulted == 0) {
-            MaterialAlertDialogBuilder(this)
-                .setTitle("Clear Section?")
-                .setMessage("All $count item(s) in \"${session.title}\" are saved in your Vault. Delete them permanently?")
-                .setPositiveButton("Delete All ($count)") { _, _ ->
-                    repository.deleteSessionDoubts(
-                        session.dateIso,
-                        session.sessionId,
-                        skipVaulted = false
-                    )
-                    Toast.makeText(this, "Cleared $count item(s)", Toast.LENGTH_SHORT).show()
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
-        } else if (vaultedCount > 0) {
-            MaterialAlertDialogBuilder(this)
-                .setTitle("Clear Section?")
-                .setMessage("$vaultedCount of $count item(s) are saved in your Vault. Keep vaulted items safe?")
-                .setPositiveButton("Keep Vaulted ($nonVaulted)") { _, _ ->
-                    val removed = repository.deleteSessionDoubts(
-                        session.dateIso,
-                        session.sessionId,
-                        skipVaulted = true
-                    )
-                    Toast.makeText(this, "Cleared $removed item(s) • $vaultedCount kept in Vault", Toast.LENGTH_SHORT).show()
-                }
-                .setNeutralButton("Delete All ($count)") { _, _ ->
-                    repository.deleteSessionDoubts(
-                        session.dateIso,
-                        session.sessionId,
-                        skipVaulted = false
-                    )
-                    Toast.makeText(this, "Cleared $count item(s)", Toast.LENGTH_SHORT).show()
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
-        } else {
-            MaterialAlertDialogBuilder(this)
-                .setTitle("Clear Section?")
-                .setMessage("Delete $count item(s) in \"${session.title}\"? Other sessions will not be affected.")
-                .setPositiveButton("Clear") { _, _ ->
-                    repository.deleteSessionDoubts(session.dateIso, session.sessionId)
-                    Toast.makeText(this, "Cleared $count item(s)", Toast.LENGTH_SHORT).show()
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
-        }
-    }
-
-    private fun showShareSessionFilterDialog(session: SessionGroup) {
-        val fullSession = repository.getDayGroups(DoubtFilter.ALL)
-            .firstOrNull { it.dateIso == session.dateIso }
-            ?.sessions
-            ?.firstOrNull { it.sectionKey == session.sectionKey }
-            ?: session
-        showShareCategoryDialog(fullSession.doubts, fullSession.title)
-    }
-
-    private fun showShareCategoryDialog(allItems: List<DoubtItem>, title: String) {
-        val screenshots = allItems.filter { !it.imagePath.isNullOrBlank() }
-        if (screenshots.isEmpty()) {
-            Toast.makeText(this, "No screenshot images in this section", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val skippedOr = screenshots.filter { it.category == DoubtItem.CATEGORY_SKIPPED_OR }
-        val doubts = screenshots.filter { it.category == DoubtItem.CATEGORY_DOUBT }
-        val unsolved = screenshots.filter { !it.isEffectivelySolved }
-
-        val options = arrayOf(
-            "All Screenshots (${screenshots.size})",
-            "Only Skipped / OR (${skippedOr.size})",
-            "Only Doubts (${doubts.size})",
-            "Unsolved Only (${unsolved.size})"
-        )
-
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Share All • $title")
-            .setItems(options) { _, which ->
-                val (selected, emptyLabel) = when (which) {
-                    0 -> screenshots to "No screenshot images in this section"
-                    1 -> skippedOr to "No Skipped / OR screenshots in this section"
-                    2 -> doubts to "No Doubt screenshots in this section"
-                    else -> unsolved to "No unsolved screenshots in this section"
-                }
-                if (selected.isEmpty()) {
-                    Toast.makeText(this, emptyLabel, Toast.LENGTH_SHORT).show()
-                    return@setItems
-                }
-                shareScreenshotItems(selected, title)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun shareScreenshotItems(items: List<DoubtItem>, sessionTitle: String) {
-        val validItems = mutableListOf<DoubtItem>()
-        val uris = ArrayList<Uri>()
-
-        for (item in items) {
-            val path = item.imagePath?.takeIf { it.isNotBlank() } ?: continue
-            val file = File(path)
-            if (!file.exists() || !file.isFile) continue
-            try {
-                val uri = FileProvider.getUriForFile(
-                    this,
-                    "${packageName}.fileprovider",
-                    file
-                )
-                validItems.add(item)
-                uris.add(uri)
-            } catch (_: Exception) {
-                // Skip files that cannot be resolved through FileProvider
-            }
-        }
-
-        if (uris.isEmpty()) {
-            Toast.makeText(
-                this,
-                "No screenshot images available to share",
-                Toast.LENGTH_SHORT
-            ).show()
-            return
-        }
-
-        val caption = buildShareCaption(validItems)
-        val intent = if (uris.size == 1) {
-            val uri = uris[0]
-            Intent(Intent.ACTION_SEND).apply {
-                type = "image/jpeg"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_TEXT, caption)
-                putExtra(Intent.EXTRA_SUBJECT, sessionTitle)
-                clipData = ClipData.newUri(contentResolver, "DoubtBubble screenshot", uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-        } else {
-            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                type = "image/jpeg"
-                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-                putExtra(Intent.EXTRA_TEXT, caption)
-                putExtra(Intent.EXTRA_SUBJECT, sessionTitle)
-                val clip = ClipData.newUri(contentResolver, "DoubtBubble screenshot", uris[0])
-                for (i in 1 until uris.size) {
-                    clip.addItem(ClipData.Item(uris[i]))
-                }
-                clipData = clip
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-        }
-
-        try {
-            startActivity(Intent.createChooser(intent, "Share screenshots"))
-        } catch (_: Exception) {
-            Toast.makeText(this, "Unable to share screenshots", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun buildShareCaption(items: List<DoubtItem>): String {
-        val trailingTag = Regex("\\s*•\\s*(?:OR|DOUBT)\\s*$", RegexOption.IGNORE_CASE)
-        return items.mapIndexed { index, item ->
-            val rawLabel = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
-            val label = rawLabel.replace(trailingTag, "").trim().ifBlank { rawLabel }
-            val category = when (item.category) {
-                DoubtItem.CATEGORY_SKIPPED_OR -> "OR"
-                DoubtItem.CATEGORY_DOUBT -> "DOUBT"
-                else -> "NOTE"
-            }
-            val note = item.content.trim()
-            val base = "${index + 1}. $label ($category)"
-            if (note.isNotBlank()) "$base — $note" else base
-        }.joinToString("\n")
     }
 
     private data class MoveTarget(
@@ -2042,7 +2314,7 @@ class MainActivity : AppCompatActivity() {
         showMoveItemsDialog(
             items = listOf(item),
             sourceSessionKey = null,
-            sourceDateIso = item.dateIso,
+            sourceDateIso = repository.getEffectiveDateIso(item),
             sourceSessionId = item.sessionId
         )
     }
@@ -2135,10 +2407,16 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
                 if (movedCount > 0) {
-                    val msg = if (movedCount == 1) {
-                        "Moved to ${target.displayLabel}"
-                    } else {
-                        "Moved $movedCount items to ${target.displayLabel}"
+                    val hasDirectVault = items.any { it.isDirectVaultNote }
+                    val msg = buildString {
+                        if (movedCount == 1) {
+                            append("Moved to ${target.displayLabel}")
+                        } else {
+                            append("Moved $movedCount items to ${target.displayLabel}")
+                        }
+                        if (hasDirectVault) {
+                            append(" • Now also visible in Recent")
+                        }
                     }
                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                     onMoved?.invoke()
@@ -2273,635 +2551,6 @@ class MainActivity : AppCompatActivity() {
         ContextCompat.startForegroundService(this, intent)
     }
 
-    private fun shareDoubt(item: DoubtItem) {
-        val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
-        val imgPath = item.imagePath?.takeIf { it.isNotBlank() }
-        if (imgPath != null) {
-            val file = File(imgPath)
-            if (!file.exists()) {
-                Toast.makeText(this, "Screenshot file not found", Toast.LENGTH_SHORT).show()
-                return
-            }
-            try {
-                val uri = FileProvider.getUriForFile(
-                    this,
-                    "${packageName}.fileprovider",
-                    file
-                )
-                val shareText = if (item.content.isNotBlank()) "$label\n${item.content}" else label
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "image/jpeg"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    putExtra(Intent.EXTRA_TEXT, shareText)
-                    clipData = ClipData.newRawUri(label, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                startActivity(Intent.createChooser(intent, "Share question"))
-            } catch (_: Exception) {
-                Toast.makeText(this, "Unable to share screenshot", Toast.LENGTH_SHORT).show()
-            }
-        } else {
-            val prefix = if (item.subject.isNotBlank()) "[${item.subject}] " else ""
-            val body = "$prefix$label\n${item.content}".trim()
-            shareText(body, label)
-        }
-    }
-
-    private fun showExportDialog() {
-        val options = arrayOf(
-            "Share All as Plain Text",
-            "Share All as JSON Backup",
-            "Copy All to Clipboard"
-        )
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Export / Backup Doubts")
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> shareText(repository.exportAllAsText(), "DoubtBubble Doubts")
-                    1 -> shareText(repository.exportAllAsJson(), "DoubtBubble JSON Backup")
-                    2 -> copyText(repository.exportAllAsText(), "Copied all doubts to clipboard")
-                }
-            }
-            .show()
-    }
-
-    private fun shareText(content: String, subject: String) {
-        if (content.isBlank()) {
-            Toast.makeText(this, "No doubts to export yet", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, subject)
-            putExtra(Intent.EXTRA_TEXT, content)
-        }
-        startActivity(Intent.createChooser(intent, subject))
-    }
-
-    private fun showAddNoteToSessionDialog(session: SessionGroup) {
-        val dialogBinding = DialogEditDoubtBinding.inflate(layoutInflater)
-        dialogBinding.layoutEditScreenshotHeader.visibility = View.GONE
-        dialogBinding.tilEditContent.hint = "Doubt details"
-        dialogBinding.chipGroupEditCategory.check(R.id.chipEditCatNote)
-        val activeTags = mutableListOf<String>()
-        wireSectionAndQNumberBar(dialogBinding)
-        wireTagEditor(
-            chipGroupActive = dialogBinding.chipGroupEditActiveTags,
-            chipGroupPresets = dialogBinding.chipGroupEditPresetTags,
-            etNewTag = dialogBinding.etEditNewTag,
-            btnAddTag = dialogBinding.btnAddEditTag,
-            activeTags = activeTags
-        )
-
-        val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle("Add Note • ${session.title}")
-            .setView(dialogBinding.root)
-            .setPositiveButton("Add") { _, _ ->
-                val title = dialogBinding.etEditTitle.text?.toString()?.trim().orEmpty()
-                val content = dialogBinding.etEditContent.text?.toString()?.trim().orEmpty()
-                if (title.isEmpty() && content.isEmpty()) {
-                    Toast.makeText(this, "Enter a title or note first", Toast.LENGTH_SHORT).show()
-                    return@setPositiveButton
-                }
-                val pendingTag = dialogBinding.etEditNewTag.text?.toString().orEmpty()
-                if (pendingTag.isNotBlank()) {
-                    addNormalizedTag(activeTags, pendingTag)
-                }
-                val category = when (dialogBinding.chipGroupEditCategory.checkedChipId) {
-                    R.id.chipEditCatOr -> DoubtItem.CATEGORY_SKIPPED_OR
-                    R.id.chipEditCatDoubt -> DoubtItem.CATEGORY_DOUBT
-                    else -> DoubtItem.CATEGORY_NOTE
-                }
-                val subject = when (dialogBinding.chipGroupEditSubject.checkedChipId) {
-                    R.id.chipEditMath -> "Math"
-                    R.id.chipEditScience -> "Science"
-                    R.id.chipEditSst -> "SST"
-                    R.id.chipEditEnglish -> "English"
-                    R.id.chipEditOther -> "Other"
-                    else -> ""
-                }
-                repository.addItemToSpecificSession(
-                    rawTitle = title,
-                    content = content,
-                    subject = subject,
-                    category = category,
-                    tags = activeTags,
-                    imagePath = null,
-                    targetDateIso = session.dateIso,
-                    targetSessionId = session.sessionId,
-                    targetSessionLabel = session.rawLabel,
-                    targetStartMillis = session.startMillis,
-                    targetEndMillis = session.endMillis,
-                    isSolved = dialogBinding.switchEditResolved.isChecked
-                )
-                Toast.makeText(this, "Added note to ${session.title}", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("Cancel", null)
-            .create()
-
-        dialog.window?.setSoftInputMode(
-            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
-                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-        )
-        dialog.setOnShowListener {
-            dialogBinding.etEditContent.requestFocus()
-            dialogBinding.etEditContent.post {
-                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                imm.showSoftInput(dialogBinding.etEditContent, InputMethodManager.SHOW_IMPLICIT)
-            }
-        }
-        dialog.show()
-    }
-
-    private fun showBulkTagDialog(
-        items: List<DoubtItem>,
-        titleLabel: String,
-        onApplied: (() -> Unit)? = null
-    ) {
-        if (items.isEmpty()) return
-        val singleItem = items.singleOrNull()
-        val dialogBinding = DialogBulkTagBinding.inflate(layoutInflater)
-        dialogBinding.tvBulkTagSubtitle.text = if (singleItem != null) {
-            "Update category, subject, or tags for \"$titleLabel\""
-        } else {
-            "Applying to ${items.size} items in \"$titleLabel\""
-        }
-
-        if (singleItem != null) {
-            val catId = when (singleItem.category) {
-                DoubtItem.CATEGORY_SKIPPED_OR -> R.id.chipBulkCatOr
-                DoubtItem.CATEGORY_DOUBT -> R.id.chipBulkCatDoubt
-                else -> R.id.chipBulkCatNote
-            }
-            dialogBinding.chipGroupBulkCategory.check(catId)
-            dialogBinding.chipBulkCatKeep.visibility = View.GONE
-
-            val subId = when (singleItem.subject) {
-                "Math" -> R.id.chipBulkSubMath
-                "Science" -> R.id.chipBulkSubScience
-                "SST" -> R.id.chipBulkSubSst
-                "English" -> R.id.chipBulkSubEnglish
-                "Other" -> R.id.chipBulkSubOther
-                else -> R.id.chipBulkSubClear
-            }
-            dialogBinding.chipGroupBulkSubject.check(subId)
-            dialogBinding.chipBulkSubKeep.visibility = View.GONE
-        }
-
-        val tagsToAdd = mutableListOf<String>()
-        wireTagEditor(
-            chipGroupActive = dialogBinding.chipGroupBulkAddTags,
-            chipGroupPresets = dialogBinding.chipGroupBulkPresetTags,
-            etNewTag = dialogBinding.etBulkNewTag,
-            btnAddTag = dialogBinding.btnBulkAddTag,
-            activeTags = tagsToAdd
-        )
-
-        val existingTags = items.flatMap { it.tags }
-            .distinctBy { it.lowercase() }
-            .sortedBy { it.lowercase() }
-        val tagsToRemove = mutableSetOf<String>()
-        if (existingTags.isNotEmpty()) {
-            dialogBinding.layoutBulkRemoveTags.visibility = View.VISIBLE
-            for (tag in existingTags) {
-                val chip = Chip(this).apply {
-                    text = tag
-                    isCheckable = true
-                    setChipBackgroundColorResource(R.color.chip_filter_bg)
-                    setTextColor(ContextCompat.getColorStateList(this@MainActivity, R.color.chip_filter_text))
-                    setOnCheckedChangeListener { _, checked ->
-                        if (checked) tagsToRemove.add(tag) else tagsToRemove.remove(tag)
-                    }
-                }
-                dialogBinding.chipGroupBulkRemoveTags.addView(chip)
-            }
-        }
-
-        MaterialAlertDialogBuilder(this)
-            .setTitle(if (singleItem != null) "Category & Tags" else "Tag / Category All")
-            .setView(dialogBinding.root)
-            .setPositiveButton("Apply") { _, _ ->
-                val pendingTag = dialogBinding.etBulkNewTag.text?.toString().orEmpty()
-                if (pendingTag.isNotBlank()) {
-                    addNormalizedTag(tagsToAdd, pendingTag)
-                }
-                val newCategory = when (dialogBinding.chipGroupBulkCategory.checkedChipId) {
-                    R.id.chipBulkCatOr -> DoubtItem.CATEGORY_SKIPPED_OR
-                    R.id.chipBulkCatDoubt -> DoubtItem.CATEGORY_DOUBT
-                    R.id.chipBulkCatNote -> DoubtItem.CATEGORY_NOTE
-                    else -> null
-                }
-                val newSubject = when (dialogBinding.chipGroupBulkSubject.checkedChipId) {
-                    R.id.chipBulkSubMath -> "Math"
-                    R.id.chipBulkSubScience -> "Science"
-                    R.id.chipBulkSubSst -> "SST"
-                    R.id.chipBulkSubEnglish -> "English"
-                    R.id.chipBulkSubOther -> "Other"
-                    R.id.chipBulkSubClear -> ""
-                    else -> null
-                }
-                val updated = repository.bulkUpdateMeta(
-                    ids = items.map { it.id }.toSet(),
-                    category = newCategory,
-                    subject = newSubject,
-                    addTags = tagsToAdd,
-                    removeTags = tagsToRemove.toList()
-                )
-                Toast.makeText(
-                    this,
-                    if (updated > 0) "Updated $updated item(s)" else "No changes made",
-                    Toast.LENGTH_SHORT
-                ).show()
-                onApplied?.invoke()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun showEditDialog(item: DoubtItem, focusDoubtNote: Boolean = false) {
-        val dialogBinding = DialogEditDoubtBinding.inflate(layoutInflater)
-        val initialTitle = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
-        dialogBinding.etEditTitle.setText(initialTitle)
-        dialogBinding.etEditContent.setText(item.content)
-        dialogBinding.switchEditResolved.isChecked = item.isEffectivelySolved
-
-        val initialCatChip = when (item.category) {
-            DoubtItem.CATEGORY_SKIPPED_OR -> R.id.chipEditCatOr
-            DoubtItem.CATEGORY_DOUBT -> R.id.chipEditCatDoubt
-            else -> R.id.chipEditCatNote
-        }
-        dialogBinding.chipGroupEditCategory.check(initialCatChip)
-
-        // Sync trailing "• OR" / "• DOUBT" suffix live when category chip changes
-        dialogBinding.chipGroupEditCategory.setOnCheckedStateChangeListener { _, checkedIds ->
-            val cat = when (checkedIds.firstOrNull()) {
-                R.id.chipEditCatOr -> DoubtItem.CATEGORY_SKIPPED_OR
-                R.id.chipEditCatDoubt -> DoubtItem.CATEGORY_DOUBT
-                else -> DoubtItem.CATEGORY_NOTE
-            }
-            val current = dialogBinding.etEditTitle.text?.toString().orEmpty()
-            val synced = DoubtItem.syncCategorySuffix(current, cat)
-            if (synced != current) {
-                dialogBinding.etEditTitle.setText(synced)
-                dialogBinding.etEditTitle.setSelection(synced.length)
-            }
-        }
-
-        wireSectionAndQNumberBar(dialogBinding)
-
-        val activeTags = item.tags.toMutableList()
-        wireTagEditor(
-            chipGroupActive = dialogBinding.chipGroupEditActiveTags,
-            chipGroupPresets = dialogBinding.chipGroupEditPresetTags,
-            etNewTag = dialogBinding.etEditNewTag,
-            btnAddTag = dialogBinding.btnAddEditTag,
-            activeTags = activeTags
-        )
-
-        var dialogDismissed = false
-        var dialogBitmap: Bitmap? = null
-
-        val screenshotPath = item.imagePath?.takeIf { it.isNotBlank() }
-        if (screenshotPath != null) {
-            dialogBinding.layoutEditScreenshotHeader.visibility = View.VISIBLE
-            dialogBinding.tvEditScreenshotLabel.text = initialTitle
-            dialogBinding.tilEditContent.hint = "Specific doubt note"
-            dialogBinding.ivEditThumbnail.tag = screenshotPath
-            dialogBinding.ivEditThumbnail.setImageDrawable(null)
-            val thumbFile = File(screenshotPath)
-            if (thumbFile.exists()) {
-                loadDialogThumbnailAsync(
-                    path = screenshotPath,
-                    target = dialogBinding.ivEditThumbnail,
-                    isDismissed = { dialogDismissed },
-                    onAttached = { dialogBitmap = it }
-                )
-            }
-            dialogBinding.etEditTitle.addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-                override fun afterTextChanged(s: Editable?) {
-                    dialogBinding.tvEditScreenshotLabel.text =
-                        s?.toString()?.trim().orEmpty().ifBlank { initialTitle }
-                }
-            })
-        } else {
-            dialogBinding.layoutEditScreenshotHeader.visibility = View.GONE
-            dialogBinding.tilEditContent.hint = "Doubt details"
-        }
-
-        when (item.subject) {
-            "Math" -> dialogBinding.chipGroupEditSubject.check(R.id.chipEditMath)
-            "Science" -> dialogBinding.chipGroupEditSubject.check(R.id.chipEditScience)
-            "SST" -> dialogBinding.chipGroupEditSubject.check(R.id.chipEditSst)
-            "English" -> dialogBinding.chipGroupEditSubject.check(R.id.chipEditEnglish)
-            "Other" -> dialogBinding.chipGroupEditSubject.check(R.id.chipEditOther)
-            else -> dialogBinding.chipGroupEditSubject.clearCheck()
-        }
-
-        val dialogTitle = if (screenshotPath != null) {
-            if (item.content.isBlank()) "Add Doubt" else "Edit Doubt"
-        } else {
-            "View / Edit"
-        }
-
-        val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle(dialogTitle)
-            .setView(dialogBinding.root)
-            .setPositiveButton("Save") { _, _ ->
-                val newCategory = when (dialogBinding.chipGroupEditCategory.checkedChipId) {
-                    R.id.chipEditCatOr -> DoubtItem.CATEGORY_SKIPPED_OR
-                    R.id.chipEditCatDoubt -> DoubtItem.CATEGORY_DOUBT
-                    else -> DoubtItem.CATEGORY_NOTE
-                }
-                val rawTitle = dialogBinding.etEditTitle.text?.toString()?.trim().orEmpty()
-                    .ifEmpty { initialTitle }
-                val newTitle = DoubtItem.syncCategorySuffix(rawTitle, newCategory)
-                val newContent = dialogBinding.etEditContent.text?.toString()?.trim().orEmpty()
-                val newSubject = when (dialogBinding.chipGroupEditSubject.checkedChipId) {
-                    R.id.chipEditMath -> "Math"
-                    R.id.chipEditScience -> "Science"
-                    R.id.chipEditSst -> "SST"
-                    R.id.chipEditEnglish -> "English"
-                    R.id.chipEditOther -> "Other"
-                    else -> ""
-                }
-                val pendingTag = dialogBinding.etEditNewTag.text?.toString().orEmpty()
-                if (pendingTag.isNotBlank()) {
-                    addNormalizedTag(activeTags, pendingTag)
-                }
-                val solved = dialogBinding.switchEditResolved.isChecked
-                repository.updateDoubt(
-                    item.copy(
-                        title = newTitle,
-                        questionLabel = if (item.questionLabel != null || !item.imagePath.isNullOrBlank()) newTitle else null,
-                        content = newContent,
-                        subject = newSubject,
-                        category = newCategory,
-                        tags = DoubtItem.normalizeTags(activeTags),
-                        resolved = solved,
-                        isSolved = solved
-                    )
-                )
-            }
-            .setNeutralButton("Share") { _, _ ->
-                shareDoubt(item)
-            }
-            .setNegativeButton("Cancel", null)
-            .create()
-
-        dialog.setOnDismissListener {
-            dialogDismissed = true
-            dialogBinding.ivEditThumbnail.tag = null
-            dialogBinding.ivEditThumbnail.setImageDrawable(null)
-            val bm = dialogBitmap
-            dialogBitmap = null
-            if (bm != null && !bm.isRecycled) {
-                bm.recycle()
-            }
-        }
-
-        if (focusDoubtNote) {
-            dialog.window?.setSoftInputMode(
-                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
-                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-            )
-            dialog.setOnShowListener {
-                dialogBinding.etEditContent.requestFocus()
-                dialogBinding.etEditContent.setSelection(dialogBinding.etEditContent.text?.length ?: 0)
-                dialogBinding.etEditContent.post {
-                    if (!dialogDismissed) {
-                        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                        imm.showSoftInput(dialogBinding.etEditContent, InputMethodManager.SHOW_IMPLICIT)
-                    }
-                }
-            }
-        }
-
-        dialog.show()
-    }
-
-    private fun wireSectionAndQNumberBar(dialogBinding: DialogEditDoubtBinding) {
-        val secRegex = Regex("\\bSec\\s+[A-D]\\b", RegexOption.IGNORE_CASE)
-        val qRegex = Regex("(?:\\bQ\\s*\\d+\\b|#\\d+)", RegexOption.IGNORE_CASE)
-        val trailingCatRegex = Regex("(\\s*•\\s*(?:OR|DOUBT|NOTE)\\s*)$", RegexOption.IGNORE_CASE)
-
-        val applySection: (String) -> Unit = { secLabel ->
-            val current = dialogBinding.etEditTitle.text?.toString().orEmpty().trim()
-            val next = if (secRegex.containsMatchIn(current)) {
-                current.replaceFirst(secRegex, secLabel)
-            } else {
-                val trailingMatch = trailingCatRegex.find(current)
-                if (trailingMatch != null) {
-                    val head = current.removeSuffix(trailingMatch.value).trim()
-                    if (head.isEmpty()) "$secLabel${trailingMatch.value}" else "$head • $secLabel${trailingMatch.value}"
-                } else if (current.isEmpty()) {
-                    secLabel
-                } else {
-                    "$secLabel • $current"
-                }
-            }
-            dialogBinding.etEditTitle.setText(next)
-            dialogBinding.etEditTitle.setSelection(next.length)
-        }
-
-        dialogBinding.chipEditSecA.setOnClickListener { applySection("Sec A") }
-        dialogBinding.chipEditSecB.setOnClickListener { applySection("Sec B") }
-        dialogBinding.chipEditSecC.setOnClickListener { applySection("Sec C") }
-        dialogBinding.chipEditSecD.setOnClickListener { applySection("Sec D") }
-
-        val applyQNumber: () -> Unit = {
-            val digits = dialogBinding.etEditQNumber.text?.toString()?.trim().orEmpty()
-            if (digits.isNotEmpty()) {
-                val qToken = "Q$digits"
-                val current = dialogBinding.etEditTitle.text?.toString().orEmpty().trim()
-                val next = if (qRegex.containsMatchIn(current)) {
-                    current.replaceFirst(qRegex, qToken)
-                } else {
-                    val trailingMatch = trailingCatRegex.find(current)
-                    if (trailingMatch != null) {
-                        val head = current.removeSuffix(trailingMatch.value).trim()
-                        if (head.isEmpty()) "$qToken${trailingMatch.value}" else "$head • $qToken${trailingMatch.value}"
-                    } else if (current.isEmpty()) {
-                        qToken
-                    } else {
-                        "$current • $qToken"
-                    }
-                }
-                dialogBinding.etEditTitle.setText(next)
-                dialogBinding.etEditTitle.setSelection(next.length)
-                dialogBinding.etEditQNumber.setText("")
-            }
-        }
-        dialogBinding.btnApplyEditQNumber.setOnClickListener { applyQNumber() }
-        dialogBinding.etEditQNumber.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_DONE) {
-                applyQNumber()
-                true
-            } else {
-                false
-            }
-        }
-    }
-
-    private fun wireTagEditor(
-        chipGroupActive: com.google.android.material.chip.ChipGroup,
-        chipGroupPresets: com.google.android.material.chip.ChipGroup,
-        etNewTag: com.google.android.material.textfield.TextInputEditText,
-        btnAddTag: View,
-        activeTags: MutableList<String>
-    ) {
-        lateinit var renderActive: () -> Unit
-        renderActive = {
-            chipGroupActive.removeAllViews()
-            for (tag in activeTags) {
-                val chip = Chip(this).apply {
-                    text = tag
-                    isCloseIconVisible = true
-                    setChipBackgroundColorResource(R.color.primary_container)
-                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.on_primary_container))
-                    closeIconTint = ContextCompat.getColorStateList(this@MainActivity, R.color.on_primary_container)
-                    setOnCloseIconClickListener {
-                        activeTags.removeAll { it.equals(tag, ignoreCase = true) }
-                        renderActive()
-                    }
-                }
-                chipGroupActive.addView(chip)
-            }
-        }
-
-        val submitNewTag: () -> Unit = {
-            val raw = etNewTag.text?.toString().orEmpty()
-            if (raw.isNotBlank()) {
-                val added = addNormalizedTag(activeTags, raw)
-                if (added) {
-                    etNewTag.setText("")
-                    renderActive()
-                } else if (activeTags.size >= DoubtItem.MAX_TAGS) {
-                    Toast.makeText(this, "Up to ${DoubtItem.MAX_TAGS} tags per item", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-
-        btnAddTag.setOnClickListener { submitNewTag() }
-        etNewTag.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_DONE) {
-                submitNewTag()
-                true
-            } else {
-                false
-            }
-        }
-
-        chipGroupPresets.removeAllViews()
-        for (preset in DoubtItem.PRESET_TAGS) {
-            val chip = Chip(this).apply {
-                text = preset
-                isCheckable = false
-                setChipBackgroundColorResource(R.color.chip_bg)
-                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
-                setOnClickListener {
-                    val exists = activeTags.any { it.equals(preset, ignoreCase = true) }
-                    if (exists) {
-                        activeTags.removeAll { it.equals(preset, ignoreCase = true) }
-                    } else if (!addNormalizedTag(activeTags, preset)) {
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Up to ${DoubtItem.MAX_TAGS} tags per item",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                    renderActive()
-                    MotionTokens.popView(this, 0.92f)
-                }
-            }
-            chipGroupPresets.addView(chip)
-        }
-        renderActive()
-    }
-
-    private fun addNormalizedTag(target: MutableList<String>, raw: String): Boolean {
-        val clean = DoubtItem.normalizeTag(raw)
-        if (clean.isEmpty()) return false
-        if (target.any { it.equals(clean, ignoreCase = true) }) return false
-        if (target.size >= DoubtItem.MAX_TAGS) return false
-        target.add(clean)
-        return true
-    }
-
-    private fun confirmDelete(item: DoubtItem) {
-        val displayTitle = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
-        val msg = if (!item.imagePath.isNullOrBlank()) {
-            "This item and its private screenshot will be permanently deleted."
-        } else {
-            "This doubt will be permanently removed from offline storage."
-        }
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Delete \"$displayTitle\"?")
-            .setMessage(msg)
-            .setPositiveButton("Delete") { _, _ ->
-                repository.deleteDoubt(item.id)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun loadDialogThumbnailAsync(
-        path: String,
-        target: ImageView,
-        isDismissed: () -> Boolean,
-        onAttached: (Bitmap) -> Unit
-    ) {
-        if (dialogThumbExecutor.isShutdown) return
-        try {
-            dialogThumbExecutor.execute {
-                val bitmap = decodeDialogThumbnail(path) ?: return@execute
-                if (isFinishing || isDestroyed || isDismissed()) {
-                    if (!bitmap.isRecycled) bitmap.recycle()
-                    return@execute
-                }
-                runOnUiThread {
-                    if (isFinishing || isDestroyed || isDismissed() || target.tag != path) {
-                        if (!bitmap.isRecycled) bitmap.recycle()
-                    } else if (!bitmap.isRecycled) {
-                        onAttached(bitmap)
-                        target.setImageBitmap(bitmap)
-                    }
-                }
-            }
-        } catch (_: RejectedExecutionException) {
-        }
-    }
-
-    private fun decodeDialogThumbnail(path: String): Bitmap? {
-        return try {
-            val file = File(path)
-            if (!file.exists()) return null
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(path, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            var sample = 1
-            while (bounds.outWidth / sample > 320 || bounds.outHeight / sample > 320) {
-                sample *= 2
-            }
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.RGB_565
-            }
-            BitmapFactory.decodeFile(path, opts)
-        } catch (_: OutOfMemoryError) {
-            null
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun copyText(text: String, toastMessage: String) {
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("DoubtBubble", text))
-        Toast.makeText(this, toastMessage, Toast.LENGTH_SHORT).show()
-    }
-
     companion object {
         const val EXTRA_REQUEST_PROJECTION = "extra_request_projection"
         const val EXTRA_VAULT_ITEM_ID = "extra_vault_item_id"
@@ -2918,6 +2567,8 @@ class MainActivity : AppCompatActivity() {
 
         private const val MAX_IMPORT_DIM_PX = 2048
         private const val IMPORT_JPEG_QUALITY = 80
+        private const val UNDO_DURATION_MS = 4000L
+        private const val EXAM_PACE_TICK_MS = 15_000L
 
         private const val STATE_TAB = "state_tab"
         private const val STATE_FILTER = "state_filter"
