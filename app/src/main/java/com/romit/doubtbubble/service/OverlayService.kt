@@ -1127,15 +1127,22 @@ class OverlayService : Service() {
     }
 
     private fun snapBubbleToEdge() {
+        if (!isBubbleAttached) return
         val screenW = resources.displayMetrics.widthPixels
-        val targetX = if (bubbleParams.x + dp(26) < screenW / 2) 0 else (screenW - dp(52)).coerceAtLeast(0)
+        val bubbleW = bubbleBinding.root.width.takeIf { it > 0 } ?: dp(52)
+        val margin = dp(8)
+        val targetX = if (bubbleParams.x + bubbleW / 2 < screenW / 2) {
+            margin
+        } else {
+            (screenW - bubbleW - margin).coerceAtLeast(margin)
+        }
         snapAnimator?.cancel()
         snapAnimator = ValueAnimator.ofInt(bubbleParams.x, targetX).apply {
-            duration = 180L
+            duration = 200L
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
-                bubbleParams.x = anim.animatedValue as Int
                 if (isBubbleAttached) {
+                    bubbleParams.x = anim.animatedValue as Int
                     updateViewLayoutSafe(bubbleBinding.root, bubbleParams)
                 }
             }
@@ -1143,6 +1150,7 @@ class OverlayService : Service() {
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun attachCardDragListener(dragHandle: View) {
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
         var startX = 0
