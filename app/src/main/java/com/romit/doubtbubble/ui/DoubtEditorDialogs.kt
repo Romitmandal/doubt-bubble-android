@@ -60,8 +60,14 @@ object DoubtEditorDialogs {
                     return@setPositiveButton
                 }
                 val pendingTag = dialogBinding.etEditNewTag.text?.toString().orEmpty()
-                if (pendingTag.isNotBlank()) {
-                    addNormalizedTag(activeTags, pendingTag)
+                if (pendingTag.isNotBlank() && !addNormalizedTag(activeTags, pendingTag) &&
+                    activeTags.size >= DoubtItem.MAX_TAGS
+                ) {
+                    Toast.makeText(
+                        activity,
+                        "Skipped \"$pendingTag\" — max ${DoubtItem.MAX_TAGS} tags",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
                 val category = when (dialogBinding.chipGroupEditCategory.checkedChipId) {
                     R.id.chipEditCatOr -> DoubtItem.CATEGORY_SKIPPED_OR
@@ -182,8 +188,12 @@ object DoubtEditorDialogs {
             .setView(dialogBinding.root)
             .setPositiveButton("Apply") { _, _ ->
                 val pendingTag = dialogBinding.etBulkNewTag.text?.toString().orEmpty()
+                var pendingTagDropped = false
                 if (pendingTag.isNotBlank()) {
-                    addNormalizedTag(tagsToAdd, pendingTag)
+                    val added = addNormalizedTag(tagsToAdd, pendingTag)
+                    if (!added && tagsToAdd.size >= DoubtItem.MAX_TAGS) {
+                        pendingTagDropped = true
+                    }
                 }
                 val newCategory = when (dialogBinding.chipGroupBulkCategory.checkedChipId) {
                     R.id.chipBulkCatOr -> DoubtItem.CATEGORY_SKIPPED_OR
@@ -209,18 +219,26 @@ object DoubtEditorDialogs {
                     removeTags = tagsToRemove.toList()
                 )
                 if (result.updatedCount > 0) {
-                    val msg = if (result.cappedCount > 0) {
-                        "Updated ${result.updatedCount} • ${result.cappedCount} hit ${DoubtItem.MAX_TAGS}-tag max"
-                    } else {
-                        "Updated ${result.updatedCount} item(s)"
+                    val msg = buildString {
+                        append("Updated ${result.updatedCount}")
+                        if (result.cappedCount > 0) {
+                            append(" • ${result.cappedCount} hit ${DoubtItem.MAX_TAGS}-tag max")
+                        }
+                        if (pendingTagDropped) {
+                            append(" • \"$pendingTag\" skipped")
+                        }
                     }
                     showUndoPill(msg) {
                         repository.restoreItemSnapshots(snapshots)
                     }
-                } else if (result.cappedCount > 0) {
+                } else if (result.cappedCount > 0 || pendingTagDropped) {
                     Toast.makeText(
                         activity,
-                        "${result.cappedCount} item(s) already at ${DoubtItem.MAX_TAGS}-tag max",
+                        if (pendingTagDropped) {
+                            "Skipped \"$pendingTag\" — max ${DoubtItem.MAX_TAGS} tags"
+                        } else {
+                            "${result.cappedCount} item(s) already at ${DoubtItem.MAX_TAGS}-tag max"
+                        },
                         Toast.LENGTH_SHORT
                     ).show()
                 } else {
@@ -359,8 +377,14 @@ object DoubtEditorDialogs {
                     else -> ""
                 }
                 val pendingTag = dialogBinding.etEditNewTag.text?.toString().orEmpty()
-                if (pendingTag.isNotBlank()) {
-                    addNormalizedTag(activeTags, pendingTag)
+                if (pendingTag.isNotBlank() && !addNormalizedTag(activeTags, pendingTag) &&
+                    activeTags.size >= DoubtItem.MAX_TAGS
+                ) {
+                    Toast.makeText(
+                        activity,
+                        "Skipped \"$pendingTag\" — max ${DoubtItem.MAX_TAGS} tags",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
                 val solved = dialogBinding.switchEditResolved.isChecked
                 repository.updateDoubt(
