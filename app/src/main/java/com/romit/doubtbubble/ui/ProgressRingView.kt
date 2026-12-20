@@ -106,7 +106,11 @@ class ProgressRingView @JvmOverloads constructor(
         totalCount = safeTotal
 
         if (isSameItem && !wasComplete && willBeComplete) {
-            onCompleted100?.invoke(this)
+            post {
+                if (isAttachedToWindow) {
+                    onCompleted100?.invoke(this)
+                }
+            }
         }
 
         val targetFraction = if (safeTotal > 0) safeSolved.toFloat() / safeTotal.toFloat() else 0f
