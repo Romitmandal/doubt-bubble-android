@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import com.romit.doubtbubble.model.VaultChapter
 import com.romit.doubtbubble.model.VaultSubject
 import org.json.JSONArray
@@ -24,6 +25,13 @@ class VaultRepository private constructor(context: Context) {
 
     private val subjects = mutableListOf<VaultSubject>()
     private val chapters = mutableListOf<VaultChapter>()
+
+    @Volatile
+    var lastLoadError: String? = null
+        private set
+
+    @Volatile
+    private var loadFailedOnExistingData = false
 
     init {
         loadFromDisk()
@@ -379,6 +387,8 @@ class VaultRepository private constructor(context: Context) {
         synchronized(lock) {
             subjects.clear()
             chapters.clear()
+            lastLoadError = null
+            loadFailedOnExistingData = false
             if (!storageFile.exists()) return
             try {
                 val raw = storageFile.readText()
@@ -416,8 +426,10 @@ class VaultRepository private constructor(context: Context) {
                         )
                     )
                 }
-            } catch (_: Exception) {
-                // Keep empty lists if file is corrupted
+            } catch (e: Exception) {
+                lastLoadError = e.message ?: "Could not read vault_folders.json"
+                loadFailedOnExistingData = true
+                Log.e(TAG, "Failed to load $STORAGE_FILE_NAME; preserving file on disk", e)
             }
         }
     }
@@ -454,6 +466,10 @@ class VaultRepository private constructor(context: Context) {
     }
 
     private fun saveToDiskLocked() {
+        if (loadFailedOnExistingData) {
+            Log.w(TAG, "Skipping write to $STORAGE_FILE_NAME to preserve unreadable existing file")
+            return
+        }
         val root = buildJsonObjectLocked()
         val parent = storageFile.parentFile
         if (parent != null && !parent.exists()) {
@@ -477,6 +493,7 @@ class VaultRepository private constructor(context: Context) {
     }
 
     companion object {
+        private const val TAG = "VaultRepository"
         private const val STORAGE_FILE_NAME = "vault_folders.json"
         private const val PREFS_NAME = "doubt_bubble_vault_prefs"
         private const val KEY_LAST_SUBJECT_ID = "last_vault_subject_id"

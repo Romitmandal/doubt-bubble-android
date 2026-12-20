@@ -228,7 +228,7 @@ object MotionTokens {
         val density = recyclerView.resources.displayMetrics.density
         val startOffsetY = 18f * density
         recyclerView.post {
-            if (!recyclerView.isAttachedToWindow) return@post
+            if (!recyclerView.isAttachedToWindow || !recyclerView.isShown) return@post
             val count = minOf(recyclerView.childCount, 8)
             if (count <= 0) return@post
             val list = mutableListOf<Pair<View, Runnable>>()
@@ -240,7 +240,7 @@ object MotionTokens {
                 child.alpha = 0f
                 val delayMs = i * 35L
                 val task = Runnable {
-                    if (!child.isAttachedToWindow) {
+                    if (!child.isAttachedToWindow || !recyclerView.isShown) {
                         child.translationY = 0f
                         child.alpha = 1f
                         return@Runnable

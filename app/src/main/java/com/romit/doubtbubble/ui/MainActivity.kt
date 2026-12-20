@@ -407,7 +407,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val primaryText = ContextCompat.getColor(this, R.color.text_primary)
+        val primaryText = ContextCompat.getColor(this, R.color.primary)
         val secondaryText = ContextCompat.getColor(this, R.color.text_secondary)
         if (currentTab == MainTab.VAULT) {
             binding.tabRecent.setTextColor(secondaryText)
@@ -564,6 +564,7 @@ class MainActivity : AppCompatActivity() {
         binding.rvDoubts.layoutManager = LinearLayoutManager(this)
         binding.rvDoubts.adapter = recentAdapter
         binding.rvDoubts.edgeEffectFactory = BounceEdgeEffectFactory()
+        attachFabScrollBehavior(binding.rvDoubts)
 
         val recentSwipeCallback = DoubtSwipeCallback(
             context = this,
@@ -771,6 +772,7 @@ class MainActivity : AppCompatActivity() {
         binding.rvVault.layoutManager = LinearLayoutManager(this)
         binding.rvVault.adapter = vaultFolderAdapter
         binding.rvVault.edgeEffectFactory = BounceEdgeEffectFactory()
+        attachFabScrollBehavior(binding.rvVault)
     }
 
     private fun setupTopBarAndSearch() {
@@ -942,47 +944,63 @@ class MainActivity : AppCompatActivity() {
         currentTab = tab
         positionSegmentIndicator(animate = true)
 
-        val primaryText = ContextCompat.getColor(this, R.color.text_primary)
+        val primaryText = ContextCompat.getColor(this, R.color.primary)
         val secondaryText = ContextCompat.getColor(this, R.color.text_secondary)
         if (tab == MainTab.RECENT) {
             binding.tabRecent.setTextColor(primaryText)
             binding.tabVault.setTextColor(secondaryText)
-            binding.layoutRecentContainer.visibility = View.VISIBLE
+            MotionTokens.cancelAllSprings(binding.layoutVaultContainer)
+            MotionTokens.cancelAllSprings(binding.layoutRecentContainer)
+            MotionTokens.cancelStaggerCascade(binding.rvVault)
             binding.layoutVaultContainer.visibility = View.GONE
+            binding.layoutRecentContainer.visibility = View.VISIBLE
+            binding.layoutRecentContainer.alpha = 1f
             binding.fabVaultAdd.text = "Add"
             binding.fabVaultAdd.visibility = if (isSelectionMode) View.GONE else View.VISIBLE
+            binding.fabVaultAdd.extend()
             MotionTokens.popView(binding.tabRecent, 0.94f)
-            MotionTokens.popView(binding.fabVaultAdd, 0.85f)
-            runCircularTabReveal(binding.layoutRecentContainer, fromRight = false)
+            MotionTokens.popView(binding.fabVaultAdd, 0.88f)
+            runSafeTabFade(binding.layoutRecentContainer)
         } else {
             binding.tabRecent.setTextColor(secondaryText)
             binding.tabVault.setTextColor(primaryText)
+            MotionTokens.cancelAllSprings(binding.layoutRecentContainer)
+            MotionTokens.cancelAllSprings(binding.layoutVaultContainer)
+            MotionTokens.cancelStaggerCascade(binding.rvDoubts)
             binding.layoutRecentContainer.visibility = View.GONE
             binding.layoutVaultContainer.visibility = View.VISIBLE
+            binding.layoutVaultContainer.alpha = 1f
             binding.fabVaultAdd.visibility = if (isSelectionMode) View.GONE else View.VISIBLE
+            binding.fabVaultAdd.extend()
             MotionTokens.popView(binding.tabVault, 0.94f)
-            MotionTokens.popView(binding.fabVaultAdd, 0.85f)
-            runCircularTabReveal(binding.layoutVaultContainer, fromRight = true)
+            MotionTokens.popView(binding.fabVaultAdd, 0.88f)
             refreshVaultView()
+            runSafeTabFade(binding.layoutVaultContainer)
         }
         repositionUndoPill()
     }
 
-    private fun runCircularTabReveal(target: View, fromRight: Boolean) {
-        if (MotionTokens.isReducedMotion(this) || !target.isAttachedToWindow) return
-        target.post {
-            if (!target.isAttachedToWindow || target.width <= 0 || target.height <= 0) return@post
-            val cx = if (fromRight) (target.width * 0.78f).toInt() else (target.width * 0.22f).toInt()
-            val cy = 0
-            val radius = hypot(target.width.toDouble(), target.height.toDouble()).toFloat()
-            try {
-                ViewAnimationUtils.createCircularReveal(target, cx, cy, 0f, radius).apply {
-                    duration = 260L
-                    start()
+    private fun attachFabScrollBehavior(recyclerView: androidx.recyclerview.widget.RecyclerView) {
+        recyclerView.addOnScrollListener(object : androidx.recyclerview.widget.RecyclerView.OnScrollListener() {
+            override fun onScrolled(rv: androidx.recyclerview.widget.RecyclerView, dx: Int, dy: Int) {
+                if (isSelectionMode) return
+                if (dy > 10 && binding.fabVaultAdd.isExtended) {
+                    binding.fabVaultAdd.shrink()
+                } else if ((dy < -10 || !rv.canScrollVertically(-1)) && !binding.fabVaultAdd.isExtended) {
+                    binding.fabVaultAdd.extend()
                 }
-            } catch (_: Exception) {
             }
+        })
+    }
+
+    private fun runSafeTabFade(target: View) {
+        if (MotionTokens.isReducedMotion(this) || !target.isAttachedToWindow) {
+            target.alpha = 1f
+            return
         }
+        MotionTokens.cancelViewSprings(target, DynamicAnimation.ALPHA)
+        target.alpha = 0.55f
+        MotionTokens.springFade(target, 1f)
     }
 
     private fun positionSegmentIndicator(animate: Boolean) {
@@ -1977,16 +1995,19 @@ class MainActivity : AppCompatActivity() {
                         MotionTokens.runStaggerCascade(binding.rvVault)
                     }
                 }
+                binding.rvVault.visibility = if (rows.isEmpty()) View.GONE else View.VISIBLE
+                binding.rvVault.alpha = 1f
                 binding.layoutVaultEmpty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
-                binding.tvVaultEmptyTitle.text = if (query.isNotBlank()) {
-                    "No Vault matches for \"$searchQuery\""
-                } else {
-                    getString(R.string.vault_empty_subjects_title)
+                val loadError = vaultRepo.lastLoadError
+                binding.tvVaultEmptyTitle.text = when {
+                    loadError != null && rows.isEmpty() -> "Could not load Vault data"
+                    query.isNotBlank() -> "No Vault matches for \"$searchQuery\""
+                    else -> getString(R.string.vault_empty_subjects_title)
                 }
-                binding.tvVaultEmptySubtitle.text = if (query.isNotBlank()) {
-                    "Try another keyword or clear search."
-                } else {
-                    getString(R.string.vault_empty_subjects_subtitle)
+                binding.tvVaultEmptySubtitle.text = when {
+                    loadError != null && rows.isEmpty() -> "Your existing Vault file was kept safe on disk. Restart the app or restore from a JSON backup in Settings."
+                    query.isNotBlank() -> "Try another keyword or clear search."
+                    else -> getString(R.string.vault_empty_subjects_subtitle)
                 }
             }
             chapter == null -> {
@@ -2034,6 +2055,8 @@ class MainActivity : AppCompatActivity() {
                         MotionTokens.runStaggerCascade(binding.rvVault)
                     }
                 }
+                binding.rvVault.visibility = if (rows.isEmpty()) View.GONE else View.VISIBLE
+                binding.rvVault.alpha = 1f
                 binding.layoutVaultEmpty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
                 binding.tvVaultEmptyTitle.text = if (query.isNotBlank()) {
                     "No chapters matching \"$searchQuery\""
@@ -2111,6 +2134,8 @@ class MainActivity : AppCompatActivity() {
                         MotionTokens.runStaggerCascade(binding.rvVault)
                     }
                 }
+                binding.rvVault.visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
+                binding.rvVault.alpha = 1f
                 binding.layoutVaultEmpty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
                 binding.tvVaultEmptyTitle.text = when {
                     !vaultTag.isNullOrBlank() -> "No items tagged \"$vaultTag\""
@@ -2714,13 +2739,13 @@ class MainActivity : AppCompatActivity() {
                 binding.rvDoubts.paddingLeft,
                 binding.rvDoubts.paddingTop,
                 binding.rvDoubts.paddingRight,
-                (88f * density).toInt()
+                (104f * density).toInt()
             )
             binding.rvVault.setPadding(
                 binding.rvVault.paddingLeft,
                 binding.rvVault.paddingTop,
                 binding.rvVault.paddingRight,
-                (88f * density).toInt()
+                (104f * density).toInt()
             )
             if (animate && bar.visibility == View.VISIBLE && !MotionTokens.isReducedMotion(this)) {
                 MotionTokens.springFade(bar, 0f)

@@ -305,11 +305,11 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Borderless Tonal Segmented Switch with Crisp Elevated Pill Thumb -->
+        <!-- Borderless Tonal Segmented Switch with Crisp Pill Thumb (Labels always above thumb) -->
         <FrameLayout
             android:id="@+id/layoutSegmentedSwitch"
             android:layout_width="match_parent"
-            android:layout_height="44dp"
+            android:layout_height="46dp"
             android:layout_marginBottom="8dp"
             android:background="@drawable/bg_segmented_track"
             android:padding="4dp">
@@ -318,8 +318,7 @@
                 android:id="@+id/vSegmentIndicator"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:background="@drawable/bg_segmented_thumb"
-                android:elevation="1.5dp" />
+                android:background="@drawable/bg_segmented_thumb" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -335,7 +334,7 @@
                     android:focusable="true"
                     android:gravity="center"
                     android:text="@string/tab_recent"
-                    android:textColor="@color/text_primary"
+                    android:textColor="@color/primary"
                     android:textSize="13.5sp"
                     android:textStyle="bold" />
 
@@ -373,14 +372,18 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
+                    android:clipToPadding="false"
+                    android:fadingEdgeLength="28dp"
                     android:overScrollMode="never"
+                    android:requiresFadingEdge="horizontal"
                     android:scrollbars="none">
 
                     <com.google.android.material.chip.ChipGroup
                         android:id="@+id/chipGroupFilter"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        app:chipSpacingHorizontal="8dp"
+                        android:paddingEnd="10dp"
+                        app:chipSpacingHorizontal="6dp"
                         app:selectionRequired="true"
                         app:singleLine="true"
                         app:singleSelection="true">
@@ -520,7 +523,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
                     android:clipToPadding="false"
-                    android:paddingBottom="88dp" />
+                    android:paddingBottom="104dp" />
 
                 <LinearLayout
                     android:id="@+id/layoutEmpty"
@@ -717,14 +720,18 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
+                    android:clipToPadding="false"
+                    android:fadingEdgeLength="28dp"
                     android:overScrollMode="never"
+                    android:requiresFadingEdge="horizontal"
                     android:scrollbars="none">
 
                     <com.google.android.material.chip.ChipGroup
                         android:id="@+id/chipGroupVaultFilter"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        app:chipSpacingHorizontal="8dp"
+                        android:paddingEnd="10dp"
+                        app:chipSpacingHorizontal="6dp"
                         app:selectionRequired="true"
                         app:singleLine="true"
                         app:singleSelection="true">
@@ -816,7 +823,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
                     android:clipToPadding="false"
-                    android:paddingBottom="88dp" />
+                    android:paddingBottom="104dp" />
 
                 <LinearLayout
                     android:id="@+id/layoutVaultEmpty"

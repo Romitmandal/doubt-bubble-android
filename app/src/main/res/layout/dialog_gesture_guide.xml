@@ -1,17 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:clipToPadding="false"
-    android:scrollbars="none">
+    android:fadeScrollbars="false"
+    android:fadingEdgeLength="18dp"
+    android:overScrollMode="ifContentScrolls"
+    android:requiresFadingEdge="vertical"
+    android:scrollbarStyle="outsideOverlay"
+    android:scrollbars="vertical">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:paddingHorizontal="@dimen/space_5"
-        android:paddingTop="@dimen/space_2"
-        android:paddingBottom="@dimen/space_3">
+        android:paddingStart="@dimen/space_5"
+        android:paddingTop="@dimen/space_3"
+        android:paddingEnd="@dimen/space_5"
+        android:paddingBottom="@dimen/space_5">
 
         <!-- Bubble -->
         <TextView
@@ -142,4 +148,4 @@
                 android:textSize="13sp" />
         </LinearLayout>
     </LinearLayout>
-</ScrollView>
+</androidx.core.widget.NestedScrollView>
