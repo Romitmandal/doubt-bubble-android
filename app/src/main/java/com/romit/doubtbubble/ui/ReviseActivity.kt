@@ -49,12 +49,17 @@ class ReviseActivity : AppCompatActivity() {
     private var previousMasteredDisplay = 0
     private var isAnswerRevealed = false
     private var isPeeking = false
+    private var hasCelebratedComplete = false
     private val uiHandler = Handler(Looper.getMainLooper())
     private var peekRunnable: Runnable? = null
     private var downRawX = 0f
     private var downRawY = 0f
     private var downTimeMs = 0L
     private var touchSlop = 0
+
+    private val repoListener: () -> Unit = {
+        refreshCurrentCardMetadata()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,13 +73,15 @@ class ReviseActivity : AppCompatActivity() {
         val chapterId = intent.getStringExtra(EXTRA_CHAPTER_ID)
         val subjectId = intent.getStringExtra(EXTRA_SUBJECT_ID)
         val unsolvedOnly = intent.getBooleanExtra(EXTRA_UNSOLVED_ONLY, false)
+        val reviseAllVaulted = intent.getBooleanExtra(EXTRA_REVISE_ALL_VAULTED, false)
 
         binding.tvReviseTitle.text = title
-        binding.tvReviseSubtitle.text = if (unsolvedOnly) "Unsolved Active Recall" else "Active Recall"
+        binding.tvReviseSubtitle.text = if (unsolvedOnly || reviseAllVaulted) "Unsolved Active Recall" else "Active Recall"
         binding.tvReviseCounter.setTextColor(ContextCompat.getColor(this, R.color.primary))
         binding.tvReviseCounter.setTextSizeSp(13.5f)
 
         val loaded = when {
+            reviseAllVaulted -> repository.getAllUnsolvedVaultedDoubts()
             !chapterId.isNullOrBlank() -> repository.getDoubtsForVaultChapter(chapterId)
                 .let { list -> if (unsolvedOnly) list.filter { !it.isEffectivelySolved } else list }
             !subjectId.isNullOrBlank() -> repository.getDoubtsForVaultSubject(subjectId, unsolvedOnly)
@@ -96,6 +103,10 @@ class ReviseActivity : AppCompatActivity() {
                 }
                 initialItems.clear()
                 initialItems.addAll(restoredInitial)
+                if (initialItems.isEmpty()) {
+                    finish()
+                    return
+                }
                 val restoredQueue = savedIds.mapNotNull { id -> repository.getDoubtById(id) }
                 queue.clear()
                 queue.addAll(restoredQueue)
@@ -103,12 +114,13 @@ class ReviseActivity : AppCompatActivity() {
                 totalUniqueCount = savedInstanceState.getInt(STATE_TOTAL_COUNT, initialItems.size)
                     .coerceAtLeast(restoredQueue.size)
                 previousMasteredDisplay = masteredCount
+                hasCelebratedComplete = savedInstanceState.getBoolean(STATE_CELEBRATED_COMPLETE, false)
                 val restoredRevealed = savedInstanceState.getBoolean(STATE_ANSWER_REVEALED, false)
                 binding.layoutReviseComplete.visibility = View.GONE
                 binding.layoutReviseDeck.visibility = View.VISIBLE
                 binding.layoutReviseActions.visibility = View.VISIBLE
                 if (queue.isEmpty()) {
-                    showCompletionSummary()
+                    showCompletionSummary(allowConfetti = !hasCelebratedComplete)
                 } else {
                     showCurrentCard(animateEntrance = false)
                     if (restoredRevealed) {
@@ -142,6 +154,17 @@ class ReviseActivity : AppCompatActivity() {
         outState.putInt(STATE_MASTERED_COUNT, masteredCount)
         outState.putInt(STATE_TOTAL_COUNT, totalUniqueCount)
         outState.putBoolean(STATE_ANSWER_REVEALED, isAnswerRevealed)
+        outState.putBoolean(STATE_CELEBRATED_COMPLETE, hasCelebratedComplete)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        repository.addListener(repoListener)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        repository.removeListener(repoListener)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -241,13 +264,52 @@ class ReviseActivity : AppCompatActivity() {
         binding.layoutReviseRevealArea.setOnTouchListener(revealTouchListener)
         binding.layoutReviseCurtain.setOnTouchListener(revealTouchListener)
 
+        binding.btnReviseHideNote.setOnClickListener {
+            cancelPeekTimer()
+            isPeeking = false
+            isAnswerRevealed = false
+            setCurtainVisible(visible = true, animate = true)
+        }
+
         binding.cardReviseThumb.setOnClickListener { thumb ->
             val current = queue.firstOrNull() ?: return@setOnClickListener
             val loc = IntArray(2)
             thumb.getLocationOnScreen(loc)
             val rect = Rect(loc[0], loc[1], loc[0] + thumb.width, loc[1] + thumb.height)
-            ImageViewerDialog.show(this, current, rect) { shareItem(it) }
+            ImageViewerDialog.show(
+                context = this,
+                item = current,
+                sourceRect = rect,
+                onEditClick = { target ->
+                    DoubtEditorDialogs.showEditDialog(
+                        activity = this,
+                        repository = repository,
+                        dialogThumbExecutor = imageExecutor,
+                        item = target,
+                        focusDoubtNote = true
+                    ) { shareItem(it) }
+                },
+                onImageRotated = { rotatedPath ->
+                    val active = queue.firstOrNull()
+                    if (active?.imagePath == rotatedPath) {
+                        binding.ivReviseThumb.tag = rotatedPath
+                        loadCardImageAsync(rotatedPath)
+                    }
+                },
+                onShareClick = { shareItem(it) }
+            )
         }
+    }
+
+    private fun refreshCurrentCardMetadata() {
+        val current = queue.firstOrNull() ?: return
+        val fresh = repository.getDoubtById(current.id) ?: return
+        if (fresh == current) return
+        queue.removeFirst()
+        queue.addFirst(fresh)
+        val idx = initialItems.indexOfFirst { it.id == fresh.id }
+        if (idx >= 0) initialItems[idx] = fresh
+        bindCardMetadata(fresh)
     }
 
     private fun startDeck() {
@@ -255,6 +317,7 @@ class ReviseActivity : AppCompatActivity() {
         queue.addAll(initialItems)
         masteredCount = 0
         previousMasteredDisplay = 0
+        hasCelebratedComplete = false
         binding.layoutReviseComplete.visibility = View.GONE
         binding.layoutReviseDeck.visibility = View.VISIBLE
         binding.layoutReviseActions.visibility = View.VISIBLE
@@ -274,7 +337,26 @@ class ReviseActivity : AppCompatActivity() {
         binding.reviseCard.resetPosition(animated = false)
 
         updateProgressUi()
+        bindCardMetadata(current)
 
+        val imgPath = current.imagePath?.takeIf { it.isNotBlank() }
+        if (imgPath != null && File(imgPath).exists()) {
+            binding.cardReviseThumb.visibility = View.VISIBLE
+            binding.tvReviseNoImagePrompt.visibility = View.GONE
+            binding.ivReviseThumb.tag = imgPath
+            loadCardImageAsync(imgPath)
+        } else {
+            clearCurrentBitmap()
+            binding.cardReviseThumb.visibility = View.GONE
+            binding.tvReviseNoImagePrompt.visibility = View.VISIBLE
+        }
+
+        if (animateEntrance) {
+            binding.reviseCard.animateEntrance()
+        }
+    }
+
+    private fun bindCardMetadata(current: DoubtItem) {
         val label = current.questionLabel?.takeIf { it.isNotBlank() } ?: current.title
         binding.tvReviseQuestionTitle.text = label
 
@@ -318,22 +400,6 @@ class ReviseActivity : AppCompatActivity() {
             "DOUBT NOTE"
         }
         binding.tvReviseAnswerContent.text = note.ifBlank { "(No attached note — try solving mentally and swipe Got It once done.)" }
-
-        val imgPath = current.imagePath?.takeIf { it.isNotBlank() }
-        if (imgPath != null && File(imgPath).exists()) {
-            binding.cardReviseThumb.visibility = View.VISIBLE
-            binding.tvReviseNoImagePrompt.visibility = View.GONE
-            binding.ivReviseThumb.tag = imgPath
-            loadCardImageAsync(imgPath)
-        } else {
-            clearCurrentBitmap()
-            binding.cardReviseThumb.visibility = View.GONE
-            binding.tvReviseNoImagePrompt.visibility = View.VISIBLE
-        }
-
-        if (animateEntrance) {
-            binding.reviseCard.animateEntrance()
-        }
     }
 
     private fun cancelPeekTimer() {
@@ -364,14 +430,19 @@ class ReviseActivity : AppCompatActivity() {
         showCurrentCard(animateEntrance = true)
     }
 
-    private fun showCompletionSummary() {
+    private fun showCompletionSummary(allowConfetti: Boolean = true) {
         updateProgressUi()
         binding.layoutReviseDeck.visibility = View.GONE
         binding.layoutReviseActions.visibility = View.GONE
         binding.layoutReviseComplete.visibility = View.VISIBLE
         binding.tvReviseSummaryTitle.text = "$masteredCount/$totalUniqueCount Mastered"
-        binding.confettiRevise.burstFromView(binding.tvReviseSummaryTitle, count = 26)
-        MotionTokens.popView(binding.layoutReviseComplete, 0.9f)
+        if (allowConfetti && !hasCelebratedComplete) {
+            hasCelebratedComplete = true
+            binding.confettiRevise.burstFromView(binding.tvReviseSummaryTitle, count = 26)
+            MotionTokens.popView(binding.layoutReviseComplete, 0.9f)
+        } else {
+            hasCelebratedComplete = true
+        }
     }
 
     private fun updateProgressUi() {
@@ -398,6 +469,7 @@ class ReviseActivity : AppCompatActivity() {
 
     private fun syncAnswerContentInteractivity() {
         val interactive = isAnswerRevealed
+        binding.btnReviseHideNote.visibility = if (interactive) View.VISIBLE else View.GONE
         binding.tvReviseAnswerContent.isEnabled = interactive
         binding.tvReviseAnswerContent.movementMethod = if (interactive) {
             ScrollingMovementMethod.getInstance()
@@ -519,6 +591,7 @@ class ReviseActivity : AppCompatActivity() {
         const val EXTRA_SUBJECT_ID = "extra_revise_subject_id"
         const val EXTRA_CHAPTER_ID = "extra_revise_chapter_id"
         const val EXTRA_UNSOLVED_ONLY = "extra_revise_unsolved_only"
+        const val EXTRA_REVISE_ALL_VAULTED = "extra_revise_all_vaulted"
 
         private const val PEEK_HOLD_DELAY_MS = 120L
         private const val STATE_INITIAL_IDS = "state_revise_initial_ids"
@@ -526,18 +599,21 @@ class ReviseActivity : AppCompatActivity() {
         private const val STATE_MASTERED_COUNT = "state_revise_mastered_count"
         private const val STATE_TOTAL_COUNT = "state_revise_total_count"
         private const val STATE_ANSWER_REVEALED = "state_revise_answer_revealed"
+        private const val STATE_CELEBRATED_COMPLETE = "state_revise_celebrated_complete"
 
         fun createIntent(
             context: Context,
             title: String,
             subjectId: String? = null,
             chapterId: String? = null,
-            unsolvedOnly: Boolean = false
+            unsolvedOnly: Boolean = false,
+            reviseAllVaulted: Boolean = false
         ): Intent = Intent(context, ReviseActivity::class.java).apply {
             putExtra(EXTRA_TITLE, title)
             if (!subjectId.isNullOrBlank()) putExtra(EXTRA_SUBJECT_ID, subjectId)
             if (!chapterId.isNullOrBlank()) putExtra(EXTRA_CHAPTER_ID, chapterId)
             putExtra(EXTRA_UNSOLVED_ONLY, unsolvedOnly)
+            putExtra(EXTRA_REVISE_ALL_VAULTED, reviseAllVaulted)
         }
     }
 }
