@@ -68,13 +68,17 @@ object ImageViewerDialog {
                     MotionTokens.springFade(binding.viewerChromeTop, 0f)
                     MotionTokens.springFade(binding.viewerChromeBottom, 0f)
                     if (sourceRect != null && !sourceRect.isEmpty && binding.viewerRoot.width > 0) {
-                        val vw = binding.viewerRoot.width.toFloat()
-                        val vh = binding.viewerRoot.height.toFloat()
-                        val destCenterX = vw / 2f
-                        val destCenterY = vh / 2f
+                        val pl = binding.viewerRoot.paddingLeft.toFloat()
+                        val pt = binding.viewerRoot.paddingTop.toFloat()
+                        val pr = binding.viewerRoot.paddingRight.toFloat()
+                        val pb = binding.viewerRoot.paddingBottom.toFloat()
+                        val contentW = (binding.viewerRoot.width - pl - pr).coerceAtLeast(1f)
+                        val contentH = (binding.viewerRoot.height - pt - pb).coerceAtLeast(1f)
+                        val destCenterX = pl + contentW / 2f
+                        val destCenterY = pt + contentH / 2f
                         val targetScale = max(
-                            sourceRect.width().toFloat() / vw,
-                            sourceRect.height().toFloat() / vh
+                            sourceRect.width().toFloat() / contentW,
+                            sourceRect.height().toFloat() / contentH
                         ).coerceIn(0.12f, 0.9f)
                         val loc = IntArray(2)
                         binding.viewerRoot.getLocationOnScreen(loc)
@@ -176,16 +180,20 @@ object ImageViewerDialog {
                 MotionTokens.springFade(binding.viewerChromeTop, 1f)
                 MotionTokens.springFade(binding.viewerChromeBottom, 1f)
                 if (sourceRect != null && !sourceRect.isEmpty && binding.viewerRoot.width > 0) {
-                    val vw = binding.viewerRoot.width.toFloat()
-                    val vh = binding.viewerRoot.height.toFloat()
+                    val pl = binding.viewerRoot.paddingLeft.toFloat()
+                    val pt = binding.viewerRoot.paddingTop.toFloat()
+                    val pr = binding.viewerRoot.paddingRight.toFloat()
+                    val pb = binding.viewerRoot.paddingBottom.toFloat()
+                    val contentW = (binding.viewerRoot.width - pl - pr).coerceAtLeast(1f)
+                    val contentH = (binding.viewerRoot.height - pt - pb).coerceAtLeast(1f)
                     val startScale = max(
-                        sourceRect.width().toFloat() / vw,
-                        sourceRect.height().toFloat() / vh
+                        sourceRect.width().toFloat() / contentW,
+                        sourceRect.height().toFloat() / contentH
                     ).coerceIn(0.18f, 0.92f)
                     val loc = IntArray(2)
                     binding.viewerRoot.getLocationOnScreen(loc)
-                    val startTx = sourceRect.exactCenterX() - (loc[0] + vw / 2f)
-                    val startTy = sourceRect.exactCenterY() - (loc[1] + vh / 2f)
+                    val startTx = sourceRect.exactCenterX() - (loc[0] + pl + contentW / 2f)
+                    val startTy = sourceRect.exactCenterY() - (loc[1] + pt + contentH / 2f)
                     binding.ivFullImage.scaleX = startScale
                     binding.ivFullImage.scaleY = startScale
                     binding.ivFullImage.translationX = startTx
