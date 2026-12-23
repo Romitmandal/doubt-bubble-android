@@ -26,6 +26,7 @@ import com.romit.doubtbubble.data.VaultRepository
 import com.romit.doubtbubble.databinding.ActivitySettingsBinding
 import com.romit.doubtbubble.service.McpBridgeService
 import com.romit.doubtbubble.service.McpHttpServer
+import com.romit.doubtbubble.service.OcrHelper
 import java.io.InputStreamReader
 import java.time.LocalDate
 import java.util.Locale
@@ -115,6 +116,7 @@ class SettingsActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateStorageStatsUi()
+        updateOcrStatsUi()
         updateMcpBridgeUi(McpBridgeService.isRunning)
         updateBatteryStatusUi()
     }
@@ -235,6 +237,47 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun bindStorageSection() {
         updateStorageStatsUi()
+        updateOcrStatsUi()
+
+        binding.btnSettingsScanOcr.setOnClickListener {
+            val missing = repository.getItemsMissingOcr().size
+            if (missing == 0) {
+                Toast.makeText(this, "All screenshots already scanned", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (OcrHelper.isBackfillActive()) {
+                Toast.makeText(this, "OCR scan already running…", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            binding.btnSettingsScanOcr.isEnabled = false
+            binding.btnSettingsScanOcr.alpha = 0.65f
+            binding.btnSettingsScanOcr.text = "Scanning"
+            binding.tvSettingsOcrStats.text = "Scanning 0/$missing…"
+
+            val started = OcrHelper.scanMissingOcrAsync(
+                context = this,
+                onProgress = { done, total ->
+                    if (!isFinishing && !isDestroyed) {
+                        binding.tvSettingsOcrStats.text = "Scanning $done/$total…"
+                    }
+                },
+                onComplete = { summary ->
+                    if (!isFinishing && !isDestroyed) {
+                        updateOcrStatsUi()
+                        val msg = buildString {
+                            append("Scanned ${summary.scannedCount} screenshot")
+                            if (summary.scannedCount != 1) append("s")
+                            append(" • text found in ${summary.extractedCount}")
+                            if (summary.failedCount > 0) append(" (${summary.failedCount} failed)")
+                        }
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    }
+                }
+            )
+            if (!started) {
+                updateOcrStatsUi()
+            }
+        }
 
         binding.rowSettingsExport.setOnClickListener {
             DoubtShareHelper.showExportDialog(
@@ -276,6 +319,36 @@ class SettingsActivity : AppCompatActivity() {
                 Toast.makeText(this, "Storage is already tidy", Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    private fun updateOcrStatsUi() {
+        if (OcrHelper.isBackfillActive()) {
+            binding.btnSettingsScanOcr.isEnabled = false
+            binding.btnSettingsScanOcr.alpha = 0.65f
+            binding.btnSettingsScanOcr.text = "Scanning"
+            return
+        }
+        val missingCount = repository.getItemsMissingOcr().size
+        val hasMissing = missingCount > 0
+        val shotWord = if (missingCount == 1) "screenshot" else "screenshots"
+        binding.tvSettingsOcrStats.text = if (hasMissing) {
+            "$missingCount $shotWord pending offline OCR"
+        } else {
+            "All screenshots scanned • searchable via AI"
+        }
+        binding.btnSettingsScanOcr.isEnabled = hasMissing
+        binding.btnSettingsScanOcr.alpha = if (hasMissing) 1f else 0.45f
+        binding.btnSettingsScanOcr.text = if (hasMissing) "Scan" else "Done"
+        val btnTextColor = ContextCompat.getColor(
+            this,
+            if (hasMissing) R.color.on_primary_container else R.color.text_secondary
+        )
+        val btnBgColor = ContextCompat.getColorStateList(
+            this,
+            if (hasMissing) R.color.primary_container else R.color.surface_container_high
+        )
+        binding.btnSettingsScanOcr.setTextColor(btnTextColor)
+        binding.btnSettingsScanOcr.backgroundTintList = btnBgColor
     }
 
     private fun bindMcpBridgeSection() {

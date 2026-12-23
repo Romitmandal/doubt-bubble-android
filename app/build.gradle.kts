@@ -11,8 +11,8 @@ android {
         applicationId = "com.romit.doubtbubble"
         minSdk = 26
         targetSdk = 34
-        versionCode = 28
-        versionName = "2.5.0"
+        versionCode = 29
+        versionName = "2.6.0"
     }
 
     signingConfigs {
@@ -60,4 +60,5 @@ dependencies {
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
     implementation("androidx.dynamicanimation:dynamicanimation:1.1.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 }

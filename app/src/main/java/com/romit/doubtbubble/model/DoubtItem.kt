@@ -22,7 +22,9 @@ data class DoubtItem(
     val isDirectVaultNote: Boolean = false,
     val tags: List<String> = emptyList(),
     val trashed: Boolean = false,
-    val trashedAt: Long? = null
+    val trashedAt: Long? = null,
+    val shortCode: String = "",
+    val ocrText: String = ""
 ) {
     val isEffectivelySolved: Boolean
         get() = isSolved || resolved
@@ -34,11 +36,46 @@ data class DoubtItem(
 
         const val MAX_TAGS = 6
         const val MAX_TAG_LENGTH = 20
+        const val MAX_OCR_LENGTH = 500
         val PRESET_TAGS = listOf("MCQ", "PYQ", "Hard", "Formula", "Silly Mistake", "Revise")
 
         private val TRAILING_TAG_REGEX = Regex("\\s*•\\s*(?:OR|DOUBT|NOTE)\\s*$", RegexOption.IGNORE_CASE)
         private val CAPTURE_LABEL_REGEX = Regex("^#\\d+\\b|\\s*•\\s*(?:OR|DOUBT)\\s*$", RegexOption.IGNORE_CASE)
+        private val SHORT_CODE_REGEX = Regex("^DB-(\\d+)$", RegexOption.IGNORE_CASE)
         private val WHITESPACE_REGEX = Regex("\\s+")
+        private val HORIZONTAL_WS_REGEX = Regex("[\\t ]+")
+        private val MULTI_NEWLINE_REGEX = Regex("\\n{2,}")
+
+        fun formatShortCode(number: Int): String =
+            "DB-${number.coerceAtLeast(1).toString().padStart(2, '0')}"
+
+        fun parseShortCodeNumber(code: String?): Int? {
+            if (code.isNullOrBlank()) return null
+            return SHORT_CODE_REGEX.find(code.trim())?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?.takeIf { it > 0 }
+        }
+
+        fun cleanOcrText(raw: String): String {
+            if (raw.isBlank()) return ""
+            val normalizedLines = raw
+                .replace("\r\n", "\n")
+                .replace('\r', '\n')
+                .lines()
+                .map { it.replace(HORIZONTAL_WS_REGEX, " ").trim() }
+                .filter { it.isNotEmpty() }
+            if (normalizedLines.isEmpty()) return ""
+            val joined = normalizedLines.joinToString("\n").replace(MULTI_NEWLINE_REGEX, "\n").trim()
+            if (joined.length <= MAX_OCR_LENGTH) return joined
+            val slice = joined.substring(0, MAX_OCR_LENGTH)
+            val lastNewline = slice.lastIndexOf('\n')
+            val lastSpace = slice.lastIndexOf(' ')
+            val cutAt = when {
+                lastNewline >= MAX_OCR_LENGTH - 80 -> lastNewline
+                lastSpace >= MAX_OCR_LENGTH - 40 -> lastSpace
+                else -> MAX_OCR_LENGTH
+            }
+            return slice.substring(0, cutAt).trimEnd()
+        }
 
         fun hasCategorySuffix(label: String): Boolean =
             TRAILING_TAG_REGEX.containsMatchIn(label)

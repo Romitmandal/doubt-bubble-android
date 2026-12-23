@@ -722,8 +722,10 @@ class McpHttpServer(
             if (searchQ != null) {
                 items = items.filter { item ->
                     val breadcrumb = vaultRepo.formatBreadcrumbPath(item.vaultSubjectId, item.vaultChapterId)
-                    item.title.lowercase(Locale.ROOT).contains(searchQ) ||
+                    item.shortCode.lowercase(Locale.ROOT).contains(searchQ) ||
+                        item.title.lowercase(Locale.ROOT).contains(searchQ) ||
                         item.content.lowercase(Locale.ROOT).contains(searchQ) ||
+                        item.ocrText.lowercase(Locale.ROOT).contains(searchQ) ||
                         item.subject.lowercase(Locale.ROOT).contains(searchQ) ||
                         item.questionLabel.orEmpty().lowercase(Locale.ROOT).contains(searchQ) ||
                         item.sessionLabel.lowercase(Locale.ROOT).contains(searchQ) ||
@@ -749,7 +751,7 @@ class McpHttpServer(
     }
 
     private fun handleGetItem(id: String): HttpResponse {
-        val item = doubtRepo.getDoubtById(id)
+        val item = doubtRepo.findDoubtByIdOrShortCode(id)
             ?: return errorResponse(404, "Not Found", "Item not found")
         return okResponse(
             JSONObject().apply {
@@ -913,7 +915,7 @@ class McpHttpServer(
         val rawFolderId = if (hasFolder) optNullableString(json, "folderId")?.trim() else null
 
         val updated = synchronized(RepoLock.LOCK) {
-            if (doubtRepo.getDoubtById(id) == null) {
+            if (doubtRepo.findDoubtByIdOrShortCode(id) == null) {
                 return errorResponse(404, "Not Found", "Item not found")
             }
 
@@ -992,8 +994,10 @@ class McpHttpServer(
         }
         return JSONObject().apply {
             put("id", item.id)
+            put("shortCode", item.shortCode)
             put("title", item.title)
             put("doubtText", item.content)
+            put("ocrText", item.ocrText)
             put("folderId", folderId ?: JSONObject.NULL)
             put("subjectId", if (item.isVaulted) item.vaultSubjectId ?: JSONObject.NULL else JSONObject.NULL)
             put("subject", item.subject)
@@ -1082,6 +1086,6 @@ class McpHttpServer(
         private const val SOCKET_TIMEOUT_MS = 10_000
         private const val MAX_HEADER_BYTES = 64 * 1024
         private const val MAX_BODY_BYTES = 5 * 1024 * 1024
-        private const val FALLBACK_VERSION = "2.5.0"
+        private const val FALLBACK_VERSION = "2.6.0"
     }
 }

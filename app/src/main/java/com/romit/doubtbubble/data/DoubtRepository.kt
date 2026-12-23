@@ -95,6 +95,7 @@ class DoubtRepository private constructor(context: Context) {
     private val appContext = context.applicationContext
     private val storageFile = File(appContext.filesDir, "doubts.json")
     private val capturesDir = File(appContext.filesDir, CAPTURES_DIR_NAME)
+    private val refPrefs = appContext.getSharedPreferences(REF_PREFS_NAME, Context.MODE_PRIVATE)
     private val lock = RepoLock.LOCK
     private val mainHandler = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
@@ -300,7 +301,8 @@ class DoubtRepository private constructor(context: Context) {
                 imagePath = null,
                 category = category,
                 questionLabel = null,
-                isSolved = false
+                isSolved = false,
+                shortCode = allocateShortCodeLocked()
             )
             doubts.add(item)
             saveToDiskLocked()
@@ -365,7 +367,8 @@ class DoubtRepository private constructor(context: Context) {
                 imagePath = imagePath,
                 category = category,
                 questionLabel = label,
-                isSolved = false
+                isSolved = false,
+                shortCode = allocateShortCodeLocked()
             )
             doubts.add(item)
             saveToDiskLocked()
@@ -526,11 +529,62 @@ class DoubtRepository private constructor(context: Context) {
         }
     }
 
+    fun findDoubtByIdOrShortCode(ref: String?): DoubtItem? {
+        if (ref.isNullOrBlank()) return null
+        synchronized(lock) {
+            val idx = resolveItemIndexLocked(ref)
+            return if (idx >= 0) doubts[idx] else null
+        }
+    }
+
+    fun getItemsMissingOcr(): List<DoubtItem> {
+        synchronized(lock) {
+            return doubts
+                .filter { !it.trashed && !it.imagePath.isNullOrBlank() && it.ocrText.isBlank() }
+                .sortedByDescending { it.createdAtMillis }
+        }
+    }
+
+    fun updateOcrText(id: String, rawOcrText: String): Boolean {
+        val cleaned = DoubtItem.cleanOcrText(rawOcrText)
+        var changed = false
+        synchronized(lock) {
+            val idx = doubts.indexOfFirst { it.id == id }
+            if (idx >= 0) {
+                val cur = doubts[idx]
+                if (cur.ocrText != cleaned) {
+                    doubts[idx] = cur.copy(ocrText = cleaned)
+                    saveToDiskLocked()
+                    changed = true
+                }
+            }
+        }
+        if (changed) notifyListeners()
+        return changed
+    }
+
+    private fun resolveItemIndexLocked(ref: String?): Int {
+        val clean = ref?.trim()?.takeIf { it.isNotEmpty() } ?: return -1
+        val exactIdx = doubts.indexOfFirst { it.id == clean }
+        if (exactIdx >= 0) return exactIdx
+        return doubts.indexOfFirst {
+            it.shortCode.isNotBlank() && it.shortCode.equals(clean, ignoreCase = true)
+        }
+    }
+
+    private fun allocateShortCodeLocked(): String {
+        val stored = refPrefs.getInt(KEY_NEXT_SHORT_CODE, 1).coerceAtLeast(1)
+        val maxExisting = doubts.mapNotNull { DoubtItem.parseShortCodeNumber(it.shortCode) }.maxOrNull() ?: 0
+        val nextNum = maxOf(stored, maxExisting + 1)
+        refPrefs.edit().putInt(KEY_NEXT_SHORT_CODE, nextNum + 1).commit()
+        return DoubtItem.formatShortCode(nextNum)
+    }
+
     fun softDeleteDoubt(id: String): DoubtItem? {
         var result: DoubtItem? = null
         var changed = false
         synchronized(lock) {
-            val idx = doubts.indexOfFirst { it.id == id }
+            val idx = resolveItemIndexLocked(id)
             if (idx >= 0) {
                 val cur = doubts[idx]
                 if (!cur.trashed) {
@@ -555,7 +609,7 @@ class DoubtRepository private constructor(context: Context) {
         var result: DoubtItem? = null
         var changed = false
         synchronized(lock) {
-            val idx = doubts.indexOfFirst { it.id == id }
+            val idx = resolveItemIndexLocked(id)
             if (idx >= 0) {
                 val cur = doubts[idx]
                 if (cur.trashed || cur.trashedAt != null) {
@@ -635,7 +689,8 @@ class DoubtRepository private constructor(context: Context) {
                 isDirectVaultNote = isVaulted,
                 tags = cleanTags,
                 trashed = false,
-                trashedAt = null
+                trashedAt = null,
+                shortCode = allocateShortCodeLocked()
             )
             doubts.add(created)
             saveToDiskLocked()
@@ -659,7 +714,7 @@ class DoubtRepository private constructor(context: Context) {
         var result: DoubtItem? = null
         var changed = false
         synchronized(lock) {
-            val idx = doubts.indexOfFirst { it.id == id }
+            val idx = resolveItemIndexLocked(id)
             if (idx < 0) return null
             val cur = doubts[idx]
 
@@ -744,18 +799,20 @@ class DoubtRepository private constructor(context: Context) {
         targetChapterId: String?
     ): MoveItemsResult {
         if (ids.isEmpty()) return MoveItemsResult(0, emptyList())
-        val uniqueIds = ids.filter { it.isNotBlank() }.distinct()
-        val idSet = uniqueIds.toSet()
+        val uniqueRefs = ids.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         val cleanSub = targetSubjectId?.takeIf { it.isNotBlank() }
         val cleanCh = if (cleanSub != null) targetChapterId?.takeIf { it.isNotBlank() } else null
         var moved = 0
-        val foundIds = mutableSetOf<String>()
+        val foundRefs = mutableSetOf<String>()
+        val movedIndices = mutableSetOf<Int>()
 
         synchronized(lock) {
-            for (i in doubts.indices) {
-                val cur = doubts[i]
-                if (!idSet.contains(cur.id)) continue
-                foundIds.add(cur.id)
+            for (ref in uniqueRefs) {
+                val idx = resolveItemIndexLocked(ref)
+                if (idx < 0) continue
+                foundRefs.add(ref)
+                if (!movedIndices.add(idx)) continue
+                val cur = doubts[idx]
                 val next = if (cleanSub == null) {
                     cur.copy(
                         vaultSubjectId = null,
@@ -771,7 +828,7 @@ class DoubtRepository private constructor(context: Context) {
                     )
                 }
                 if (next != cur) {
-                    doubts[i] = next
+                    doubts[idx] = next
                     moved++
                 }
             }
@@ -780,7 +837,7 @@ class DoubtRepository private constructor(context: Context) {
             }
         }
         if (moved > 0) notifyListeners()
-        val missing = uniqueIds.filterNot { it in foundIds }
+        val missing = uniqueRefs.filterNot { it in foundRefs }
         return MoveItemsResult(movedCount = moved, missingIds = missing)
     }
 
@@ -1173,7 +1230,8 @@ class DoubtRepository private constructor(context: Context) {
                 vaultSubjectId = subjectId,
                 vaultChapterId = cleanChapter,
                 isVaulted = true,
-                isDirectVaultNote = true
+                isDirectVaultNote = true,
+                shortCode = allocateShortCodeLocked()
             )
             doubts.add(item)
             saveToDiskLocked()
@@ -1248,7 +1306,8 @@ class DoubtRepository private constructor(context: Context) {
                 category = category,
                 questionLabel = finalQuestionLabel,
                 isSolved = isSolved,
-                tags = cleanTags
+                tags = cleanTags,
+                shortCode = allocateShortCodeLocked()
             )
             doubts.add(item)
             saveToDiskLocked()
@@ -1357,7 +1416,8 @@ class DoubtRepository private constructor(context: Context) {
                     vaultChapterId = chapterId,
                     isVaulted = true,
                     isDirectVaultNote = true,
-                    tags = cleanTags
+                    tags = cleanTags,
+                    shortCode = allocateShortCodeLocked()
                 )
                 doubts.add(item)
                 results.add(AddResult(item = item, wasAutoNamed = wasAutoNamed, dayDoubtNumber = nextNum))
@@ -1413,7 +1473,8 @@ class DoubtRepository private constructor(context: Context) {
                     category = category,
                     questionLabel = finalTitle,
                     isSolved = false,
-                    tags = cleanTags
+                    tags = cleanTags,
+                    shortCode = allocateShortCodeLocked()
                 )
                 doubts.add(item)
                 results.add(AddResult(item = item, wasAutoNamed = true, dayDoubtNumber = nextNum))
@@ -1977,6 +2038,9 @@ class DoubtRepository private constructor(context: Context) {
 
         synchronized(lock) {
             val existingIds = doubts.map { it.id }.toMutableSet()
+            val existingCodes = doubts
+                .mapNotNull { it.shortCode.trim().takeIf(String::isNotEmpty)?.lowercase(Locale.ROOT) }
+                .toMutableSet()
             for (item in parsedItems) {
                 if (!existingIds.add(item.id)) {
                     skippedDuplicates++
@@ -1991,7 +2055,24 @@ class DoubtRepository private constructor(context: Context) {
                     importedSubs += addedSub
                     importedChs += addedCh
                 }
-                doubts.add(item)
+                val candidateCode = item.shortCode.trim()
+                val finalItem = if (candidateCode.isBlank() ||
+                    !existingCodes.add(candidateCode.lowercase(Locale.ROOT))
+                ) {
+                    val fresh = allocateShortCodeLocked()
+                    existingCodes.add(fresh.lowercase(Locale.ROOT))
+                    item.copy(shortCode = fresh)
+                } else {
+                    val parsedNum = DoubtItem.parseShortCodeNumber(candidateCode)
+                    if (parsedNum != null) {
+                        val stored = refPrefs.getInt(KEY_NEXT_SHORT_CODE, 1)
+                        if (parsedNum >= stored) {
+                            refPrefs.edit().putInt(KEY_NEXT_SHORT_CODE, parsedNum + 1).commit()
+                        }
+                    }
+                    item
+                }
+                doubts.add(finalItem)
                 importedDoubts++
             }
             if (importedDoubts > 0) {
@@ -2240,11 +2321,43 @@ class DoubtRepository private constructor(context: Context) {
                     val obj = arr.optJSONObject(i) ?: continue
                     doubts.add(parseDoubtJson(obj, validateLocalImageExists = false))
                 }
+                backfillMissingShortCodesLocked()
             } catch (e: Exception) {
                 lastLoadError = e.message ?: "Could not read doubts.json"
                 loadFailedOnExistingData = true
                 Log.e(TAG, "Failed to load doubts.json; preserving existing file on disk", e)
             }
+        }
+    }
+
+    private fun backfillMissingShortCodesLocked() {
+        if (doubts.isEmpty()) return
+        val maxExisting = doubts.mapNotNull { DoubtItem.parseShortCodeNumber(it.shortCode) }.maxOrNull() ?: 0
+        val storedCounter = refPrefs.getInt(KEY_NEXT_SHORT_CODE, 1).coerceAtLeast(1)
+        var nextNum = maxOf(storedCounter, maxExisting + 1)
+
+        val seenCodes = mutableSetOf<String>()
+        val orderedIndices = doubts.indices.sortedBy { doubts[it].createdAtMillis }
+        var changed = false
+
+        for (idx in orderedIndices) {
+            val item = doubts[idx]
+            val existingCode = item.shortCode.trim()
+            val key = existingCode.lowercase(Locale.ROOT)
+            if (existingCode.isNotEmpty() && seenCodes.add(key)) {
+                continue
+            }
+            val assigned = DoubtItem.formatShortCode(nextNum++)
+            seenCodes.add(assigned.lowercase(Locale.ROOT))
+            doubts[idx] = item.copy(shortCode = assigned)
+            changed = true
+        }
+
+        if (nextNum != storedCounter) {
+            refPrefs.edit().putInt(KEY_NEXT_SHORT_CODE, nextNum).commit()
+        }
+        if (changed) {
+            saveToDiskLocked()
         }
     }
 
@@ -2320,6 +2433,16 @@ class DoubtRepository private constructor(context: Context) {
         } else {
             null
         }
+        val shortCode = if (obj.has("shortCode") && !obj.isNull("shortCode")) {
+            obj.optString("shortCode", "").trim()
+        } else {
+            ""
+        }
+        val ocrText = if (obj.has("ocrText") && !obj.isNull("ocrText")) {
+            DoubtItem.cleanOcrText(obj.optString("ocrText", ""))
+        } else {
+            ""
+        }
 
         return DoubtItem(
             id = obj.optString("id").takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
@@ -2343,7 +2466,9 @@ class DoubtRepository private constructor(context: Context) {
             isDirectVaultNote = isDirectVaultNote,
             tags = loadedTags,
             trashed = trashed,
-            trashedAt = trashedAt
+            trashedAt = trashedAt,
+            shortCode = shortCode,
+            ocrText = ocrText
         )
     }
 
@@ -2388,6 +2513,8 @@ class DoubtRepository private constructor(context: Context) {
                 if (item.trashed && item.trashedAt != null && item.trashedAt > 0L) {
                     put("trashedAt", item.trashedAt)
                 }
+                if (item.shortCode.isNotBlank()) put("shortCode", item.shortCode)
+                if (item.ocrText.isNotBlank()) put("ocrText", item.ocrText)
             }
             arr.put(obj)
         }
@@ -2432,6 +2559,8 @@ class DoubtRepository private constructor(context: Context) {
     companion object {
         private const val TAG = "DoubtRepository"
         const val CAPTURES_DIR_NAME = "doubt_captures"
+        private const val REF_PREFS_NAME = "doubt_bubble_ref_prefs"
+        private const val KEY_NEXT_SHORT_CODE = "next_short_code_number"
 
         @Volatile
         private var instance: DoubtRepository? = null

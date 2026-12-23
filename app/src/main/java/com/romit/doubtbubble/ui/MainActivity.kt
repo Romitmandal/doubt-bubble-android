@@ -61,6 +61,7 @@ import com.romit.doubtbubble.databinding.DialogRenameSessionBinding
 import com.romit.doubtbubble.model.DoubtItem
 import com.romit.doubtbubble.model.VaultChapter
 import com.romit.doubtbubble.model.VaultSubject
+import com.romit.doubtbubble.service.OcrHelper
 import com.romit.doubtbubble.service.OverlayService
 import java.io.File
 import java.io.FileInputStream
@@ -2094,9 +2095,11 @@ class MainActivity : AppCompatActivity() {
         if (rawQuery.isBlank()) return true
         val q = rawQuery.lowercase()
         val vaultBreadcrumb = vaultRepo.formatBreadcrumbPath(item.vaultSubjectId, item.vaultChapterId)
-        return item.title.lowercase().contains(q) ||
+        return item.shortCode.lowercase().contains(q) ||
+            item.title.lowercase().contains(q) ||
             item.questionLabel.orEmpty().lowercase().contains(q) ||
             item.content.lowercase().contains(q) ||
+            item.ocrText.lowercase().contains(q) ||
             item.subject.lowercase().contains(q) ||
             item.sessionLabel.lowercase().contains(q) ||
             item.tags.any { it.lowercase().contains(q) } ||
@@ -2969,6 +2972,7 @@ class MainActivity : AppCompatActivity() {
                         tags = emptyList()
                     )
                 }
+                OcrHelper.scanItemAsync(this, added.item.id, savedPath)
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
                         val dest = if (target is PendingImageTarget.VaultTarget) {
@@ -3044,7 +3048,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 if (savedPaths.isNotEmpty()) {
-                    when (target) {
+                    val addedResults = when (target) {
                         is PendingImageTarget.SessionTarget -> repository.addSessionImagesBatch(
                             imagePaths = savedPaths,
                             category = DoubtItem.CATEGORY_DOUBT,
@@ -3064,6 +3068,10 @@ class MainActivity : AppCompatActivity() {
                             tags = tags
                         )
                     }
+                    OcrHelper.scanItemsAsync(
+                        this,
+                        addedResults.mapNotNull { res -> res.item.imagePath?.let { res.item.id to it } }
+                    )
                 }
 
                 runOnUiThread {

@@ -1073,6 +1073,7 @@ class OverlayService : Service() {
                             sessionNamePrefix = prefix,
                             captureGroup = captureGroup
                         )
+                        OcrHelper.scanItemAsync(this, addResult.item.id, result.filePath)
                         if (openVaultPickerAfter) {
                             launchVaultPickerActivity(addResult.item.id)
                         } else {

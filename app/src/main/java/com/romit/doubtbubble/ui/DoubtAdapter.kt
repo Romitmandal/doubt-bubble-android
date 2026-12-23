@@ -503,6 +503,13 @@ class DoubtAdapter(
 
             binding.tvDoubtTitle.text = displayLabel
 
+            if (item.shortCode.isNotBlank()) {
+                binding.tvShortCodeBadge.visibility = View.VISIBLE
+                binding.tvShortCodeBadge.text = item.shortCode
+            } else {
+                binding.tvShortCodeBadge.visibility = View.GONE
+            }
+
             when (item.category) {
                 DoubtItem.CATEGORY_SKIPPED_OR -> {
                     binding.tvCategoryBadge.visibility = View.VISIBLE
