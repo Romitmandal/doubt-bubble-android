@@ -120,16 +120,26 @@ class DoubtRepository private constructor(context: Context) {
     }
 
     fun peekNextDoubtNumberForToday(): Int {
-        val today = LocalDate.now().toString()
-        synchronized(lock) {
-            return computeNextNumberForDateLocked(today)
-        }
+        val group = SessionPrefs.getInstance(appContext).resolveCaptureGroup()
+        return peekNextDoubtNumberForSession(group.sessionId)
     }
 
     fun peekNextCaptureNumberForToday(): Int {
-        val today = LocalDate.now().toString()
+        val group = SessionPrefs.getInstance(appContext).resolveCaptureGroup()
+        return peekNextCaptureNumberForSession(group.sessionId)
+    }
+
+    fun peekNextDoubtNumberForSession(sessionId: String?, dateIso: String = LocalDate.now().toString()): Int {
+        val cleanSid = sessionId?.takeIf { it.isNotBlank() }
         synchronized(lock) {
-            return computeNextCaptureNumberForDateLocked(today)
+            return computeNextNumberForSessionLocked(dateIso, cleanSid)
+        }
+    }
+
+    fun peekNextCaptureNumberForSession(sessionId: String?, dateIso: String = LocalDate.now().toString()): Int {
+        val cleanSid = sessionId?.takeIf { it.isNotBlank() }
+        synchronized(lock) {
+            return computeNextCaptureNumberForSessionLocked(dateIso, cleanSid)
         }
     }
 
@@ -269,8 +279,9 @@ class DoubtRepository private constructor(context: Context) {
             SessionPrefs.getInstance(appContext).resolveCaptureGroup()
         }
 
+        val resolvedSid = resolvedGroup.sessionId?.takeIf { it.isNotBlank() }
         synchronized(lock) {
-            val nextNum = computeNextNumberForDateLocked(today)
+            val nextNum = computeNextNumberForSessionLocked(today, resolvedSid)
             val wasAutoNamed = trimmedTitle.isEmpty()
             val finalTitle = if (wasAutoNamed) "Doubt $nextNum" else trimmedTitle
             val item = DoubtItem(
@@ -281,7 +292,7 @@ class DoubtRepository private constructor(context: Context) {
                 dateIso = today,
                 createdAtMillis = System.currentTimeMillis(),
                 resolved = false,
-                sessionId = resolvedGroup.sessionId?.takeIf { it.isNotBlank() },
+                sessionId = resolvedSid,
                 sessionLabel = resolvedGroup.sessionLabel.trim(),
                 sessionStartMillis = resolvedGroup.startMillis?.takeIf { it > 0L },
                 sessionEndMillis = resolvedGroup.endMillis?.takeIf { it > 0L },
@@ -294,6 +305,7 @@ class DoubtRepository private constructor(context: Context) {
             saveToDiskLocked()
             result = AddResult(item = item, wasAutoNamed = wasAutoNamed, dayDoubtNumber = nextNum)
         }
+        SessionPrefs.getInstance(appContext).recordActiveSessionDoubtNumber(resolvedSid, result.dayDoubtNumber)
 
         notifyListeners()
         return result
@@ -328,8 +340,9 @@ class DoubtRepository private constructor(context: Context) {
             SessionPrefs.getInstance(appContext).resolveCaptureGroup()
         }
 
+        val resolvedSid = resolvedGroup.sessionId?.takeIf { it.isNotBlank() }
         synchronized(lock) {
-            val nextNum = computeNextCaptureNumberForDateLocked(today)
+            val nextNum = computeNextCaptureNumberForSessionLocked(today, resolvedSid)
             val padded = nextNum.toString().padStart(2, '0')
             val label = if (cleanPrefix.isNotBlank()) {
                 "$cleanPrefix • #$padded • $tagShort"
@@ -344,7 +357,7 @@ class DoubtRepository private constructor(context: Context) {
                 dateIso = today,
                 createdAtMillis = System.currentTimeMillis(),
                 resolved = false,
-                sessionId = resolvedGroup.sessionId?.takeIf { it.isNotBlank() },
+                sessionId = resolvedSid,
                 sessionLabel = resolvedGroup.sessionLabel.trim(),
                 sessionStartMillis = resolvedGroup.startMillis?.takeIf { it > 0L },
                 sessionEndMillis = resolvedGroup.endMillis?.takeIf { it > 0L },
@@ -357,6 +370,7 @@ class DoubtRepository private constructor(context: Context) {
             saveToDiskLocked()
             result = AddResult(item = item, wasAutoNamed = true, dayDoubtNumber = nextNum)
         }
+        SessionPrefs.getInstance(appContext).recordActiveSessionDoubtNumber(resolvedSid, result.dayDoubtNumber)
 
         notifyListeners()
         return result
@@ -915,9 +929,9 @@ class DoubtRepository private constructor(context: Context) {
 
         synchronized(lock) {
             val nextNum = if (cleanImage != null) {
-                computeNextCaptureNumberForDateLocked(cleanDateIso)
+                computeNextCaptureNumberForSessionLocked(cleanDateIso, cleanSid)
             } else {
-                computeNextNumberForDateLocked(cleanDateIso)
+                computeNextNumberForSessionLocked(cleanDateIso, cleanSid)
             }
             val wasAutoNamed = trimmedTitle.isEmpty()
             val finalTitle = if (wasAutoNamed) {
@@ -1094,7 +1108,7 @@ class DoubtRepository private constructor(context: Context) {
         val baseTime = System.currentTimeMillis()
         synchronized(lock) {
             imagePaths.forEachIndexed { idx, imagePath ->
-                val nextNum = computeNextCaptureNumberForDateLocked(cleanDateIso)
+                val nextNum = computeNextCaptureNumberForSessionLocked(cleanDateIso, cleanSid)
                 val padded = nextNum.toString().padStart(2, '0')
                 val finalTitle = when (category) {
                     DoubtItem.CATEGORY_SKIPPED_OR -> "#$padded • OR"
@@ -1870,6 +1884,36 @@ class DoubtRepository private constructor(context: Context) {
             }
         }
         return sb.toString().trimEnd()
+    }
+
+    private fun computeNextNumberForSessionLocked(dateIso: String, sessionId: String?): Int {
+        val cleanSid = sessionId?.takeIf { it.isNotBlank() }
+        val sessionItems = doubts.filter {
+            !(it.isDirectVaultNote && it.isVaulted) &&
+                matchesSessionLocked(it, cleanSid) &&
+                (cleanSid != null || effectiveDateIso(it) == dateIso)
+        }
+        val regex = Regex("^Doubt\\s+(\\d+)$", RegexOption.IGNORE_CASE)
+        val maxExplicit = sessionItems.mapNotNull { item ->
+            regex.find(item.title.trim())?.groupValues?.getOrNull(1)?.toIntOrNull()
+        }.maxOrNull() ?: 0
+        return maxOf(sessionItems.size, maxExplicit) + 1
+    }
+
+    private fun computeNextCaptureNumberForSessionLocked(dateIso: String, sessionId: String?): Int {
+        val cleanSid = sessionId?.takeIf { it.isNotBlank() }
+        val sessionCaptures = doubts.filter {
+            !(it.isDirectVaultNote && it.isVaulted) &&
+                !it.imagePath.isNullOrBlank() &&
+                matchesSessionLocked(it, cleanSid) &&
+                (cleanSid != null || effectiveDateIso(it) == dateIso)
+        }
+        val regex = Regex("#(\\d+)")
+        val maxExplicit = sessionCaptures.mapNotNull { item ->
+            val src = item.questionLabel ?: item.title
+            regex.find(src)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        }.maxOrNull() ?: 0
+        return maxOf(sessionCaptures.size, maxExplicit) + 1
     }
 
     private fun computeNextNumberForDateLocked(dateIso: String): Int {

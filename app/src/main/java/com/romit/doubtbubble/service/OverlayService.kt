@@ -1042,7 +1042,7 @@ class OverlayService : Service() {
         // otherwise an hourly Quick Captures bucket is used.
         val captureGroup = sessionPrefs.resolveCaptureGroup()
         val prefix = captureGroup.itemPrefix
-        val seqNum = repository.peekNextCaptureNumberForToday()
+        val seqNum = repository.peekNextCaptureNumberForSession(captureGroup.sessionId)
 
         screenCaptureHelper.captureScreenshot(
             categoryTag = category,
@@ -1439,6 +1439,12 @@ class OverlayService : Service() {
         }
     }
 
+    private fun updateCardTitleHint() {
+        val group = sessionPrefs.resolveCaptureGroup()
+        val nextNum = repository.peekNextDoubtNumberForSession(group.sessionId)
+        cardBinding.etTitle.hint = "Title (optional, auto Doubt $nextNum)"
+    }
+
     private fun renderSessionStrip() {
         val active = sessionPrefs.getActiveSession()
         cardBinding.tvSessionStripText.text = sessionPrefs.formatStripSummary(active)
@@ -1449,6 +1455,7 @@ class OverlayService : Service() {
             cardBinding.btnSessionReset.visibility = View.GONE
             cardBinding.btnSessionEdit.text = "+ Set Time"
         }
+        updateCardTitleHint()
     }
 
     private fun setupCardImeAndBackSync() {
@@ -1569,10 +1576,7 @@ class OverlayService : Service() {
         }
         hideCloseTarget()
 
-        val nextNum = repository.peekNextDoubtNumberForToday()
-        cardBinding.etTitle.hint = "Title (optional, auto Doubt $nextNum)"
-
-        // Handle non-nagging session prompt logic
+        // Handle non-nagging session prompt logic first so title hint reflects the active session
         when (sessionPrefs.resolvePromptOnFloatingOpen()) {
             SessionPrefs.OpenPromptBehavior.AUTO_30M -> {
                 val s = sessionPrefs.startQuickSession(30)
@@ -1617,8 +1621,6 @@ class OverlayService : Service() {
 
     private fun showExpandedCardDirect() {
         clearPendingFocusListener()
-        val nextNum = repository.peekNextDoubtNumberForToday()
-        cardBinding.etTitle.hint = "Title (optional, auto Doubt $nextNum)"
         cardBinding.layoutQuickPrompt.visibility = View.GONE
         renderSessionStrip()
 

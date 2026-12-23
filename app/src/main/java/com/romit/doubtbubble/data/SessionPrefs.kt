@@ -161,6 +161,21 @@ class SessionPrefs private constructor(context: Context) {
             prefs.edit().putBoolean(KEY_SUPPRESSED, value).apply()
         }
 
+    val activeSessionDoubtCount: Int
+        get() = prefs.getInt(KEY_ACTIVE_SESSION_DOUBT_COUNT, 0)
+
+    fun resetActiveSessionDoubtCount() {
+        prefs.edit().putInt(KEY_ACTIVE_SESSION_DOUBT_COUNT, 0).apply()
+    }
+
+    fun recordActiveSessionDoubtNumber(sessionId: String?, number: Int) {
+        val cleanSid = sessionId?.takeIf { it.isNotBlank() } ?: return
+        val activeId = prefs.getString(KEY_ACTIVE_ID, null) ?: return
+        if (activeId == cleanSid) {
+            prefs.edit().putInt(KEY_ACTIVE_SESSION_DOUBT_COUNT, number.coerceAtLeast(0)).apply()
+        }
+    }
+
     // --- Session State ---
 
     fun getActiveSession(nowMillis: Long = System.currentTimeMillis()): ActiveSession? {
@@ -308,13 +323,18 @@ class SessionPrefs private constructor(context: Context) {
     }
 
     private fun saveSession(session: ActiveSession) {
-        prefs.edit()
+        val previousId = prefs.getString(KEY_ACTIVE_ID, null)
+        val editor = prefs.edit()
             .putString(KEY_ACTIVE_ID, session.id)
             .putLong(KEY_ACTIVE_START, session.startMillis)
             .putLong(KEY_ACTIVE_END, session.endMillis)
             .putString(KEY_ACTIVE_LABEL, session.label)
             .putBoolean(KEY_SUPPRESSED, false)
-            .apply()
+        // Strictly reset per-session counter whenever a new session ID starts
+        if (previousId != session.id) {
+            editor.putInt(KEY_ACTIVE_SESSION_DOUBT_COUNT, 0)
+        }
+        editor.apply()
         notifyListeners()
     }
 
@@ -324,6 +344,7 @@ class SessionPrefs private constructor(context: Context) {
             .remove(KEY_ACTIVE_START)
             .remove(KEY_ACTIVE_END)
             .remove(KEY_ACTIVE_LABEL)
+            .putInt(KEY_ACTIVE_SESSION_DOUBT_COUNT, 0)
         if (clearSuppression) {
             editor.putBoolean(KEY_SUPPRESSED, false)
         }
@@ -344,6 +365,7 @@ class SessionPrefs private constructor(context: Context) {
         private const val KEY_ACTIVE_START = "active_session_start"
         private const val KEY_ACTIVE_END = "active_session_end"
         private const val KEY_ACTIVE_LABEL = "active_session_label"
+        private const val KEY_ACTIVE_SESSION_DOUBT_COUNT = "active_session_doubt_count"
         private const val KEY_SUPPRESSED = "suppressed_for_current_run"
         const val QUICK_SECTION_ID_PREFIX = "quick:"
         const val CUSTOM_SECTION_ID_PREFIX = "custom:"
