@@ -3183,7 +3183,9 @@ class MainActivity : AppCompatActivity() {
                 }
                 out.flush()
             }
-            if (!tmpFile.exists() || tmpFile.length() <= 0L) {
+            val checkBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(tmpFile.absolutePath, checkBounds)
+            if (!tmpFile.exists() || tmpFile.length() <= 0L || checkBounds.outWidth <= 0 || checkBounds.outHeight <= 0) {
                 tmpFile.delete()
                 return null
             }
@@ -3202,7 +3204,7 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
         return try {
             val source = ImageDecoder.createSource(contentResolver, uri)
-            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            val decoded = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
                 val srcW = info.size.width
@@ -3214,6 +3216,13 @@ class MainActivity : AppCompatActivity() {
                     val dstH = (srcH * scale).toInt().coerceAtLeast(1)
                     decoder.setTargetSize(dstW, dstH)
                 }
+            }
+            if (isAllZeroTransparent(decoded)) {
+                Log.w(TAG, "ImageDecoder returned empty transparent bitmap, falling back to BitmapFactory for $uri")
+                if (!decoded.isRecycled) decoded.recycle()
+                null
+            } else {
+                decoded
             }
         } catch (t: Throwable) {
             Log.w(TAG, "ImageDecoder failed, falling back to BitmapFactory for $uri", t)
@@ -3261,6 +3270,22 @@ class MainActivity : AppCompatActivity() {
         }
         val rawDecoded = bitmap ?: return null
         return applyExifOrientation(rawDecoded, exifOrientation)
+    }
+
+    private fun isAllZeroTransparent(bitmap: Bitmap): Boolean {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return true
+        val w = bitmap.width
+        val h = bitmap.height
+        val sampleRows = minOf(16, h)
+        val rowPixels = IntArray(w)
+        for (i in 0 until sampleRows) {
+            val y = if (sampleRows == 1) 0 else ((h - 1) * i) / (sampleRows - 1)
+            bitmap.getPixels(rowPixels, 0, w, 0, y, w, 1)
+            for (px in rowPixels) {
+                if (px != 0) return false
+            }
+        }
+        return true
     }
 
     /**

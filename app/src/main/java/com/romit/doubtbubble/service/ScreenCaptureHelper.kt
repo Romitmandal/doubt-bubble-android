@@ -3,9 +3,10 @@ package com.romit.doubtbubble.service
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
@@ -62,6 +63,15 @@ class ScreenCaptureHelper(
     @Volatile
     private var isCapturing: Boolean = false
 
+    @Volatile
+    private var isCapturedContentVisible: Boolean = true
+
+    @Volatile
+    private var lastSurfaceResetMs: Long = 0L
+
+    @Volatile
+    private var hasContentResizeOverride: Boolean = false
+
     private var activeCancelDeliver: ((CaptureResult) -> Unit)? = null
 
     fun setProjection(resultCode: Int, data: Intent): Boolean {
@@ -79,11 +89,28 @@ class ScreenCaptureHelper(
                         }
                     }
                 }
+
+                override fun onCapturedContentResize(width: Int, height: Int) {
+                    mainHandler.post {
+                        if (mediaProjection === projection && width >= 2 && height >= 2) {
+                            hasContentResizeOverride = true
+                            Log.i(TAG, "Captured content resized to ${width}x${height}")
+                            resizeCaptureSurface(width, height, queryDisplaySize().third)
+                        }
+                    }
+                }
+
+                override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
+                    isCapturedContentVisible = isVisible
+                    Log.i(TAG, "Captured content visibility changed: isVisible=$isVisible")
+                }
             }
 
             // Required on Android 14+ BEFORE createVirtualDisplay()
             projection.registerCallback(callback, mainHandler)
 
+            isCapturedContentVisible = true
+            hasContentResizeOverride = false
             val (w, h, dpi) = queryDisplaySize()
             val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, MAX_IMAGE_READER_BUFFERS)
             val display = projection.createVirtualDisplay(
@@ -104,7 +131,9 @@ class ScreenCaptureHelper(
             currentWidth = w
             currentHeight = h
             currentDensityDpi = dpi
+            lastSurfaceResetMs = System.currentTimeMillis()
             isReady = true
+            Log.i(TAG, "VirtualDisplay ready: ${w}x${h} @ ${dpi}dpi")
             true
         } catch (_: Exception) {
             release()
@@ -113,22 +142,33 @@ class ScreenCaptureHelper(
     }
 
     fun updateDisplaySize() {
+        if (!isReady || isCapturing || hasContentResizeOverride) return
+        val (w, h, dpi) = queryDisplaySize()
+        resizeCaptureSurface(w, h, dpi)
+    }
+
+    private fun resizeCaptureSurface(rawW: Int, rawH: Int, dpi: Int) {
         if (!isReady || isCapturing) return
         val display = virtualDisplay ?: return
-        val (w, h, dpi) = queryDisplaySize()
-        if (w == currentWidth && h == currentHeight && dpi == currentDensityDpi) return
+        val w = (rawW.coerceAtLeast(2) / 2) * 2
+        val h = (rawH.coerceAtLeast(2) / 2) * 2
+        val safeDpi = dpi.coerceAtLeast(1)
+        if (w == currentWidth && h == currentHeight && safeDpi == currentDensityDpi) return
 
         val oldReader = imageReader
         try {
             val newReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, MAX_IMAGE_READER_BUFFERS)
-            display.resize(w, h, dpi)
+            display.resize(w, h, safeDpi)
             display.setSurface(newReader.surface)
             imageReader = newReader
             currentWidth = w
             currentHeight = h
-            currentDensityDpi = dpi
+            currentDensityDpi = safeDpi
+            lastSurfaceResetMs = System.currentTimeMillis()
             oldReader?.close()
-        } catch (_: Exception) {
+            Log.i(TAG, "Resized capture surface: ${w}x${h} @ ${safeDpi}dpi")
+        } catch (t: Exception) {
+            Log.w(TAG, "Failed to resize capture surface", t)
             release()
             onProjectionStopped()
         }
@@ -187,11 +227,19 @@ class ScreenCaptureHelper(
         } catch (_: Exception) {
         }
 
-        val deadlineMs = System.currentTimeMillis() + HIDE_DELAY_MS + MAX_WAIT_MS
+        val now = System.currentTimeMillis()
+        val waitMs = if (now - lastSurfaceResetMs < RECENT_SURFACE_RESET_WINDOW_MS) {
+            MAX_WAIT_AFTER_RESIZE_MS
+        } else {
+            MAX_WAIT_MS
+        }
+        val deadlineMs = now + HIDE_DELAY_MS + waitMs
         var sawOnlyBlankFrames = false
+        var attemptCount = 0
 
         val attemptAcquire = object : Runnable {
             override fun run() {
+                attemptCount++
                 val activeReader = imageReader
                 if (!isReady || activeReader == null) {
                     deliver(CaptureResult.Error("Screen capture stopped", needsPermission = true))
@@ -201,6 +249,7 @@ class ScreenCaptureHelper(
                 var oomOccurred = false
                 var acquiredFrame = false
                 var frameWasBlank = false
+                var frameStats: FrameStats? = null
                 val bitmap = try {
                     val image = activeReader.acquireLatestImage()
                     if (image != null) {
@@ -209,7 +258,18 @@ class ScreenCaptureHelper(
                             val raw = imageToBitmap(image)
                             if (raw != null) {
                                 val software = ensureSoftwareArgb8888(raw)
-                                if (isFrameBlankOrBlack(software)) {
+                                val stats = analyzeFrame(software)
+                                frameStats = stats
+                                if (attemptCount == 1 || !stats.isBlank) {
+                                    Log.i(
+                                        TAG,
+                                        "Frame #$attemptCount: ${software.width}x${software.height} " +
+                                            "fmt=${image.format} crop=${image.cropRect} " +
+                                            "nonBlack=${stats.nonBlackSamples}/${stats.totalSamples} " +
+                                            "maxRgb=${stats.maxChannel} visible=$isCapturedContentVisible"
+                                    )
+                                }
+                                if (stats.isBlank) {
                                     frameWasBlank = true
                                     if (!software.isRecycled) software.recycle()
                                     null
@@ -246,10 +306,22 @@ class ScreenCaptureHelper(
                         restoreUi()
                         saveBitmapAsync(bitmap, categoryTag, filePrefix, sequenceNumber, deliver)
                     }
+                    !isCapturedContentVisible && sawOnlyBlankFrames && System.currentTimeMillis() >= now + HIDE_DELAY_MS + 350L -> {
+                        deliver(
+                            CaptureResult.Error(
+                                "Screen content is hidden or protected (FLAG_SECURE). Retry or import an image instead."
+                            )
+                        )
+                    }
                     System.currentTimeMillis() < deadlineMs -> {
                         mainHandler.postDelayed(this, RETRY_INTERVAL_MS)
                     }
-                    sawOnlyBlankFrames -> {
+                    sawOnlyBlankFrames || !isCapturedContentVisible -> {
+                        Log.w(
+                            TAG,
+                            "Aborted black/protected capture after $attemptCount attempts: " +
+                                "visible=$isCapturedContentVisible lastStats=$frameStats"
+                        )
                         deliver(
                             CaptureResult.Error(
                                 "Cannot capture black or protected screen (FLAG_SECURE). Retry or import an image instead."
@@ -257,6 +329,7 @@ class ScreenCaptureHelper(
                         )
                     }
                     else -> {
+                        Log.w(TAG, "No screen frame received after $attemptCount attempts")
                         deliver(CaptureResult.Error("No screen frame received — try again"))
                     }
                 }
@@ -275,13 +348,17 @@ class ScreenCaptureHelper(
         val height = image.height
         if (width <= 0 || height <= 0 || pixelStride <= 0 || rowStride <= 0) return null
 
+        if (image.format != PixelFormat.RGBA_8888 && image.format != PixelFormat.RGBX_8888) {
+            Log.w(TAG, "Unexpected ImageReader format=${image.format} (${width}x${height})")
+        }
+
         buffer.rewind()
         val rowBytes = width * pixelStride
         val rowPadding = (rowStride - rowBytes).coerceAtLeast(0)
         val rawWidth = width + rowPadding / pixelStride
         val requiredFullBytes = rawWidth.toLong() * height.toLong() * 4L
 
-        return if (
+        val uncropped = if (
             rowPadding % pixelStride == 0 &&
             pixelStride == 4 &&
             buffer.remaining().toLong() >= requiredFullBytes
@@ -315,7 +392,7 @@ class ScreenCaptureHelper(
             bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(packed))
             bitmap
         } else {
-            // General fallback for non-4-byte pixel stride buffers
+            // General fallback for non-4-byte pixel stride buffers (force opaque alpha)
             val packed = ByteArray(width * height * 4)
             val limit = buffer.limit()
             for (y in 0 until height) {
@@ -323,18 +400,36 @@ class ScreenCaptureHelper(
                 if (rowStart >= limit.toLong()) break
                 for (x in 0 until width) {
                     val pxPos = rowStart + x.toLong() * pixelStride.toLong()
-                    if (pxPos + 3L >= limit.toLong()) break
+                    if (pxPos + 2L >= limit.toLong()) break
                     val i = pxPos.toInt()
                     val dst = (y * width + x) * 4
                     packed[dst] = buffer.get(i)
                     packed[dst + 1] = buffer.get(i + 1)
                     packed[dst + 2] = buffer.get(i + 2)
-                    packed[dst + 3] = buffer.get(i + 3)
+                    packed[dst + 3] = 0xFF.toByte()
                 }
             }
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(packed))
             bitmap
+        }
+
+        val crop: Rect = image.cropRect
+        return if (
+            !crop.isEmpty &&
+            crop.left >= 0 &&
+            crop.top >= 0 &&
+            crop.right <= width &&
+            crop.bottom <= height &&
+            (crop.left != 0 || crop.top != 0 || crop.right != width || crop.bottom != height)
+        ) {
+            val cropped = Bitmap.createBitmap(uncropped, crop.left, crop.top, crop.width(), crop.height())
+            if (cropped !== uncropped && !uncropped.isRecycled) {
+                uncropped.recycle()
+            }
+            cropped
+        } else {
+            uncropped
         }
     }
 
@@ -344,7 +439,7 @@ class ScreenCaptureHelper(
         if (!isHardware && source.config == Bitmap.Config.ARGB_8888) {
             return source
         }
-        val copy = source.copy(Bitmap.Config.ARGB_8888, false)
+        val copy = source.copy(Bitmap.Config.ARGB_8888, true)
         if (copy != null) {
             if (copy !== source && !source.isRecycled) source.recycle()
             return copy
@@ -355,38 +450,88 @@ class ScreenCaptureHelper(
         return fallback
     }
 
+    private data class FrameStats(
+        val nonBlackSamples: Int,
+        val totalSamples: Int,
+        val maxChannel: Int,
+        val isBlank: Boolean
+    )
+
     /**
-     * Checks 24 evenly spaced full scanlines across the main content region (12%..88% height)
-     * to catch uninitialized all-zero buffers and FLAG_SECURE pure-black frames without
-     * rejecting genuine dark-mode content that contains text, formulas, or icons.
+     * Full-screen display captures are always opaque. Some OEM VirtualDisplay / RGBX_8888
+     * drivers leave the alpha byte at 0 even when RGB contains valid screen content; normalizing
+     * alpha to 0xFF and marking hasAlpha=false recovers real pixels instead of letting Skia/JPEG
+     * flatten them to pure black, while truly all-zero uninitialized frames remain (0,0,0,255)
+     * and are rejected by analyzeFrame().
      */
-    private fun isFrameBlankOrBlack(bitmap: Bitmap): Boolean {
+    private fun normalizeOpaqueAlpha(bitmap: Bitmap): Int {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0 || !bitmap.isMutable) {
+            if (!bitmap.isRecycled) bitmap.setHasAlpha(false)
+            return 0
+        }
         val w = bitmap.width
         val h = bitmap.height
-        if (w <= 0 || h <= 0 || bitmap.isRecycled) return true
-        val startY = (h * 0.12f).toInt().coerceIn(0, h - 1)
-        val endY = (h * 0.88f).toInt().coerceIn(startY, h - 1)
-        val span = (endY - startY).coerceAtLeast(1)
-        val sampleRows = minOf(24, span + 1)
         val rowPixels = IntArray(w)
-        var anyOpaqueNonBlack = false
+        var fixedRows = 0
+        for (y in 0 until h) {
+            bitmap.getPixels(rowPixels, 0, w, 0, y, w, 1)
+            var dirty = false
+            for (x in 0 until w) {
+                val px = rowPixels[x]
+                if ((px ushr 24) != 0xFF) {
+                    rowPixels[x] = px or OPAQUE_ALPHA_MASK
+                    dirty = true
+                }
+            }
+            if (dirty) {
+                bitmap.setPixels(rowPixels, 0, w, 0, y, w, 1)
+                fixedRows++
+            }
+        }
+        bitmap.setHasAlpha(false)
+        return fixedRows
+    }
+
+    /**
+     * Samples 32 evenly spaced full scanlines across the main content region (10%..90% height)
+     * after opaque alpha normalization. Rejects uninitialized all-zero buffers and FLAG_SECURE
+     * black frames (including stray 1-5 pixel edge artifacts) without rejecting genuine
+     * dark-mode screens containing readable text, icons, or formulas.
+     */
+    private fun analyzeFrame(bitmap: Bitmap): FrameStats {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0 || bitmap.isRecycled) {
+            return FrameStats(nonBlackSamples = 0, totalSamples = 0, maxChannel = 0, isBlank = true)
+        }
+        val startY = (h * 0.10f).toInt().coerceIn(0, h - 1)
+        val endY = (h * 0.90f).toInt().coerceIn(startY, h - 1)
+        val span = (endY - startY).coerceAtLeast(1)
+        val sampleRows = minOf(32, span + 1)
+        val rowPixels = IntArray(w)
+        var nonBlack = 0
+        var total = 0
+        var maxChannel = 0
         for (i in 0 until sampleRows) {
             val y = if (sampleRows == 1) startY else startY + (span * i) / (sampleRows - 1)
             bitmap.getPixels(rowPixels, 0, w, 0, y, w, 1)
+            total += w
             for (pixel in rowPixels) {
-                val a = (pixel ushr 24) and 0xFF
-                if (a == 0) continue
                 val r = (pixel ushr 16) and 0xFF
                 val g = (pixel ushr 8) and 0xFF
                 val b = pixel and 0xFF
-                if (r > 2 || g > 2 || b > 2) {
-                    anyOpaqueNonBlack = true
-                    break
-                }
+                val ch = maxOf(r, g, b)
+                if (ch > maxChannel) maxChannel = ch
+                if (ch > 3) nonBlack++
             }
-            if (anyOpaqueNonBlack) return false
         }
-        return true
+        val isBlank = nonBlack < MIN_NON_BLACK_SAMPLES
+        return FrameStats(
+            nonBlackSamples = nonBlack,
+            totalSamples = total,
+            maxChannel = maxChannel,
+            isBlank = isBlank
+        )
     }
 
     private fun saveBitmapAsync(
@@ -402,7 +547,9 @@ class ScreenCaptureHelper(
                 var tmpFile: File? = null
                 try {
                     prepared = ensureSoftwareArgb8888(bitmap)
-                    if (isFrameBlankOrBlack(prepared)) {
+                    val alphaFixedRows = normalizeOpaqueAlpha(prepared)
+                    val stats = analyzeFrame(prepared)
+                    if (stats.isBlank) {
                         deliver(
                             CaptureResult.Error(
                                 "Cannot capture black or protected screen (FLAG_SECURE). Retry or import an image instead."
@@ -425,41 +572,37 @@ class ScreenCaptureHelper(
                     val temp = File(captureDir, "${outFile.name}.tmp")
                     tmpFile = temp
 
-                    // Flatten onto opaque black only if alpha channel happens to be present with translucent pixels
-                    val toEncode = if (prepared.hasAlpha()) {
-                        val opaque = Bitmap.createBitmap(prepared.width, prepared.height, Bitmap.Config.ARGB_8888)
-                        val canvas = Canvas(opaque)
-                        canvas.drawColor(Color.BLACK)
-                        canvas.drawBitmap(prepared, 0f, 0f, null)
-                        opaque
-                    } else {
-                        prepared
-                    }
-                    try {
-                        FileOutputStream(temp).use { fos ->
-                            val ok = toEncode.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, fos)
-                            fos.flush()
-                            if (!ok) {
-                                temp.delete()
-                                deliver(CaptureResult.Error("Failed to encode screenshot"))
-                                return@execute
-                            }
-                        }
-                    } finally {
-                        if (toEncode !== prepared && !toEncode.isRecycled) {
-                            toEncode.recycle()
+                    FileOutputStream(temp).use { fos ->
+                        val ok = prepared.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, fos)
+                        fos.flush()
+                        if (!ok) {
+                            temp.delete()
+                            deliver(CaptureResult.Error("Failed to encode screenshot"))
+                            return@execute
                         }
                     }
 
-                    if (!temp.exists() || temp.length() <= 0L) {
+                    val checkBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(temp.absolutePath, checkBounds)
+                    if (!temp.exists() || temp.length() <= 0L || checkBounds.outWidth <= 0 || checkBounds.outHeight <= 0) {
+                        Log.w(
+                            TAG,
+                            "Saved JPEG failed integrity check: len=${temp.length()} bounds=${checkBounds.outWidth}x${checkBounds.outHeight}"
+                        )
                         temp.delete()
-                        deliver(CaptureResult.Error("Screenshot file was empty — try again"))
+                        deliver(CaptureResult.Error("Screenshot file was empty or corrupted — try again"))
                         return@execute
                     }
                     if (!temp.renameTo(outFile)) {
                         temp.copyTo(outFile, overwrite = true)
                         temp.delete()
                     }
+                    Log.i(
+                        TAG,
+                        "Saved screenshot ${outFile.name}: ${outFile.length()}B " +
+                            "(${checkBounds.outWidth}x${checkBounds.outHeight}, " +
+                            "alphaFixedRows=$alphaFixedRows, maxRgb=${stats.maxChannel})"
+                    )
                     deliver(CaptureResult.Success(outFile.absolutePath))
                 } catch (t: Throwable) {
                     Log.w(TAG, "Failed to save screenshot", t)
@@ -512,6 +655,8 @@ class ScreenCaptureHelper(
 
     private fun releaseInternal(stopProjection: Boolean) {
         isReady = false
+        isCapturedContentVisible = true
+        hasContentResizeOverride = false
         mainHandler.removeCallbacksAndMessages(null)
 
         // Guarantee any in-flight capture restores bubble visibility & clears isCapturing
@@ -568,6 +713,10 @@ class ScreenCaptureHelper(
         private const val HIDE_DELAY_MS = 140L
         private const val RETRY_INTERVAL_MS = 50L
         private const val MAX_WAIT_MS = 1200L
+        private const val MAX_WAIT_AFTER_RESIZE_MS = 1800L
+        private const val RECENT_SURFACE_RESET_WINDOW_MS = 2000L
+        private const val MIN_NON_BLACK_SAMPLES = 6
+        private const val OPAQUE_ALPHA_MASK = 0xFF000000.toInt()
         private const val JPEG_QUALITY = 85
     }
 }
