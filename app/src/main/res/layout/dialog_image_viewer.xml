@@ -15,13 +15,13 @@
         android:layout_height="match_parent"
         android:background="@color/viewer_scrim" />
 
-    <com.romit.doubtbubble.ui.ZoomableImageView
-        android:id="@+id/ivFullImage"
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/rvViewerPager"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:contentDescription="Captured question screenshot"
-        android:paddingTop="60dp"
-        android:paddingBottom="96dp" />
+        android:clipChildren="false"
+        android:clipToPadding="false"
+        android:overScrollMode="never" />
 
     <com.romit.doubtbubble.ui.CropOverlayView
         android:id="@+id/cropOverlayView"
@@ -70,6 +70,21 @@
                 android:textColor="@color/viewer_text_primary"
                 android:textSize="15sp"
                 android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvViewerPosition"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/bg_viewer_pill_glass"
+                android:fontFeatureSettings="tnum"
+                android:maxLines="1"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="4dp"
+                android:textColor="@color/viewer_text_secondary"
+                android:textSize="11.5sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
 
             <ImageButton
                 android:id="@+id/btnViewerClose"
@@ -533,6 +548,23 @@
                 android:textSize="11.5sp"
                 android:textStyle="bold" />
 
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnViewerPanelEdit"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:minWidth="0dp"
+                android:minHeight="40dp"
+                android:paddingHorizontal="10dp"
+                android:text="Edit"
+                android:textColor="@color/primary"
+                android:textSize="12.5sp"
+                android:visibility="gone"
+                app:icon="@drawable/ic_edit"
+                app:iconPadding="4dp"
+                app:iconSize="15dp"
+                app:iconTint="@color/primary" />
+
             <ImageButton
                 android:id="@+id/btnViewerPanelExpand"
                 android:layout_width="40dp"
@@ -572,38 +604,72 @@
                 app:cornerRadius="999dp" />
         </LinearLayout>
 
-        <EditText
-            android:id="@+id/etViewerPanelText"
+        <!-- Styled View Mode (Default when text exists) -->
+        <ScrollView
+            android:id="@+id/svViewerPanelView"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_marginTop="10dp"
             android:layout_weight="1"
             android:background="@drawable/bg_viewer_input"
             android:fadeScrollbars="false"
-            android:gravity="top|start"
-            android:importantForAutofill="no"
-            android:inputType="textMultiLine|textCapSentences"
-            android:lineSpacingExtra="3dp"
             android:overScrollMode="ifContentScrolls"
-            android:padding="13dp"
             android:scrollbars="vertical"
-            android:textColor="@color/viewer_text_primary"
-            android:textColorHint="@color/viewer_text_secondary"
-            android:textSize="14.5sp" />
+            android:visibility="gone">
 
-        <com.romit.doubtbubble.ui.SymbolsStripView
-            android:id="@+id/symbolsStripViewer"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp" />
+            <TextView
+                android:id="@+id/tvViewerPanelBody"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:lineSpacingExtra="4dp"
+                android:lineSpacingMultiplier="1.15"
+                android:padding="14dp"
+                android:textColor="@color/viewer_text_primary"
+                android:textIsSelectable="true"
+                android:textSize="14.5sp" />
+        </ScrollView>
 
-        <TextView
-            android:id="@+id/tvViewerPanelHint"
+        <!-- Edit Mode (Voice-typing safe: explicit Save / Cancel, no auto-dismiss) -->
+        <LinearLayout
+            android:id="@+id/layoutViewerPanelEdit"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="7dp"
-            android:text="Stays open until Save or Cancel — safe for voice typing."
-            android:textColor="@color/viewer_text_secondary"
-            android:textSize="11sp" />
+            android:layout_height="0dp"
+            android:layout_marginTop="10dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <EditText
+                android:id="@+id/etViewerPanelText"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_viewer_input"
+                android:fadeScrollbars="false"
+                android:gravity="top|start"
+                android:importantForAutofill="no"
+                android:inputType="textMultiLine|textCapSentences"
+                android:lineSpacingExtra="3dp"
+                android:overScrollMode="ifContentScrolls"
+                android:padding="13dp"
+                android:scrollbars="vertical"
+                android:textColor="@color/viewer_text_primary"
+                android:textColorHint="@color/viewer_text_secondary"
+                android:textSize="14.5sp" />
+
+            <com.romit.doubtbubble.ui.SymbolsStripView
+                android:id="@+id/symbolsStripViewer"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp" />
+
+            <TextView
+                android:id="@+id/tvViewerPanelHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="7dp"
+                android:text="Stays open until Save or Cancel — safe for voice typing."
+                android:textColor="@color/viewer_text_secondary"
+                android:textSize="11sp" />
+        </LinearLayout>
     </LinearLayout>
 </FrameLayout>

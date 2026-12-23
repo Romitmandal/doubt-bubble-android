@@ -1159,6 +1159,6 @@ class McpHttpServer(
         private const val SOCKET_TIMEOUT_MS = 10_000
         private const val MAX_HEADER_BYTES = 64 * 1024
         private const val MAX_BODY_BYTES = 5 * 1024 * 1024
-        private const val FALLBACK_VERSION = "2.9.0"
+        private const val FALLBACK_VERSION = "3.0.0"
     }
 }

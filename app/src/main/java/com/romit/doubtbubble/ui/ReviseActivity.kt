@@ -91,7 +91,7 @@ class ReviseActivity : AppCompatActivity() {
         binding.tvReviseCounter.setTextColor(ContextCompat.getColor(this, R.color.primary))
         binding.tvReviseCounter.setTextSizeSp(13.5f)
 
-        val loaded = when {
+        val rawLoaded = when {
             reviseAllVaulted -> repository.getAllUnsolvedVaultedDoubts()
             !chapterId.isNullOrBlank() -> {
                 val subtreeIds = vaultRepo.getDescendantChapterIds(chapterId, includeSelf = true)
@@ -100,6 +100,29 @@ class ReviseActivity : AppCompatActivity() {
             }
             !subjectId.isNullOrBlank() -> repository.getDoubtsForVaultSubject(subjectId, unsolvedOnly)
             else -> emptyList()
+        }
+
+        // Parent folders (aggregating child subfolders) exclude "copy"-tagged items so duplicates
+        // never mix into parent Active Recall. Leaf folders include all of their own items.
+        val isParentQueue = when {
+            reviseAllVaulted -> true
+            !chapterId.isNullOrBlank() -> {
+                val ch = vaultRepo.getChapterById(chapterId)
+                ch != null && vaultRepo.getChildChapters(ch.subjectId, ch.id).isNotEmpty()
+            }
+            !subjectId.isNullOrBlank() -> {
+                vaultRepo.getChildChapters(subjectId, parentChapterId = null).isNotEmpty()
+            }
+            else -> false
+        }
+        val skippedCopiedCount: Int
+        val loaded = if (isParentQueue) {
+            val filtered = rawLoaded.filterNot { it.isCopy }
+            skippedCopiedCount = rawLoaded.size - filtered.size
+            filtered
+        } else {
+            skippedCopiedCount = 0
+            rawLoaded
         }
 
         touchSlop = ViewConfiguration.get(this).scaledTouchSlop
@@ -159,13 +182,22 @@ class ReviseActivity : AppCompatActivity() {
         }
 
         if (loaded.isEmpty()) {
-            Toast.makeText(
-                this,
-                if (unsolvedOnly) "All questions are already solved!" else "No items to revise yet",
-                Toast.LENGTH_SHORT
-            ).show()
+            val msg = when {
+                skippedCopiedCount > 0 -> {
+                    val word = if (skippedCopiedCount == 1) "item" else "items"
+                    "Skipped $skippedCopiedCount copied $word — open folder directly to play"
+                }
+                unsolvedOnly -> "All questions are already solved!"
+                else -> "No items to revise yet"
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
             finish()
             return
+        }
+
+        if (skippedCopiedCount > 0) {
+            val word = if (skippedCopiedCount == 1) "item" else "items"
+            Toast.makeText(this, "Skipped $skippedCopiedCount copied $word", Toast.LENGTH_SHORT).show()
         }
 
         initialItems.addAll(loaded)
@@ -299,7 +331,8 @@ class ReviseActivity : AppCompatActivity() {
 
         binding.btnReviseExpandNote.setOnClickListener {
             if (!isAnswerRevealed) return@setOnClickListener
-            openDrawer(DrawerMode.DOUBT_NOTE, startInEdit = false)
+            val current = queue.firstOrNull() ?: return@setOnClickListener
+            openDrawer(DrawerMode.DOUBT_NOTE, startInEdit = current.content.isBlank())
         }
 
         binding.tvReviseAnswerContent.setOnClickListener {
@@ -307,13 +340,15 @@ class ReviseActivity : AppCompatActivity() {
                 isAnswerRevealed = true
                 setCurtainVisible(visible = false, animate = true)
             } else {
-                openDrawer(DrawerMode.DOUBT_NOTE, startInEdit = false)
+                val current = queue.firstOrNull() ?: return@setOnClickListener
+                openDrawer(DrawerMode.DOUBT_NOTE, startInEdit = current.content.isBlank())
             }
         }
 
         binding.btnReviseSolutionPill.setOnClickListener {
             MotionTokens.popView(it, 0.96f)
-            openDrawer(DrawerMode.SOLUTION, startInEdit = false)
+            val current = queue.firstOrNull() ?: return@setOnClickListener
+            openDrawer(DrawerMode.SOLUTION, startInEdit = current.solutionText.isBlank())
         }
 
         binding.btnReviseDrawerCollapse.setOnClickListener {
@@ -479,7 +514,11 @@ class ReviseActivity : AppCompatActivity() {
         } else {
             "DOUBT NOTE"
         }
-        binding.tvReviseAnswerContent.text = note.ifBlank { "(No attached note — try solving mentally and swipe Got It once done.)" }
+        binding.tvReviseAnswerContent.text = if (note.isBlank()) {
+            "(No attached note — try solving mentally and swipe Got It once done.)"
+        } else {
+            SolutionTextFormatter.format(note, darkSurface = SolutionTextFormatter.isDarkSurface(this))
+        }
 
         val hasSolution = current.solutionText.isNotBlank()
         binding.btnReviseSolutionPill.setBackgroundResource(
@@ -578,7 +617,10 @@ class ReviseActivity : AppCompatActivity() {
         } else {
             binding.layoutReviseDrawerEmpty.visibility = View.GONE
             binding.tvReviseDrawerBody.visibility = View.VISIBLE
-            binding.tvReviseDrawerBody.text = text
+            binding.tvReviseDrawerBody.text = SolutionTextFormatter.format(
+                text,
+                darkSurface = SolutionTextFormatter.isDarkSurface(this)
+            )
         }
     }
 

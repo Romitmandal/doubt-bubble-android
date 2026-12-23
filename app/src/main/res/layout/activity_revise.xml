@@ -294,7 +294,8 @@
                                 android:clickable="true"
                                 android:ellipsize="end"
                                 android:focusable="true"
-                                android:lineSpacingExtra="2dp"
+                                android:lineSpacingExtra="3dp"
+                                android:lineSpacingMultiplier="1.15"
                                 android:maxLines="4"
                                 android:textColor="@color/text_primary"
                                 android:textSize="13.5sp" />
@@ -495,6 +496,7 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:lineSpacingExtra="4dp"
+                                android:lineSpacingMultiplier="1.15"
                                 android:textColor="@color/text_primary"
                                 android:textIsSelectable="true"
                                 android:textSize="15sp" />

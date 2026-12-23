@@ -647,6 +647,11 @@ class DoubtRepository private constructor(context: Context) {
                 foundRefs.add(ref)
                 if (!copiedSourceIndices.add(srcIdx)) continue
                 val src = doubts[srcIdx]
+                val copyTags = if (src.tags.any { it.equals(DoubtItem.TAG_COPY, ignoreCase = true) }) {
+                    src.tags
+                } else {
+                    src.tags + DoubtItem.TAG_COPY
+                }
                 val copy = src.copy(
                     id = UUID.randomUUID().toString(),
                     shortCode = allocateShortCodeLocked(),
@@ -665,6 +670,7 @@ class DoubtRepository private constructor(context: Context) {
                     vaultChapterId = cleanCh,
                     isVaulted = isVaultTarget,
                     isDirectVaultNote = isVaultTarget,
+                    tags = copyTags,
                     trashed = false,
                     trashedAt = null
                 )

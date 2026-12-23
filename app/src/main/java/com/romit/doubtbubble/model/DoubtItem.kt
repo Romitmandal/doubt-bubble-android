@@ -30,11 +30,15 @@ data class DoubtItem(
     val isEffectivelySolved: Boolean
         get() = isSolved || resolved
 
+    val isCopy: Boolean
+        get() = tags.any { it.equals(TAG_COPY, ignoreCase = true) }
+
     companion object {
         const val CATEGORY_NOTE = "NOTE"
         const val CATEGORY_SKIPPED_OR = "SKIPPED_OR"
         const val CATEGORY_DOUBT = "DOUBT"
 
+        const val TAG_COPY = "copy"
         const val MAX_TAGS = 6
         const val MAX_TAG_LENGTH = 20
         const val MAX_OCR_LENGTH = 500
@@ -94,13 +98,17 @@ data class DoubtItem(
             if (raw.isEmpty()) return emptyList()
             val seen = mutableSetOf<String>()
             val result = mutableListOf<String>()
+            var normalCount = 0
             for (entry in raw) {
                 val clean = normalizeTag(entry)
                 if (clean.isEmpty()) continue
                 val key = clean.lowercase()
-                if (seen.add(key)) {
+                if (!seen.add(key)) continue
+                if (key == TAG_COPY) {
                     result.add(clean)
-                    if (result.size >= MAX_TAGS) break
+                } else if (normalCount < MAX_TAGS) {
+                    result.add(clean)
+                    normalCount++
                 }
             }
             return result

@@ -12,9 +12,11 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
+import android.util.LruCache
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
@@ -22,6 +24,9 @@ import androidx.core.content.ContextCompat
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.FloatPropertyCompat
 import androidx.dynamicanimation.animation.SpringAnimation
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.PagerSnapHelper
+import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.romit.doubtbubble.R
 import com.romit.doubtbubble.data.DoubtRepository
@@ -48,33 +53,83 @@ object ImageViewerDialog {
         onImageRotated: ((String) -> Unit)? = null,
         onShareClick: (DoubtItem) -> Unit
     ) {
-        val path = item.imagePath ?: return
-        val file = File(path)
-        if (!file.exists()) {
+        show(
+            context = context,
+            items = listOf(item),
+            startIndex = 0,
+            sourceRect = sourceRect,
+            onEditClick = onEditClick,
+            onImageRotated = onImageRotated,
+            onShareClick = onShareClick
+        )
+    }
+
+    fun show(
+        context: Context,
+        items: List<DoubtItem>,
+        startIndex: Int,
+        sourceRect: Rect? = null,
+        onEditClick: ((DoubtItem) -> Unit)? = null,
+        onImageRotated: ((String) -> Unit)? = null,
+        onShareClick: (DoubtItem) -> Unit
+    ) {
+        if (items.isEmpty()) return
+        val requestedItem = items.getOrNull(startIndex) ?: items.first()
+        val pageItems = items.filter { item ->
+            val p = item.imagePath?.takeIf { it.isNotBlank() } ?: return@filter false
+            File(p).exists()
+        }.toMutableList()
+
+        if (pageItems.isEmpty()) {
             Toast.makeText(context, "Screenshot file not found", Toast.LENGTH_SHORT).show()
             return
         }
 
-        val initialBitmap = decodeSampledBitmap(file, MAX_DIMENSION_PX)
-            ?: decodeSampledBitmap(file, FALLBACK_DIMENSION_PX)
+        val initialFilteredIndex = pageItems.indexOfFirst { it.id == requestedItem.id }
+            .takeIf { it >= 0 }
+            ?: startIndex.coerceIn(0, pageItems.lastIndex)
+
+        val initialFile = File(pageItems[initialFilteredIndex].imagePath!!)
+        val initialBitmap = decodeSampledBitmap(initialFile, MAX_DIMENSION_PX)
+            ?: decodeSampledBitmap(initialFile, FALLBACK_DIMENSION_PX)
         if (initialBitmap == null) {
             Toast.makeText(context, "Could not load screenshot", Toast.LENGTH_SHORT).show()
             return
         }
 
         val repository = DoubtRepository.getInstance(context)
-        var currentItem = item
-        var currentBitmap: Bitmap = initialBitmap
+        var currentIndex = initialFilteredIndex
+        var currentItem = repository.getDoubtById(pageItems[currentIndex].id) ?: pageItems[currentIndex]
+        pageItems[currentIndex] = currentItem
+
         var isProcessing = false
         var isCropMode = false
         var isDockExpanded = false
         var isEditSubOpen = false
         var activePanelMode: NotePanelMode? = null
+        var isPanelEditing = false
+        var openedEmptyIntoEdit = false
         var isPanelExpanded = false
         var panelHeightAnim: SpringAnimation? = null
         var panelOriginalText = ""
-        val imageExecutor = Executors.newSingleThreadExecutor()
+        val imageExecutor = Executors.newFixedThreadPool(2)
         val mainHandler = Handler(Looper.getMainLooper())
+
+        val maxMemKb = (Runtime.getRuntime().maxMemory() / 1024L).coerceAtLeast(16L * 1024L)
+        val cacheSizeKb = (maxMemKb / 8L).coerceIn(8L * 1024L, 28L * 1024L).toInt()
+        val bitmapCache = object : LruCache<String, Bitmap>(cacheSizeKb) {
+            override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+        }
+        val cacheKeyForFile: (File) -> String = { file ->
+            "${file.absolutePath}:${file.lastModified()}:${file.length()}"
+        }
+        val evictCacheForPath: (String) -> Unit = { path ->
+            val prefix = "$path:"
+            bitmapCache.snapshot().keys
+                .filter { it == path || it.startsWith(prefix) }
+                .forEach { bitmapCache.remove(it) }
+        }
+        bitmapCache.put(cacheKeyForFile(initialFile), initialBitmap)
 
         val binding = DialogImageViewerBinding.inflate(LayoutInflater.from(context))
         val dialog = Dialog(context, android.R.style.Theme_Translucent_NoTitleBar)
@@ -104,12 +159,193 @@ object ImageViewerDialog {
             }
         }
 
-        val defaultTitle = currentItem.questionLabel?.takeIf { it.isNotBlank() } ?: currentItem.title
-        binding.tvViewerTitle.text = defaultTitle
-        binding.ivFullImage.setImageBitmap(currentBitmap)
+        val showKeyboard: () -> Unit = {
+            binding.etViewerPanelText.requestFocus()
+            binding.etViewerPanelText.post {
+                if (!dialog.isShowing || isClosing || !isPanelEditing) return@post
+                try {
+                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                    imm.showSoftInput(binding.etViewerPanelText, InputMethodManager.SHOW_IMPLICIT)
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        val labelForItem: (DoubtItem) -> String = { item ->
+            item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
+        }
+
+        val activeZoomView: () -> ZoomableImageView? = {
+            val vh = binding.rvViewerPager.findViewHolderForAdapterPosition(currentIndex) as? PageViewHolder
+            vh?.imageView
+        }
+
+        val canPageHorizontally: () -> Boolean = {
+            pageItems.size > 1 &&
+                !isCropMode &&
+                activePanelMode == null &&
+                !isDockExpanded &&
+                !isClosing &&
+                !isProcessing &&
+                !(activeZoomView()?.isZoomedIn() == true)
+        }
+
+        val layoutManager = object : LinearLayoutManager(context, HORIZONTAL, false) {
+            override fun canScrollHorizontally(): Boolean {
+                return canPageHorizontally() && super.canScrollHorizontally()
+            }
+        }
+        val snapHelper = PagerSnapHelper()
+        binding.rvViewerPager.layoutManager = layoutManager
+        binding.rvViewerPager.setHasFixedSize(true)
+        binding.rvViewerPager.itemAnimator = null
+        snapHelper.attachToRecyclerView(binding.rvViewerPager)
+
+        val closeWithAnimationRef = arrayOf<(() -> Unit)?>(null)
+        val swipeDownListener = object : ZoomableImageView.SwipeDownListener {
+            override fun onSwipeDrag(deltaY: Float) {
+                if (isClosing || activePanelMode != null || isDockExpanded || isCropMode) return
+                val progress = (deltaY / (360f * density)).coerceIn(0f, 1f)
+                binding.rvViewerPager.translationY = deltaY
+                val scale = (1f - progress * 0.22f).coerceIn(0.76f, 1f)
+                binding.rvViewerPager.scaleX = scale
+                binding.rvViewerPager.scaleY = scale
+                binding.vViewerScrim.alpha = (1f - progress * 0.72f).coerceIn(0.2f, 1f)
+                binding.viewerChromeTop.alpha = (1f - progress * 1.4f).coerceIn(0f, 1f)
+                binding.viewerChromeBottom.alpha = (1f - progress * 1.4f).coerceIn(0f, 1f)
+            }
+
+            override fun onSwipeRelease(deltaY: Float, velocityY: Float) {
+                if (isClosing || activePanelMode != null || isDockExpanded || isCropMode) return
+                if (deltaY > dismissThresholdPx || velocityY > 1100f * density) {
+                    closeWithAnimationRef[0]?.invoke()
+                } else {
+                    MotionTokens.springTo(binding.rvViewerPager, DynamicAnimation.TRANSLATION_Y, 0f)
+                    MotionTokens.springTo(binding.rvViewerPager, DynamicAnimation.SCALE_X, 1f)
+                    MotionTokens.springTo(binding.rvViewerPager, DynamicAnimation.SCALE_Y, 1f)
+                    MotionTokens.springFade(binding.vViewerScrim, 1f)
+                    MotionTokens.springFade(binding.viewerChromeTop, 1f)
+                    MotionTokens.springFade(binding.viewerChromeBottom, 1f)
+                }
+            }
+        }
+
+        val pagerAdapter = object : RecyclerView.Adapter<PageViewHolder>() {
+            override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageViewHolder {
+                val imageView = ZoomableImageView(parent.context).apply {
+                    layoutParams = RecyclerView.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    contentDescription = "Captured question screenshot"
+                    setPadding(0, (60f * density).toInt(), 0, (96f * density).toInt())
+                }
+                return PageViewHolder(imageView)
+            }
+
+            override fun onBindViewHolder(holder: PageViewHolder, position: Int) {
+                val item = pageItems[position]
+                val path = item.imagePath.orEmpty()
+                val file = File(path)
+                val cacheKey = cacheKeyForFile(file)
+                holder.boundKey = cacheKey
+                holder.imageView.isInteractionEnabled = !isCropMode && activePanelMode == null
+                holder.imageView.swipeDownListener = swipeDownListener
+
+                val cached = bitmapCache.get(cacheKey)
+                if (cached != null && !cached.isRecycled) {
+                    holder.imageView.setImageBitmap(cached)
+                    return
+                }
+
+                holder.imageView.setImageDrawable(null)
+                if (!file.exists() || imageExecutor.isShutdown) return
+                try {
+                    imageExecutor.execute {
+                        val decoded = decodeSampledBitmap(file, MAX_DIMENSION_PX)
+                            ?: decodeSampledBitmap(file, FALLBACK_DIMENSION_PX)
+                            ?: return@execute
+                        mainHandler.post {
+                            val hostAlive = context !is Activity || (!context.isFinishing && !context.isDestroyed)
+                            if (!dialog.isShowing || !hostAlive || isClosing) {
+                                return@post
+                            }
+                            bitmapCache.put(cacheKey, decoded)
+                            if (holder.boundKey == cacheKey) {
+                                holder.imageView.setImageBitmap(decoded)
+                            }
+                        }
+                    }
+                } catch (_: RejectedExecutionException) {
+                }
+            }
+
+            override fun onViewRecycled(holder: PageViewHolder) {
+                holder.boundKey = null
+                holder.imageView.swipeDownListener = null
+                holder.imageView.setImageDrawable(null)
+            }
+
+            override fun getItemCount(): Int = pageItems.size
+        }
+
+        binding.rvViewerPager.adapter = pagerAdapter
+        binding.rvViewerPager.scrollToPosition(currentIndex)
+
+        val syncDockDots: () -> Unit = {
+            binding.vViewerDoubtDot.visibility = if (currentItem.content.isNotBlank()) View.VISIBLE else View.GONE
+            binding.vViewerSolutionDot.visibility = if (currentItem.solutionText.isNotBlank()) View.VISIBLE else View.GONE
+        }
+
+        val syncHeaderForCurrentItem: () -> Unit = {
+            if (!isCropMode) {
+                binding.tvViewerTitle.text = labelForItem(currentItem)
+            }
+            if (pageItems.size > 1) {
+                binding.tvViewerPosition.visibility = View.VISIBLE
+                binding.tvViewerPosition.text = "${currentIndex + 1} / ${pageItems.size}"
+                binding.tvViewerZoomHint.text = "Swipe • Pinch to zoom • Double-tap"
+            } else {
+                binding.tvViewerPosition.visibility = View.GONE
+                binding.tvViewerZoomHint.text = context.getString(R.string.viewer_zoom_hint)
+            }
+            syncDockDots()
+        }
+
+        val onPageSelected: (Int) -> Unit = { newPos ->
+            if (newPos in pageItems.indices && newPos != currentIndex) {
+                currentIndex = newPos
+                val fresh = repository.getDoubtById(pageItems[newPos].id) ?: pageItems[newPos]
+                pageItems[newPos] = fresh
+                currentItem = fresh
+                syncHeaderForCurrentItem()
+            }
+        }
+
+        binding.rvViewerPager.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                val snapped = snapHelper.findSnapView(layoutManager) ?: return
+                val pos = layoutManager.getPosition(snapped)
+                if (pos != RecyclerView.NO_POSITION && pos != currentIndex) {
+                    onPageSelected(pos)
+                }
+            }
+
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                    val snapped = snapHelper.findSnapView(layoutManager) ?: return
+                    val pos = layoutManager.getPosition(snapped)
+                    if (pos != RecyclerView.NO_POSITION) {
+                        onPageSelected(pos)
+                    }
+                }
+            }
+        })
+
         binding.tvViewerEditCropLabel.text = if (onEditClick != null) "Edit / Crop" else "Crop"
         binding.symbolsStripViewer.setDarkGlassStyle(true)
         binding.symbolsStripViewer.attachTarget(binding.etViewerPanelText)
+        syncHeaderForCurrentItem()
 
         val panelHeightProp = object : FloatPropertyCompat<View>("viewerPanelHeight") {
             override fun getValue(view: View): Float = view.layoutParams.height.toFloat()
@@ -185,12 +421,6 @@ object ImageViewerDialog {
         }
         binding.viewerRoot.addOnLayoutChangeListener(layoutChangeListener)
 
-        val syncDockDots: () -> Unit = {
-            binding.vViewerDoubtDot.visibility = if (currentItem.content.isNotBlank()) View.VISIBLE else View.GONE
-            binding.vViewerSolutionDot.visibility = if (currentItem.solutionText.isNotBlank()) View.VISIBLE else View.GONE
-        }
-        syncDockDots()
-
         val dockItems = listOf(
             binding.actionViewerDoubt,
             binding.actionViewerSolution,
@@ -232,7 +462,6 @@ object ImageViewerDialog {
                     setEditSubVisible(false)
                 }
 
-                // Disable pinch/swipe zoom only when panel or crop is active; dock backdrop handles taps
                 binding.vViewerDockBackdrop.visibility =
                     if (expanded && activePanelMode == null && !isCropMode) View.VISIBLE else View.GONE
                 binding.tvViewerZoomHint.visibility =
@@ -244,7 +473,6 @@ object ImageViewerDialog {
                 binding.btnViewerDockHub.contentDescription =
                     if (expanded) "Close image actions" else "Open image actions"
 
-                // Compute safe horizontal spacing clamped strictly to screen width
                 val screenW = binding.viewerRoot.width.takeIf { it > 0 }
                     ?: context.resources.displayMetrics.widthPixels
                 val safeHalfWing = (screenW - 76f * density) / 2f
@@ -293,9 +521,9 @@ object ImageViewerDialog {
                             view.translationX = 0f
                             view.translationY = 0f
                             val delay = when (idx) {
-                                1, 3 -> 0L      // inner wings lead
-                                2 -> 25L        // crown rises right after
-                                else -> 45L     // outer wings follow
+                                1, 3 -> 0L
+                                2 -> 25L
+                                else -> 45L
                             }
                             view.postDelayed({
                                 if (!dialog.isShowing || isClosing || !isDockExpanded) return@postDelayed
@@ -347,13 +575,58 @@ object ImageViewerDialog {
             }
         }
 
+        val setAllVisiblePagesInteractive: (Boolean) -> Unit = { enabled ->
+            for (i in 0 until binding.rvViewerPager.childCount) {
+                val child = binding.rvViewerPager.getChildAt(i)
+                (child as? ZoomableImageView)?.isInteractionEnabled = enabled
+            }
+        }
+
+        val renderPanelViewMode: (NotePanelMode) -> Unit = { mode ->
+            val isSolution = mode == NotePanelMode.SOLUTION
+            val rawText = if (isSolution) currentItem.solutionText.trim() else currentItem.content.trim()
+            isPanelEditing = false
+            hideKeyboard()
+            binding.layoutViewerPanelEdit.visibility = View.GONE
+            binding.svViewerPanelView.visibility = View.VISIBLE
+            binding.btnViewerPanelEdit.visibility = View.VISIBLE
+            binding.btnViewerPanelSave.visibility = View.GONE
+            binding.btnViewerPanelCancel.text = "Close"
+            binding.tvViewerPanelBody.text = SolutionTextFormatter.format(rawText, darkSurface = true)
+            binding.svViewerPanelView.scrollTo(0, 0)
+        }
+
+        val enterPanelEditMode: (NotePanelMode, Boolean) -> Unit = { mode, requestFocusKeyboard ->
+            val isSolution = mode == NotePanelMode.SOLUTION
+            val rawText = if (isSolution) currentItem.solutionText else currentItem.content
+            panelOriginalText = rawText
+            isPanelEditing = true
+            binding.svViewerPanelView.visibility = View.GONE
+            binding.layoutViewerPanelEdit.visibility = View.VISIBLE
+            binding.btnViewerPanelEdit.visibility = View.GONE
+            binding.btnViewerPanelSave.visibility = View.VISIBLE
+            binding.btnViewerPanelCancel.text = "Cancel"
+            binding.etViewerPanelText.hint = if (isSolution) {
+                "Add a formula, trick, shortcut, or solution..."
+            } else {
+                "Write your full doubt note here..."
+            }
+            binding.etViewerPanelText.setText(rawText)
+            binding.etViewerPanelText.setSelection(rawText.length)
+            if (requestFocusKeyboard) {
+                showKeyboard()
+            }
+        }
+
         val closeNotePanel: () -> Unit = {
             hideKeyboard()
             panelHeightAnim?.cancel()
             panelHeightAnim = null
             activePanelMode = null
+            isPanelEditing = false
+            openedEmptyIntoEdit = false
             isPanelExpanded = false
-            binding.ivFullImage.isInteractionEnabled = !isCropMode
+            setAllVisiblePagesInteractive(!isCropMode)
             val panel = binding.layoutViewerNotePanel
             if (MotionTokens.isReducedMotion(context)) {
                 MotionTokens.cancelAllSprings(panel)
@@ -372,26 +645,45 @@ object ImageViewerDialog {
         }
 
         val requestCancelNotePanel: () -> Unit = {
-            val currentText = binding.etViewerPanelText.text?.toString().orEmpty()
-            if (currentText != panelOriginalText) {
-                val label = if (activePanelMode == NotePanelMode.SOLUTION) "solution" else "doubt note"
-                MaterialAlertDialogBuilder(context)
-                    .setTitle("Discard changes?")
-                    .setMessage("Your unsaved edits to this $label will be lost.")
-                    .setPositiveButton("Discard") { _, _ -> closeNotePanel() }
-                    .setNegativeButton("Keep Editing", null)
-                    .show()
-            } else {
+            val mode = activePanelMode
+            if (mode == null) {
                 closeNotePanel()
+            } else if (!isPanelEditing) {
+                closeNotePanel()
+            } else {
+                val currentText = binding.etViewerPanelText.text?.toString().orEmpty()
+                val existingText = if (mode == NotePanelMode.SOLUTION) currentItem.solutionText else currentItem.content
+                val exitAction: () -> Unit = {
+                    if (!openedEmptyIntoEdit && existingText.isNotBlank()) {
+                        renderPanelViewMode(mode)
+                    } else {
+                        closeNotePanel()
+                    }
+                }
+                if (currentText != panelOriginalText) {
+                    val label = if (mode == NotePanelMode.SOLUTION) "solution" else "doubt note"
+                    MaterialAlertDialogBuilder(context)
+                        .setTitle("Discard changes?")
+                        .setMessage("Your unsaved edits to this $label will be lost.")
+                        .setPositiveButton("Discard") { _, _ -> exitAction() }
+                        .setNegativeButton("Keep Editing", null)
+                        .show()
+                } else {
+                    exitAction()
+                }
             }
         }
 
         val openNotePanel: (NotePanelMode) -> Unit = { mode ->
             setDockExpanded(false, true)
             activePanelMode = mode
-            binding.ivFullImage.isInteractionEnabled = false
+            setAllVisiblePagesInteractive(false)
             binding.vViewerDockBackdrop.visibility = View.GONE
             binding.viewerChromeBottom.visibility = View.GONE
+
+            val fresh = repository.getDoubtById(pageItems[currentIndex].id) ?: pageItems[currentIndex]
+            pageItems[currentIndex] = fresh
+            currentItem = fresh
 
             val isSolution = mode == NotePanelMode.SOLUTION
             val accentColor = if (isSolution) {
@@ -406,17 +698,18 @@ object ImageViewerDialog {
             binding.ivViewerPanelIcon.imageTintList = ColorStateList.valueOf(accentColor)
             binding.tvViewerPanelTitle.text = if (isSolution) "SOLUTION / TRICK / FORMAT" else "DOUBT NOTE"
             binding.tvViewerPanelTitle.setTextColor(accentColor)
+            binding.btnViewerPanelEdit.setTextColor(accentColor)
+            binding.btnViewerPanelEdit.iconTint = ColorStateList.valueOf(accentColor)
             binding.btnViewerPanelSave.backgroundTintList = ColorStateList.valueOf(accentColor)
 
             val initialText = if (isSolution) currentItem.solutionText else currentItem.content
-            panelOriginalText = initialText
-            binding.etViewerPanelText.hint = if (isSolution) {
-                "Add a formula, trick, shortcut, or solution..."
+            if (initialText.isBlank()) {
+                openedEmptyIntoEdit = true
+                enterPanelEditMode(mode, requestFocusKeyboard = true)
             } else {
-                "Write your full doubt note here..."
+                openedEmptyIntoEdit = false
+                renderPanelViewMode(mode)
             }
-            binding.etViewerPanelText.setText(initialText)
-            binding.etViewerPanelText.setSelection(initialText.length)
             applyPanelExpandedState(false, false)
 
             val panel = binding.layoutViewerNotePanel
@@ -443,27 +736,30 @@ object ImageViewerDialog {
             if (enabled) {
                 setDockExpanded(false, false)
             }
-            binding.ivFullImage.isInteractionEnabled = !enabled && activePanelMode == null
+            setAllVisiblePagesInteractive(!enabled && activePanelMode == null)
             if (enabled) {
-                binding.ivFullImage.resetZoom()
+                val targetIv = activeZoomView()
+                targetIv?.resetZoom()
                 binding.tvViewerTitle.text = "Crop Screenshot"
+                binding.tvViewerPosition.visibility = View.GONE
                 binding.tvViewerZoomHint.visibility = View.GONE
                 binding.layoutViewerDockStage.visibility = View.GONE
                 binding.vViewerDockBackdrop.visibility = View.GONE
                 binding.layoutViewerCropActions.visibility = View.VISIBLE
                 binding.cropOverlayView.visibility = View.VISIBLE
-                binding.ivFullImage.post {
+                val targetForBounds = targetIv ?: binding.rvViewerPager
+                targetForBounds.post {
                     if (!dialog.isShowing || isClosing || !isCropMode) return@post
-                    binding.ivFullImage.getDisplayedImageRect()?.let { bounds ->
+                    activeZoomView()?.getDisplayedImageRect()?.let { bounds ->
                         binding.cropOverlayView.setImageBounds(bounds)
                     }
                 }
             } else {
-                binding.tvViewerTitle.text = defaultTitle
                 binding.cropOverlayView.visibility = View.GONE
                 binding.layoutViewerCropActions.visibility = View.GONE
                 binding.layoutViewerDockStage.visibility = View.VISIBLE
                 binding.tvViewerZoomHint.visibility = View.VISIBLE
+                syncHeaderForCurrentItem()
             }
         }
 
@@ -477,7 +773,10 @@ object ImageViewerDialog {
                     MotionTokens.springFade(binding.vViewerScrim, 0f)
                     MotionTokens.springFade(binding.viewerChromeTop, 0f)
                     MotionTokens.springFade(binding.viewerChromeBottom, 0f)
-                    if (sourceRect != null && !sourceRect.isEmpty && binding.viewerRoot.width > 0) {
+                    if (currentIndex == initialFilteredIndex &&
+                        sourceRect != null && !sourceRect.isEmpty &&
+                        binding.viewerRoot.width > 0
+                    ) {
                         val pl = binding.viewerRoot.paddingLeft.toFloat()
                         val pt = binding.viewerRoot.paddingTop.toFloat()
                         val pr = binding.viewerRoot.paddingRight.toFloat()
@@ -495,28 +794,28 @@ object ImageViewerDialog {
                         val tx = sourceRect.exactCenterX() - (loc[0] + destCenterX)
                         val ty = sourceRect.exactCenterY() - (loc[1] + destCenterY)
                         MotionTokens.springTo(
-                            binding.ivFullImage, DynamicAnimation.TRANSLATION_X, tx,
+                            binding.rvViewerPager, DynamicAnimation.TRANSLATION_X, tx,
                             MotionTokens.SNAPPY_STIFFNESS, 0.85f
                         )
                         MotionTokens.springTo(
-                            binding.ivFullImage, DynamicAnimation.TRANSLATION_Y, ty,
+                            binding.rvViewerPager, DynamicAnimation.TRANSLATION_Y, ty,
                             MotionTokens.SNAPPY_STIFFNESS, 0.85f
                         )
                         MotionTokens.springTo(
-                            binding.ivFullImage, DynamicAnimation.SCALE_X, targetScale,
+                            binding.rvViewerPager, DynamicAnimation.SCALE_X, targetScale,
                             MotionTokens.SNAPPY_STIFFNESS, 0.85f
                         )
                         MotionTokens.springTo(
-                            binding.ivFullImage, DynamicAnimation.SCALE_Y, targetScale,
+                            binding.rvViewerPager, DynamicAnimation.SCALE_Y, targetScale,
                             MotionTokens.SNAPPY_STIFFNESS, 0.85f
                         ) {
                             safeDismiss()
                         }
                     } else {
-                        val exitY = binding.ivFullImage.translationY + 180f * density
-                        MotionTokens.springFade(binding.ivFullImage, 0f)
+                        val exitY = binding.rvViewerPager.translationY + 180f * density
+                        MotionTokens.springFade(binding.rvViewerPager, 0f)
                         MotionTokens.springTo(
-                            binding.ivFullImage, DynamicAnimation.TRANSLATION_Y, exitY,
+                            binding.rvViewerPager, DynamicAnimation.TRANSLATION_Y, exitY,
                             MotionTokens.SNAPPY_STIFFNESS, 0.9f
                         ) {
                             safeDismiss()
@@ -525,35 +824,7 @@ object ImageViewerDialog {
                 }
             }
         }
-
-        // Swipe-down-to-dismiss when zoom is at 1.0x and no dock/panel/crop is blocking
-        binding.ivFullImage.swipeDownListener = object : ZoomableImageView.SwipeDownListener {
-            override fun onSwipeDrag(deltaY: Float) {
-                if (isClosing || activePanelMode != null || isDockExpanded) return
-                val progress = (deltaY / (360f * density)).coerceIn(0f, 1f)
-                binding.ivFullImage.translationY = deltaY
-                val scale = (1f - progress * 0.22f).coerceIn(0.76f, 1f)
-                binding.ivFullImage.scaleX = scale
-                binding.ivFullImage.scaleY = scale
-                binding.vViewerScrim.alpha = (1f - progress * 0.72f).coerceIn(0.2f, 1f)
-                binding.viewerChromeTop.alpha = (1f - progress * 1.4f).coerceIn(0f, 1f)
-                binding.viewerChromeBottom.alpha = (1f - progress * 1.4f).coerceIn(0f, 1f)
-            }
-
-            override fun onSwipeRelease(deltaY: Float, velocityY: Float) {
-                if (isClosing || activePanelMode != null || isDockExpanded) return
-                if (deltaY > dismissThresholdPx || velocityY > 1100f * density) {
-                    closeWithAnimation()
-                } else {
-                    MotionTokens.springTo(binding.ivFullImage, DynamicAnimation.TRANSLATION_Y, 0f)
-                    MotionTokens.springTo(binding.ivFullImage, DynamicAnimation.SCALE_X, 1f)
-                    MotionTokens.springTo(binding.ivFullImage, DynamicAnimation.SCALE_Y, 1f)
-                    MotionTokens.springFade(binding.vViewerScrim, 1f)
-                    MotionTokens.springFade(binding.viewerChromeTop, 1f)
-                    MotionTokens.springFade(binding.viewerChromeBottom, 1f)
-                }
-            }
-        }
+        closeWithAnimationRef[0] = closeWithAnimation
 
         binding.btnViewerClose.setOnClickListener {
             when {
@@ -615,6 +886,13 @@ object ImageViewerDialog {
 
         binding.actionViewerRotate.setOnClickListener {
             if (isClosing || isProcessing || imageExecutor.isShutdown) return@setOnClickListener
+            val targetPath = currentItem.imagePath ?: return@setOnClickListener
+            val targetFile = File(targetPath)
+            if (!targetFile.exists()) {
+                Toast.makeText(context, "Screenshot file not found", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val targetIndex = currentIndex
             isProcessing = true
             binding.actionViewerRotate.isEnabled = false
             binding.actionViewerRotate.alpha = 0.5f
@@ -622,12 +900,11 @@ object ImageViewerDialog {
             binding.actionViewerEditCrop.alpha = 0.5f
             try {
                 imageExecutor.execute {
-                    val rotated = rotateImageFileClockwise90(file)
+                    val rotated = rotateImageFileClockwise90(targetFile)
                     mainHandler.post {
                         isProcessing = false
                         val hostAlive = context !is Activity || (!context.isFinishing && !context.isDestroyed)
                         if (!dialog.isShowing || !hostAlive || isClosing) {
-                            if (rotated != null && !rotated.isRecycled) rotated.recycle()
                             return@post
                         }
                         binding.actionViewerRotate.isEnabled = isDockExpanded
@@ -635,13 +912,11 @@ object ImageViewerDialog {
                         binding.actionViewerEditCrop.isEnabled = isDockExpanded
                         binding.actionViewerEditCrop.alpha = if (isDockExpanded) 1f else 0f
                         if (rotated != null) {
-                            val previous = currentBitmap
-                            currentBitmap = rotated
-                            binding.ivFullImage.setImageBitmap(rotated)
-                            if (previous !== rotated && !previous.isRecycled) {
-                                previous.recycle()
-                            }
-                            onImageRotated?.invoke(file.absolutePath)
+                            evictCacheForPath(targetFile.absolutePath)
+                            val newKey = cacheKeyForFile(targetFile)
+                            bitmapCache.put(newKey, rotated)
+                            pagerAdapter.notifyItemChanged(targetIndex)
+                            onImageRotated?.invoke(targetFile.absolutePath)
                         } else {
                             Toast.makeText(context, "Could not rotate screenshot", Toast.LENGTH_SHORT).show()
                         }
@@ -654,6 +929,11 @@ object ImageViewerDialog {
                 binding.actionViewerEditCrop.isEnabled = isDockExpanded
                 binding.actionViewerEditCrop.alpha = if (isDockExpanded) 1f else 0f
             }
+        }
+
+        binding.btnViewerPanelEdit.setOnClickListener {
+            val mode = activePanelMode ?: return@setOnClickListener
+            enterPanelEditMode(mode, requestFocusKeyboard = true)
         }
 
         binding.btnViewerPanelExpand.setOnClickListener {
@@ -680,8 +960,14 @@ object ImageViewerDialog {
                     Toast.makeText(context, "Solution saved", Toast.LENGTH_SHORT).show()
                 }
             }
+            pageItems[currentIndex] = currentItem
             syncDockDots()
-            closeNotePanel()
+            openedEmptyIntoEdit = false
+            if (trimmed.isNotBlank()) {
+                renderPanelViewMode(mode)
+            } else {
+                closeNotePanel()
+            }
         }
 
         binding.btnViewerCropCancel.setOnClickListener {
@@ -690,35 +976,39 @@ object ImageViewerDialog {
         }
         binding.btnViewerCropSave.setOnClickListener {
             if (isClosing || isProcessing || imageExecutor.isShutdown) return@setOnClickListener
+            val targetPath = currentItem.imagePath ?: return@setOnClickListener
+            val targetFile = File(targetPath)
+            if (!targetFile.exists()) {
+                Toast.makeText(context, "Screenshot file not found", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
             val normRect = binding.cropOverlayView.getNormalizedCropRect()
             if (normRect == null || normRect.width() < 0.04f || normRect.height() < 0.04f) {
                 Toast.makeText(context, "Adjust crop box first", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
+            val targetIndex = currentIndex
             isProcessing = true
             binding.btnViewerCropSave.isEnabled = false
             binding.btnViewerCropCancel.isEnabled = false
             try {
                 imageExecutor.execute {
-                    val cropped = cropImageFileNormalized(file, normRect)
+                    val cropped = cropImageFileNormalized(targetFile, normRect)
                     mainHandler.post {
                         isProcessing = false
                         val hostAlive = context !is Activity || (!context.isFinishing && !context.isDestroyed)
                         if (!dialog.isShowing || !hostAlive || isClosing) {
-                            if (cropped != null && !cropped.isRecycled) cropped.recycle()
                             return@post
                         }
                         binding.btnViewerCropSave.isEnabled = true
                         binding.btnViewerCropCancel.isEnabled = true
                         if (cropped != null) {
-                            val previous = currentBitmap
-                            currentBitmap = cropped
-                            binding.ivFullImage.setImageBitmap(cropped)
-                            if (previous !== cropped && !previous.isRecycled) {
-                                previous.recycle()
-                            }
+                            evictCacheForPath(targetFile.absolutePath)
+                            val newKey = cacheKeyForFile(targetFile)
+                            bitmapCache.put(newKey, cropped)
                             setCropMode(false)
-                            onImageRotated?.invoke(file.absolutePath)
+                            pagerAdapter.notifyItemChanged(targetIndex)
+                            onImageRotated?.invoke(targetFile.absolutePath)
                             Toast.makeText(context, "Screenshot cropped", Toast.LENGTH_SHORT).show()
                         } else {
                             Toast.makeText(context, "Could not crop screenshot", Toast.LENGTH_SHORT).show()
@@ -755,7 +1045,7 @@ object ImageViewerDialog {
             MotionTokens.cancelAllSprings(binding.vViewerScrim)
             MotionTokens.cancelAllSprings(binding.viewerChromeTop)
             MotionTokens.cancelAllSprings(binding.viewerChromeBottom)
-            MotionTokens.cancelAllSprings(binding.ivFullImage)
+            MotionTokens.cancelAllSprings(binding.rvViewerPager)
             MotionTokens.cancelAllSprings(binding.btnViewerDockHub)
             MotionTokens.cancelAllSprings(binding.ivViewerDockHubIcon)
             MotionTokens.cancelAllSprings(binding.ivViewerDockCloseIcon)
@@ -764,13 +1054,9 @@ object ImageViewerDialog {
             for (view in dockItems) {
                 MotionTokens.cancelAllSprings(view)
             }
-            binding.ivFullImage.swipeDownListener = null
-            binding.ivFullImage.isInteractionEnabled = true
-            binding.ivFullImage.setImageDrawable(null)
+            binding.rvViewerPager.adapter = null
+            bitmapCache.evictAll()
             binding.cropOverlayView.visibility = View.GONE
-            if (!currentBitmap.isRecycled) {
-                currentBitmap.recycle()
-            }
         }
 
         // Hero entrance morph from tapped thumbnail Rect
@@ -798,26 +1084,32 @@ object ImageViewerDialog {
                     binding.viewerRoot.getLocationOnScreen(loc)
                     val startTx = sourceRect.exactCenterX() - (loc[0] + pl + contentW / 2f)
                     val startTy = sourceRect.exactCenterY() - (loc[1] + pt + contentH / 2f)
-                    binding.ivFullImage.scaleX = startScale
-                    binding.ivFullImage.scaleY = startScale
-                    binding.ivFullImage.translationX = startTx
-                    binding.ivFullImage.translationY = startTy
-                    MotionTokens.springTo(binding.ivFullImage, DynamicAnimation.SCALE_X, 1f)
-                    MotionTokens.springTo(binding.ivFullImage, DynamicAnimation.SCALE_Y, 1f)
-                    MotionTokens.springTo(binding.ivFullImage, DynamicAnimation.TRANSLATION_X, 0f)
-                    MotionTokens.springTo(binding.ivFullImage, DynamicAnimation.TRANSLATION_Y, 0f)
+                    binding.rvViewerPager.scaleX = startScale
+                    binding.rvViewerPager.scaleY = startScale
+                    binding.rvViewerPager.translationX = startTx
+                    binding.rvViewerPager.translationY = startTy
+                    MotionTokens.springTo(binding.rvViewerPager, DynamicAnimation.SCALE_X, 1f)
+                    MotionTokens.springTo(binding.rvViewerPager, DynamicAnimation.SCALE_Y, 1f)
+                    MotionTokens.springTo(binding.rvViewerPager, DynamicAnimation.TRANSLATION_X, 0f)
+                    MotionTokens.springTo(binding.rvViewerPager, DynamicAnimation.TRANSLATION_Y, 0f)
                 } else {
-                    binding.ivFullImage.scaleX = 0.9f
-                    binding.ivFullImage.scaleY = 0.9f
-                    binding.ivFullImage.alpha = 0f
-                    MotionTokens.springFade(binding.ivFullImage, 1f)
-                    MotionTokens.springTo(binding.ivFullImage, DynamicAnimation.SCALE_X, 1f)
-                    MotionTokens.springTo(binding.ivFullImage, DynamicAnimation.SCALE_Y, 1f)
+                    binding.rvViewerPager.scaleX = 0.9f
+                    binding.rvViewerPager.scaleY = 0.9f
+                    binding.rvViewerPager.alpha = 0f
+                    MotionTokens.springFade(binding.rvViewerPager, 1f)
+                    MotionTokens.springTo(binding.rvViewerPager, DynamicAnimation.SCALE_X, 1f)
+                    MotionTokens.springTo(binding.rvViewerPager, DynamicAnimation.SCALE_Y, 1f)
                 }
             }
         }
 
         dialog.show()
+    }
+
+    private class PageViewHolder(
+        val imageView: ZoomableImageView
+    ) : RecyclerView.ViewHolder(imageView) {
+        var boundKey: String? = null
     }
 
     private fun cropImageFileNormalized(file: File, normRect: RectF): Bitmap? {

@@ -104,6 +104,9 @@ class DoubtAdapter(
         rebuildRows(onCommitted)
     }
 
+    fun getDisplayedItems(): List<DoubtItem> =
+        currentList.mapNotNull { (it as? Row.DoubtRow)?.doubt }
+
     fun setSelectionState(enabled: Boolean, ids: Set<String>) {
         val nextIds = if (enabled) ids.toSet() else emptySet()
         if (selectionMode == enabled && selectedIds == nextIds) return

@@ -520,9 +520,12 @@ class MainActivity : AppCompatActivity() {
                 val loc = IntArray(2)
                 sourceView.getLocationOnScreen(loc)
                 val rect = Rect(loc[0], loc[1], loc[0] + sourceView.width, loc[1] + sourceView.height)
+                val ordered = recentAdapter.getDisplayedItems()
+                val startIdx = ordered.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
                 ImageViewerDialog.show(
                     context = this,
-                    item = item,
+                    items = ordered.ifEmpty { listOf(item) },
+                    startIndex = startIdx,
                     sourceRect = rect,
                     onEditClick = { target ->
                         DoubtEditorDialogs.showEditDialog(this, repository, dialogThumbExecutor, target) {
@@ -720,9 +723,12 @@ class MainActivity : AppCompatActivity() {
                 val loc = IntArray(2)
                 sourceView.getLocationOnScreen(loc)
                 val rect = Rect(loc[0], loc[1], loc[0] + sourceView.width, loc[1] + sourceView.height)
+                val ordered = vaultItemsAdapter.getDisplayedItems()
+                val startIdx = ordered.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
                 ImageViewerDialog.show(
                     context = this,
-                    item = item,
+                    items = ordered.ifEmpty { listOf(item) },
+                    startIndex = startIdx,
                     sourceRect = rect,
                     onEditClick = { target ->
                         DoubtEditorDialogs.showEditDialog(this, repository, dialogThumbExecutor, target) {

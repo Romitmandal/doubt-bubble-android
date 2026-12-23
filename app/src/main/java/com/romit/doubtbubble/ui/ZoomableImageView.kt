@@ -49,7 +49,9 @@ class ZoomableImageView @JvmOverloads constructor(
     private var isSwipeDownActive = false
     private var velocityTracker: VelocityTracker? = null
 
-    fun isAtBaseZoom(): Boolean = currentScaleFactor <= 1.03f
+    fun isAtBaseZoom(): Boolean = currentScaleFactor <= 1.05f
+
+    fun isZoomedIn(): Boolean = currentScaleFactor > 1.05f
 
     fun resetZoom() {
         fitToScreen()
@@ -144,17 +146,29 @@ class ZoomableImageView @JvmOverloads constructor(
                 isSwipeDownActive = false
                 velocityTracker?.recycle()
                 velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
+                if (isZoomedIn()) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
+                if (isSwipeDownActive) {
+                    isSwipeDownActive = false
+                    swipeDownListener?.onSwipeRelease(0f, 0f)
+                }
             }
             MotionEvent.ACTION_MOVE -> {
                 velocityTracker?.addMovement(event)
-                if (scaleDetector.isInProgress) {
+                if (scaleDetector.isInProgress || event.pointerCount > 1) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
                     if (isSwipeDownActive) {
                         isSwipeDownActive = false
                         swipeDownListener?.onSwipeRelease(0f, 0f)
                     }
                     return true
                 }
-                if (isDragging && currentScaleFactor > 1.01f) {
+                if (isDragging && isZoomedIn()) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
                     val dx = event.x - lastTouch.x
                     val dy = event.y - lastTouch.y
                     imgMatrix.postTranslate(dx, dy)
@@ -166,6 +180,7 @@ class ZoomableImageView @JvmOverloads constructor(
                     val dxRaw = event.rawX - downRawX
                     if (!isSwipeDownActive && dyRaw > touchSlop && abs(dyRaw) > abs(dxRaw) * 1.2f) {
                         isSwipeDownActive = true
+                        parent?.requestDisallowInterceptTouchEvent(true)
                         // Subtract touchSlop on activation so drag starts smoothly with zero jump.
                         swipeOriginRawY = downRawY + touchSlop
                         MotionTokens.cancelViewSprings(
@@ -188,6 +203,7 @@ class ZoomableImageView @JvmOverloads constructor(
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                parent?.requestDisallowInterceptTouchEvent(false)
                 velocityTracker?.addMovement(event)
                 velocityTracker?.computeCurrentVelocity(1000)
                 val vy = velocityTracker?.yVelocity ?: 0f
