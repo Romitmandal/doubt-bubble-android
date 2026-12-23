@@ -24,7 +24,8 @@ data class DoubtItem(
     val trashed: Boolean = false,
     val trashedAt: Long? = null,
     val shortCode: String = "",
-    val ocrText: String = ""
+    val ocrText: String = "",
+    val solutionText: String = ""
 ) {
     val isEffectivelySolved: Boolean
         get() = isSolved || resolved

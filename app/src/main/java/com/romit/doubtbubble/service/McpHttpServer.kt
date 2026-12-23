@@ -733,6 +733,7 @@ class McpHttpServer(
                     item.shortCode.lowercase(Locale.ROOT).contains(searchQ) ||
                         item.title.lowercase(Locale.ROOT).contains(searchQ) ||
                         item.content.lowercase(Locale.ROOT).contains(searchQ) ||
+                        item.solutionText.lowercase(Locale.ROOT).contains(searchQ) ||
                         item.ocrText.lowercase(Locale.ROOT).contains(searchQ) ||
                         item.subject.lowercase(Locale.ROOT).contains(searchQ) ||
                         item.questionLabel.orEmpty().lowercase(Locale.ROOT).contains(searchQ) ||
@@ -773,8 +774,9 @@ class McpHttpServer(
         val json = parseJsonBody(rawBody)
         val title = optNullableString(json, "title")?.trim().orEmpty()
         val doubtText = (optNullableString(json, "doubtText") ?: optNullableString(json, "content"))?.trim().orEmpty()
-        if (title.isEmpty() && doubtText.isEmpty()) {
-            return errorResponse(400, "Bad Request", "Provide at least 'title' or 'doubtText'")
+        val solutionText = optNullableString(json, "solutionText")?.trim().orEmpty()
+        if (title.isEmpty() && doubtText.isEmpty() && solutionText.isEmpty()) {
+            return errorResponse(400, "Bad Request", "Provide at least 'title', 'doubtText', or 'solutionText'")
         }
 
         val rawType = optNullableString(json, "type") ?: optNullableString(json, "category")
@@ -830,7 +832,8 @@ class McpHttpServer(
                 solved = solved,
                 sessionLabel = sessionLabel,
                 vaultSubjectId = targetSubjectId,
-                vaultChapterId = targetChapterId
+                vaultChapterId = targetChapterId,
+                solutionText = solutionText
             )
         }
 
@@ -953,6 +956,11 @@ class McpHttpServer(
             json.has("content") && !json.isNull("content") -> json.optString("content")
             else -> null
         }
+        val solutionText = if (json.has("solutionText")) {
+            if (json.isNull("solutionText")) "" else json.optString("solutionText")
+        } else {
+            null
+        }
         val tags = if (json.has("tags")) {
             if (json.isNull("tags")) emptyList() else parseTagsField(json)
         } else {
@@ -1013,7 +1021,8 @@ class McpHttpServer(
                 subject = subject,
                 updateFolder = hasFolder,
                 targetVaultSubjectId = targetSubjectId,
-                targetVaultChapterId = targetChapterId
+                targetVaultChapterId = targetChapterId,
+                solutionText = solutionText
             )
         } ?: return errorResponse(404, "Not Found", "Item not found")
 
@@ -1060,6 +1069,7 @@ class McpHttpServer(
             put("shortCode", item.shortCode)
             put("title", item.title)
             put("doubtText", item.content)
+            put("solutionText", item.solutionText)
             put("ocrText", item.ocrText)
             put("folderId", folderId ?: JSONObject.NULL)
             put("subjectId", if (item.isVaulted) item.vaultSubjectId ?: JSONObject.NULL else JSONObject.NULL)
@@ -1149,6 +1159,6 @@ class McpHttpServer(
         private const val SOCKET_TIMEOUT_MS = 10_000
         private const val MAX_HEADER_BYTES = 64 * 1024
         private const val MAX_BODY_BYTES = 5 * 1024 * 1024
-        private const val FALLBACK_VERSION = "2.7.0"
+        private const val FALLBACK_VERSION = "2.8.0"
     }
 }

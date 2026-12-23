@@ -5,6 +5,8 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@android:color/transparent"
+    android:clipChildren="false"
+    android:clipToPadding="false"
     android:fitsSystemWindows="true">
 
     <View
@@ -18,13 +20,23 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:contentDescription="Captured question screenshot"
-        android:paddingTop="64dp"
+        android:paddingTop="60dp"
         android:paddingBottom="96dp" />
 
     <com.romit.doubtbubble.ui.CropOverlayView
         android:id="@+id/cropOverlayView"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:visibility="gone" />
+
+    <!-- Tap-outside backdrop used ONLY when the center dock is expanded (not when editing text panels) -->
+    <View
+        android:id="@+id/vViewerDockBackdrop"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#2E000000"
+        android:clickable="true"
+        android:focusable="true"
         android:visibility="gone" />
 
     <!-- Top Dark-Glass Chrome Bar -->
@@ -76,111 +88,369 @@
             android:background="@color/viewer_chrome_divider" />
     </LinearLayout>
 
-    <!-- Bottom Floating Hint & Dark-Glass Action Pill Row -->
-    <LinearLayout
+    <!-- Bottom Center-Out Bounce Dock Overlay -->
+    <FrameLayout
         android:id="@+id/viewerChromeBottom"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
-        android:background="@color/viewer_chrome_bg"
-        android:gravity="center_horizontal"
-        android:orientation="vertical"
-        android:paddingHorizontal="@dimen/space_4"
-        android:paddingTop="8dp"
-        android:paddingBottom="12dp">
+        android:clipChildren="false"
+        android:clipToPadding="false"
+        android:paddingBottom="16dp">
 
-        <TextView
-            android:id="@+id/tvViewerNotePreview"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="8dp"
-            android:background="@drawable/bg_viewer_pill_glass"
-            android:clickable="true"
-            android:ellipsize="end"
-            android:focusable="true"
-            android:lineSpacingExtra="2dp"
-            android:maxLines="2"
-            android:minHeight="40dp"
-            android:paddingHorizontal="14dp"
-            android:paddingVertical="9dp"
-            android:textColor="@color/viewer_text_primary"
-            android:textSize="12.5sp"
-            android:visibility="gone" />
-
+        <!-- Zoom Hint (shown while collapsed and not cropping/editing) -->
         <TextView
             android:id="@+id/tvViewerZoomHint"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="6dp"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="66dp"
+            android:background="@drawable/bg_viewer_pill_glass"
             android:ellipsize="end"
             android:maxLines="1"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="4dp"
             android:text="@string/viewer_zoom_hint"
             android:textColor="@color/viewer_text_secondary"
-            android:textSize="11.5sp" />
+            android:textSize="11sp" />
 
-        <LinearLayout
-            android:id="@+id/layoutViewerActions"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
+        <!-- Transparent touch-ready stage for the 5 center-out expanding options + hub -->
+        <FrameLayout
+            android:id="@+id/layoutViewerDockStage"
+            android:layout_width="match_parent"
+            android:layout_height="210dp"
+            android:layout_gravity="bottom"
+            android:clipChildren="false"
+            android:clipToPadding="false">
 
-            <ImageButton
-                android:id="@+id/btnViewerRotate"
-                android:layout_width="@dimen/touch_target_min"
-                android:layout_height="@dimen/touch_target_min"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/bg_viewer_pill_glass"
-                android:contentDescription="Rotate screenshot 90 degrees"
-                android:padding="12dp"
-                android:src="@drawable/ic_rotate_right"
-                app:tint="@color/viewer_text_primary" />
-
-            <ImageButton
-                android:id="@+id/btnViewerCrop"
-                android:layout_width="@dimen/touch_target_min"
-                android:layout_height="@dimen/touch_target_min"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/bg_viewer_pill_glass"
-                android:contentDescription="Crop screenshot"
-                android:padding="12dp"
-                android:src="@drawable/ic_crop"
-                app:tint="@color/viewer_text_primary" />
-
-            <ImageButton
-                android:id="@+id/btnViewerEdit"
-                android:layout_width="@dimen/touch_target_min"
-                android:layout_height="@dimen/touch_target_min"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/bg_viewer_pill_glass"
-                android:contentDescription="Edit doubt note"
-                android:padding="12dp"
-                android:src="@drawable/ic_edit"
-                app:tint="@color/viewer_text_primary" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnViewerShare"
-                style="@style/Widget.Material3.Button.OutlinedButton"
+            <!-- Twin sub-pill chooser above Crop/Edit when full Edit Details is available -->
+            <LinearLayout
+                android:id="@+id/layoutViewerEditSubChoice"
                 android:layout_width="wrap_content"
-                android:layout_height="48dp"
-                android:minHeight="48dp"
-                android:paddingHorizontal="18dp"
-                android:text="Share"
-                android:textColor="@color/viewer_text_primary"
-                android:textSize="13.5sp"
-                app:backgroundTint="@color/viewer_chrome_bg"
-                app:cornerRadius="999dp"
-                app:icon="@drawable/ic_share"
-                app:iconSize="18dp"
-                app:iconTint="@color/primary"
-                app:strokeColor="@color/overlay_glass_stroke"
-                app:strokeWidth="1dp" />
-        </LinearLayout>
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom|center_horizontal"
+                android:layout_marginBottom="146dp"
+                android:background="@drawable/bg_viewer_panel"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:padding="4dp"
+                android:visibility="gone">
 
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnViewerSubCrop"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:minWidth="0dp"
+                    android:minHeight="40dp"
+                    android:paddingHorizontal="14dp"
+                    android:text="Crop"
+                    android:textColor="@color/viewer_text_primary"
+                    android:textSize="12.5sp"
+                    app:cornerRadius="999dp"
+                    app:icon="@drawable/ic_crop"
+                    app:iconPadding="6dp"
+                    app:iconSize="16dp"
+                    app:iconTint="@color/primary" />
+
+                <View
+                    android:layout_width="1dp"
+                    android:layout_height="20dp"
+                    android:background="@color/viewer_chrome_divider" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnViewerSubDetails"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:minWidth="0dp"
+                    android:minHeight="40dp"
+                    android:paddingHorizontal="14dp"
+                    android:text="Details &amp; Tags"
+                    android:textColor="@color/viewer_text_primary"
+                    android:textSize="12.5sp"
+                    app:cornerRadius="999dp"
+                    app:icon="@drawable/ic_edit"
+                    app:iconPadding="6dp"
+                    app:iconSize="16dp"
+                    app:iconTint="@color/primary" />
+            </LinearLayout>
+
+            <!-- 1. Doubt (Left Outer Wing) -->
+            <LinearLayout
+                android:id="@+id/actionViewerDoubt"
+                android:layout_width="54dp"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom|center_horizontal"
+                android:layout_marginBottom="4dp"
+                android:alpha="0"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                android:visibility="invisible">
+
+                <FrameLayout
+                    android:layout_width="46dp"
+                    android:layout_height="46dp"
+                    android:background="@drawable/bg_viewer_dock_item">
+
+                    <ImageView
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:layout_gravity="center"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_note_text"
+                        app:tint="@color/primary" />
+
+                    <View
+                        android:id="@+id/vViewerDoubtDot"
+                        android:layout_width="9dp"
+                        android:layout_height="9dp"
+                        android:layout_gravity="top|end"
+                        android:layout_margin="5dp"
+                        android:background="@drawable/bg_viewer_dot_cobalt"
+                        android:visibility="gone" />
+                </FrameLayout>
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:maxLines="1"
+                    android:shadowColor="#B3000000"
+                    android:shadowDx="0"
+                    android:shadowDy="1"
+                    android:shadowRadius="4"
+                    android:text="Doubt"
+                    android:textColor="@color/viewer_text_primary"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- 2. Solution (Left Inner Wing) -->
+            <LinearLayout
+                android:id="@+id/actionViewerSolution"
+                android:layout_width="54dp"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom|center_horizontal"
+                android:layout_marginBottom="4dp"
+                android:alpha="0"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                android:visibility="invisible">
+
+                <FrameLayout
+                    android:layout_width="46dp"
+                    android:layout_height="46dp"
+                    android:background="@drawable/bg_viewer_dock_item">
+
+                    <ImageView
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:layout_gravity="center"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_bulb"
+                        app:tint="#5CE0A0" />
+
+                    <View
+                        android:id="@+id/vViewerSolutionDot"
+                        android:layout_width="9dp"
+                        android:layout_height="9dp"
+                        android:layout_gravity="top|end"
+                        android:layout_margin="5dp"
+                        android:background="@drawable/bg_viewer_dot_emerald"
+                        android:visibility="gone" />
+                </FrameLayout>
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:maxLines="1"
+                    android:shadowColor="#B3000000"
+                    android:shadowDx="0"
+                    android:shadowDy="1"
+                    android:shadowRadius="4"
+                    android:text="Solution"
+                    android:textColor="@color/viewer_text_primary"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- 3. Edit / Crop (Center Crown above Hub) -->
+            <LinearLayout
+                android:id="@+id/actionViewerEditCrop"
+                android:layout_width="62dp"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom|center_horizontal"
+                android:layout_marginBottom="4dp"
+                android:alpha="0"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                android:visibility="invisible">
+
+                <FrameLayout
+                    android:layout_width="46dp"
+                    android:layout_height="46dp"
+                    android:background="@drawable/bg_viewer_dock_item">
+
+                    <ImageView
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:layout_gravity="center"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_crop"
+                        app:tint="@color/viewer_text_primary" />
+                </FrameLayout>
+
+                <TextView
+                    android:id="@+id/tvViewerEditCropLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:maxLines="1"
+                    android:shadowColor="#B3000000"
+                    android:shadowDx="0"
+                    android:shadowDy="1"
+                    android:shadowRadius="4"
+                    android:text="Edit / Crop"
+                    android:textColor="@color/viewer_text_primary"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- 4. Rotate (Right Inner Wing) -->
+            <LinearLayout
+                android:id="@+id/actionViewerRotate"
+                android:layout_width="54dp"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom|center_horizontal"
+                android:layout_marginBottom="4dp"
+                android:alpha="0"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                android:visibility="invisible">
+
+                <FrameLayout
+                    android:layout_width="46dp"
+                    android:layout_height="46dp"
+                    android:background="@drawable/bg_viewer_dock_item">
+
+                    <ImageView
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:layout_gravity="center"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_rotate_right"
+                        app:tint="@color/viewer_text_primary" />
+                </FrameLayout>
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:maxLines="1"
+                    android:shadowColor="#B3000000"
+                    android:shadowDx="0"
+                    android:shadowDy="1"
+                    android:shadowRadius="4"
+                    android:text="Rotate"
+                    android:textColor="@color/viewer_text_primary"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- 5. Share (Right Outer Wing) -->
+            <LinearLayout
+                android:id="@+id/actionViewerShare"
+                android:layout_width="54dp"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom|center_horizontal"
+                android:layout_marginBottom="4dp"
+                android:alpha="0"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                android:visibility="invisible">
+
+                <FrameLayout
+                    android:layout_width="46dp"
+                    android:layout_height="46dp"
+                    android:background="@drawable/bg_viewer_dock_item">
+
+                    <ImageView
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:layout_gravity="center"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_share"
+                        app:tint="@color/primary" />
+                </FrameLayout>
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:maxLines="1"
+                    android:shadowColor="#B3000000"
+                    android:shadowDx="0"
+                    android:shadowDy="1"
+                    android:shadowRadius="4"
+                    android:text="Share"
+                    android:textColor="@color/viewer_text_primary"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Single Centered Hub Button (4-node spark glyph -> morphs to Close X) -->
+            <FrameLayout
+                android:id="@+id/btnViewerDockHub"
+                android:layout_width="54dp"
+                android:layout_height="54dp"
+                android:layout_gravity="bottom|center_horizontal"
+                android:layout_marginBottom="2dp"
+                android:background="@drawable/bg_viewer_dock_hub"
+                android:clickable="true"
+                android:contentDescription="Open image actions"
+                android:elevation="6dp"
+                android:focusable="true">
+
+                <ImageView
+                    android:id="@+id/ivViewerDockHubIcon"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:layout_gravity="center"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_dock_tools"
+                    app:tint="#A8CCFF" />
+
+                <ImageView
+                    android:id="@+id/ivViewerDockCloseIcon"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:layout_gravity="center"
+                    android:alpha="0"
+                    android:importantForAccessibility="no"
+                    android:rotation="-90"
+                    android:src="@drawable/ic_close"
+                    app:tint="@color/viewer_text_primary" />
+            </FrameLayout>
+        </FrameLayout>
+
+        <!-- Crop Confirm / Cancel Bar -->
         <LinearLayout
             android:id="@+id/layoutViewerCropActions"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:visibility="gone">
@@ -217,5 +487,108 @@
                 app:iconSize="18dp"
                 app:iconTint="@color/on_primary" />
         </LinearLayout>
+    </FrameLayout>
+
+    <!-- Slide-Up Scrollable Doubt / Solution Panel (Voice-typing safe: stays open until Save or Cancel) -->
+    <LinearLayout
+        android:id="@+id/layoutViewerNotePanel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:layout_marginHorizontal="12dp"
+        android:layout_marginBottom="12dp"
+        android:background="@drawable/bg_viewer_panel"
+        android:clickable="true"
+        android:elevation="12dp"
+        android:focusable="true"
+        android:orientation="vertical"
+        android:padding="14dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:id="@+id/ivViewerPanelIcon"
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_note_text"
+                app:tint="@color/primary" />
+
+            <TextView
+                android:id="@+id/tvViewerPanelTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:letterSpacing="0.06"
+                android:maxLines="1"
+                android:text="DOUBT NOTE"
+                android:textColor="@color/primary"
+                android:textSize="11.5sp"
+                android:textStyle="bold" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnViewerPanelCancel"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:minWidth="0dp"
+                android:minHeight="44dp"
+                android:paddingHorizontal="12dp"
+                android:text="Cancel"
+                android:textColor="@color/viewer_text_secondary"
+                android:textSize="13sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnViewerPanelSave"
+                style="@style/Widget.Material3.Button"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginStart="4dp"
+                android:minWidth="0dp"
+                android:minHeight="40dp"
+                android:paddingHorizontal="16dp"
+                android:text="Save"
+                android:textColor="#091321"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                app:backgroundTint="@color/primary"
+                app:cornerRadius="999dp" />
+        </LinearLayout>
+
+        <EditText
+            android:id="@+id/etViewerPanelText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/bg_viewer_input"
+            android:fadeScrollbars="false"
+            android:gravity="top|start"
+            android:importantForAutofill="no"
+            android:inputType="textMultiLine|textCapSentences"
+            android:lineSpacingExtra="3dp"
+            android:maxLines="10"
+            android:minLines="5"
+            android:overScrollMode="ifContentScrolls"
+            android:padding="13dp"
+            android:scrollbars="vertical"
+            android:textColor="@color/viewer_text_primary"
+            android:textColorHint="@color/viewer_text_secondary"
+            android:textSize="14.5sp" />
+
+        <TextView
+            android:id="@+id/tvViewerPanelHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Stays open until Save or Cancel — safe for voice typing."
+            android:textColor="@color/viewer_text_secondary"
+            android:textSize="11sp" />
     </LinearLayout>
 </FrameLayout>

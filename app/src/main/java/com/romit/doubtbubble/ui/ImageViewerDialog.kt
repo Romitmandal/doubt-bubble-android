@@ -3,8 +3,10 @@ package com.romit.doubtbubble.ui
 import android.app.Activity
 import android.app.Dialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.graphics.RectF
@@ -13,8 +15,14 @@ import android.os.Looper
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
+import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.dynamicanimation.animation.DynamicAnimation
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.romit.doubtbubble.R
+import com.romit.doubtbubble.data.DoubtRepository
 import com.romit.doubtbubble.databinding.DialogImageViewerBinding
 import com.romit.doubtbubble.model.DoubtItem
 import java.io.File
@@ -24,6 +32,11 @@ import java.util.concurrent.RejectedExecutionException
 import kotlin.math.max
 
 object ImageViewerDialog {
+
+    private enum class NotePanelMode {
+        DOUBT,
+        SOLUTION
+    }
 
     fun show(
         context: Context,
@@ -47,16 +60,23 @@ object ImageViewerDialog {
             return
         }
 
+        val repository = DoubtRepository.getInstance(context)
+        var currentItem = item
         var currentBitmap: Bitmap = initialBitmap
         var isProcessing = false
         var isCropMode = false
-        var isNoteExpanded = false
+        var isDockExpanded = false
+        var isEditSubOpen = false
+        var activePanelMode: NotePanelMode? = null
+        var panelOriginalText = ""
         val imageExecutor = Executors.newSingleThreadExecutor()
         val mainHandler = Handler(Looper.getMainLooper())
 
         val binding = DialogImageViewerBinding.inflate(LayoutInflater.from(context))
         val dialog = Dialog(context, android.R.style.Theme_Translucent_NoTitleBar)
         dialog.setContentView(binding.root)
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
 
         val density = context.resources.displayMetrics.density
         val dismissThresholdPx = 120f * density
@@ -72,32 +92,280 @@ object ImageViewerDialog {
             }
         }
 
-        val defaultTitle = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
-        val noteText = item.content.trim()
+        val hideKeyboard: () -> Unit = {
+            try {
+                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                imm.hideSoftInputFromWindow(binding.etViewerPanelText.windowToken, 0)
+            } catch (_: Exception) {
+            }
+        }
+
+        val defaultTitle = currentItem.questionLabel?.takeIf { it.isNotBlank() } ?: currentItem.title
         binding.tvViewerTitle.text = defaultTitle
         binding.ivFullImage.setImageBitmap(currentBitmap)
-        binding.btnViewerEdit.visibility = if (onEditClick != null) View.VISIBLE else View.GONE
-        if (noteText.isNotBlank()) {
-            binding.tvViewerNotePreview.visibility = View.VISIBLE
-            binding.tvViewerNotePreview.text = noteText
-            binding.tvViewerNotePreview.maxLines = 2
-            binding.tvViewerNotePreview.setOnClickListener {
-                isNoteExpanded = !isNoteExpanded
-                binding.tvViewerNotePreview.maxLines = if (isNoteExpanded) 6 else 2
+        binding.tvViewerEditCropLabel.text = if (onEditClick != null) "Edit / Crop" else "Crop"
+
+        val syncDockDots: () -> Unit = {
+            binding.vViewerDoubtDot.visibility = if (currentItem.content.isNotBlank()) View.VISIBLE else View.GONE
+            binding.vViewerSolutionDot.visibility = if (currentItem.solutionText.isNotBlank()) View.VISIBLE else View.GONE
+        }
+        syncDockDots()
+
+        val dockItems = listOf(
+            binding.actionViewerDoubt,
+            binding.actionViewerSolution,
+            binding.actionViewerEditCrop,
+            binding.actionViewerRotate,
+            binding.actionViewerShare
+        )
+
+        val setEditSubVisible: (Boolean) -> Unit = { visible ->
+            isEditSubOpen = visible
+            val sub = binding.layoutViewerEditSubChoice
+            if (visible) {
+                sub.visibility = View.VISIBLE
+                if (MotionTokens.isReducedMotion(context)) {
+                    sub.alpha = 1f
+                    sub.scaleX = 1f
+                    sub.scaleY = 1f
+                    sub.translationY = 0f
+                } else {
+                    sub.alpha = 0f
+                    sub.scaleX = 0.85f
+                    sub.scaleY = 0.85f
+                    sub.translationY = 10f * density
+                    MotionTokens.springFade(sub, 1f)
+                    MotionTokens.springTo(sub, DynamicAnimation.SCALE_X, 1f, MotionTokens.SNAPPY_STIFFNESS, MotionTokens.SNAPPY_DAMPING)
+                    MotionTokens.springTo(sub, DynamicAnimation.SCALE_Y, 1f, MotionTokens.SNAPPY_STIFFNESS, MotionTokens.SNAPPY_DAMPING)
+                    MotionTokens.springTo(sub, DynamicAnimation.TRANSLATION_Y, 0f, MotionTokens.SPATIAL_STIFFNESS, MotionTokens.SPATIAL_DAMPING)
+                }
+            } else {
+                MotionTokens.cancelAllSprings(sub)
+                sub.visibility = View.GONE
             }
-        } else {
-            binding.tvViewerNotePreview.visibility = View.GONE
+        }
+
+        val setDockExpanded: (Boolean, Boolean) -> Unit = { expanded, animate ->
+            if (expanded != isDockExpanded || !animate) {
+                isDockExpanded = expanded
+                if (!expanded) {
+                    setEditSubVisible(false)
+                }
+
+                // Disable pinch/swipe zoom only when panel or crop is active; dock backdrop handles taps
+                binding.vViewerDockBackdrop.visibility =
+                    if (expanded && activePanelMode == null && !isCropMode) View.VISIBLE else View.GONE
+                binding.tvViewerZoomHint.visibility =
+                    if (!expanded && activePanelMode == null && !isCropMode) View.VISIBLE else View.GONE
+
+                binding.btnViewerDockHub.setBackgroundResource(
+                    if (expanded) R.drawable.bg_viewer_dock_hub_active else R.drawable.bg_viewer_dock_hub
+                )
+                binding.btnViewerDockHub.contentDescription =
+                    if (expanded) "Close image actions" else "Open image actions"
+
+                // Compute safe horizontal spacing clamped strictly to screen width
+                val screenW = binding.viewerRoot.width.takeIf { it > 0 }
+                    ?: context.resources.displayMetrics.widthPixels
+                val safeHalfWing = (screenW - 76f * density) / 2f
+                val stepX = (safeHalfWing / 2f).coerceIn(48f * density, 62f * density)
+                val crownY = -74f * density
+
+                val targets = listOf(
+                    Triple(binding.actionViewerDoubt, -stepX * 2f, -2f * density),
+                    Triple(binding.actionViewerSolution, -stepX, -2f * density),
+                    Triple(binding.actionViewerEditCrop, 0f, crownY),
+                    Triple(binding.actionViewerRotate, stepX, -2f * density),
+                    Triple(binding.actionViewerShare, stepX * 2f, -2f * density)
+                )
+
+                val reduced = !animate || MotionTokens.isReducedMotion(context)
+                if (expanded) {
+                    if (reduced) {
+                        binding.ivViewerDockHubIcon.alpha = 0f
+                        binding.ivViewerDockHubIcon.rotation = 90f
+                        binding.ivViewerDockCloseIcon.alpha = 1f
+                        binding.ivViewerDockCloseIcon.rotation = 0f
+                        for ((view, tx, ty) in targets) {
+                            MotionTokens.cancelAllSprings(view)
+                            view.visibility = View.VISIBLE
+                            view.isEnabled = true
+                            view.alpha = 1f
+                            view.scaleX = 1f
+                            view.scaleY = 1f
+                            view.translationX = tx
+                            view.translationY = ty
+                        }
+                    } else {
+                        MotionTokens.springFade(binding.ivViewerDockHubIcon, 0f)
+                        MotionTokens.springTo(binding.ivViewerDockHubIcon, DynamicAnimation.ROTATION, 90f, MotionTokens.SNAPPY_STIFFNESS, MotionTokens.SNAPPY_DAMPING)
+                        MotionTokens.springFade(binding.ivViewerDockCloseIcon, 1f)
+                        MotionTokens.springTo(binding.ivViewerDockCloseIcon, DynamicAnimation.ROTATION, 0f, MotionTokens.SPATIAL_STIFFNESS, 0.62f)
+                        MotionTokens.popView(binding.btnViewerDockHub, 0.88f)
+
+                        targets.forEachIndexed { idx, (view, tx, ty) ->
+                            MotionTokens.cancelAllSprings(view)
+                            view.visibility = View.VISIBLE
+                            view.isEnabled = true
+                            view.alpha = 0f
+                            view.scaleX = 0.28f
+                            view.scaleY = 0.28f
+                            view.translationX = 0f
+                            view.translationY = 0f
+                            val delay = when (idx) {
+                                1, 3 -> 0L      // inner wings lead
+                                2 -> 25L        // crown rises right after
+                                else -> 45L     // outer wings follow
+                            }
+                            view.postDelayed({
+                                if (!dialog.isShowing || isClosing || !isDockExpanded) return@postDelayed
+                                MotionTokens.springFade(view, 1f)
+                                MotionTokens.springTo(view, DynamicAnimation.TRANSLATION_X, tx, 420f, 0.62f)
+                                MotionTokens.springTo(view, DynamicAnimation.TRANSLATION_Y, ty, 420f, 0.62f)
+                                MotionTokens.springTo(view, DynamicAnimation.SCALE_X, 1f, 460f, 0.58f)
+                                MotionTokens.springTo(view, DynamicAnimation.SCALE_Y, 1f, 460f, 0.58f)
+                            }, delay)
+                        }
+                    }
+                } else {
+                    for (view in dockItems) {
+                        view.isEnabled = false
+                    }
+                    if (reduced) {
+                        binding.ivViewerDockHubIcon.alpha = 1f
+                        binding.ivViewerDockHubIcon.rotation = 0f
+                        binding.ivViewerDockCloseIcon.alpha = 0f
+                        binding.ivViewerDockCloseIcon.rotation = -90f
+                        for (view in dockItems) {
+                            MotionTokens.cancelAllSprings(view)
+                            view.visibility = View.INVISIBLE
+                            view.alpha = 0f
+                            view.translationX = 0f
+                            view.translationY = 0f
+                            view.scaleX = 0.3f
+                            view.scaleY = 0.3f
+                        }
+                    } else {
+                        MotionTokens.springFade(binding.ivViewerDockHubIcon, 1f)
+                        MotionTokens.springTo(binding.ivViewerDockHubIcon, DynamicAnimation.ROTATION, 0f, MotionTokens.SPATIAL_STIFFNESS, 0.68f)
+                        MotionTokens.springFade(binding.ivViewerDockCloseIcon, 0f)
+                        MotionTokens.springTo(binding.ivViewerDockCloseIcon, DynamicAnimation.ROTATION, -90f, MotionTokens.SNAPPY_STIFFNESS, MotionTokens.SNAPPY_DAMPING)
+
+                        for (view in dockItems) {
+                            MotionTokens.springFade(view, 0f) {
+                                if (!isDockExpanded) {
+                                    view.visibility = View.INVISIBLE
+                                }
+                            }
+                            MotionTokens.springTo(view, DynamicAnimation.TRANSLATION_X, 0f, MotionTokens.SNAPPY_STIFFNESS, 0.85f)
+                            MotionTokens.springTo(view, DynamicAnimation.TRANSLATION_Y, 0f, MotionTokens.SNAPPY_STIFFNESS, 0.85f)
+                            MotionTokens.springTo(view, DynamicAnimation.SCALE_X, 0.3f, MotionTokens.SNAPPY_STIFFNESS, 0.85f)
+                            MotionTokens.springTo(view, DynamicAnimation.SCALE_Y, 0.3f, MotionTokens.SNAPPY_STIFFNESS, 0.85f)
+                        }
+                    }
+                }
+            }
+        }
+
+        val closeNotePanel: () -> Unit = {
+            hideKeyboard()
+            activePanelMode = null
+            binding.ivFullImage.isInteractionEnabled = !isCropMode
+            val panel = binding.layoutViewerNotePanel
+            if (MotionTokens.isReducedMotion(context)) {
+                MotionTokens.cancelAllSprings(panel)
+                panel.visibility = View.GONE
+            } else {
+                MotionTokens.springFade(panel, 0f) {
+                    if (activePanelMode == null) {
+                        panel.visibility = View.GONE
+                    }
+                }
+                MotionTokens.springTo(panel, DynamicAnimation.TRANSLATION_Y, 44f * density, MotionTokens.SNAPPY_STIFFNESS, 0.88f)
+            }
+            binding.viewerChromeBottom.visibility = View.VISIBLE
+            binding.tvViewerZoomHint.visibility = if (!isDockExpanded && !isCropMode) View.VISIBLE else View.GONE
+            binding.vViewerDockBackdrop.visibility = if (isDockExpanded && !isCropMode) View.VISIBLE else View.GONE
+        }
+
+        val requestCancelNotePanel: () -> Unit = {
+            val currentText = binding.etViewerPanelText.text?.toString().orEmpty()
+            if (currentText != panelOriginalText) {
+                val label = if (activePanelMode == NotePanelMode.SOLUTION) "solution" else "doubt note"
+                MaterialAlertDialogBuilder(context)
+                    .setTitle("Discard changes?")
+                    .setMessage("Your unsaved edits to this $label will be lost.")
+                    .setPositiveButton("Discard") { _, _ -> closeNotePanel() }
+                    .setNegativeButton("Keep Editing", null)
+                    .show()
+            } else {
+                closeNotePanel()
+            }
+        }
+
+        val openNotePanel: (NotePanelMode) -> Unit = { mode ->
+            setDockExpanded(false, true)
+            activePanelMode = mode
+            binding.ivFullImage.isInteractionEnabled = false
+            binding.vViewerDockBackdrop.visibility = View.GONE
+            binding.viewerChromeBottom.visibility = View.GONE
+
+            val isSolution = mode == NotePanelMode.SOLUTION
+            val accentColor = if (isSolution) {
+                Color.parseColor("#5CE0A0")
+            } else {
+                ContextCompat.getColor(context, R.color.primary)
+            }
+
+            binding.ivViewerPanelIcon.setImageResource(
+                if (isSolution) R.drawable.ic_bulb else R.drawable.ic_note_text
+            )
+            binding.ivViewerPanelIcon.imageTintList = ColorStateList.valueOf(accentColor)
+            binding.tvViewerPanelTitle.text = if (isSolution) "SOLUTION / TRICK / FORMAT" else "DOUBT NOTE"
+            binding.tvViewerPanelTitle.setTextColor(accentColor)
+            binding.btnViewerPanelSave.backgroundTintList = ColorStateList.valueOf(accentColor)
+
+            val initialText = if (isSolution) currentItem.solutionText else currentItem.content
+            panelOriginalText = initialText
+            binding.etViewerPanelText.hint = if (isSolution) {
+                "Add a formula, trick, shortcut, or solution..."
+            } else {
+                "Write your full doubt note here..."
+            }
+            binding.etViewerPanelText.setText(initialText)
+            binding.etViewerPanelText.setSelection(initialText.length)
+
+            val panel = binding.layoutViewerNotePanel
+            panel.visibility = View.VISIBLE
+            if (MotionTokens.isReducedMotion(context)) {
+                panel.alpha = 1f
+                panel.translationY = 0f
+                panel.scaleX = 1f
+                panel.scaleY = 1f
+            } else {
+                panel.alpha = 0f
+                panel.translationY = 56f * density
+                panel.scaleX = 0.96f
+                panel.scaleY = 0.96f
+                MotionTokens.springFade(panel, 1f)
+                MotionTokens.springTo(panel, DynamicAnimation.TRANSLATION_Y, 0f, MotionTokens.SPATIAL_STIFFNESS, MotionTokens.SPATIAL_DAMPING)
+                MotionTokens.springTo(panel, DynamicAnimation.SCALE_X, 1f, MotionTokens.SPATIAL_STIFFNESS, MotionTokens.SPATIAL_DAMPING)
+                MotionTokens.springTo(panel, DynamicAnimation.SCALE_Y, 1f, MotionTokens.SPATIAL_STIFFNESS, MotionTokens.SPATIAL_DAMPING)
+            }
         }
 
         val setCropMode: (Boolean) -> Unit = { enabled ->
             isCropMode = enabled
-            binding.ivFullImage.isInteractionEnabled = !enabled
+            if (enabled) {
+                setDockExpanded(false, false)
+            }
+            binding.ivFullImage.isInteractionEnabled = !enabled && activePanelMode == null
             if (enabled) {
                 binding.ivFullImage.resetZoom()
                 binding.tvViewerTitle.text = "Crop Screenshot"
-                binding.tvViewerNotePreview.visibility = View.GONE
                 binding.tvViewerZoomHint.visibility = View.GONE
-                binding.layoutViewerActions.visibility = View.GONE
+                binding.layoutViewerDockStage.visibility = View.GONE
+                binding.vViewerDockBackdrop.visibility = View.GONE
                 binding.layoutViewerCropActions.visibility = View.VISIBLE
                 binding.cropOverlayView.visibility = View.VISIBLE
                 binding.ivFullImage.post {
@@ -110,15 +378,15 @@ object ImageViewerDialog {
                 binding.tvViewerTitle.text = defaultTitle
                 binding.cropOverlayView.visibility = View.GONE
                 binding.layoutViewerCropActions.visibility = View.GONE
-                binding.layoutViewerActions.visibility = View.VISIBLE
+                binding.layoutViewerDockStage.visibility = View.VISIBLE
                 binding.tvViewerZoomHint.visibility = View.VISIBLE
-                binding.tvViewerNotePreview.visibility = if (noteText.isNotBlank()) View.VISIBLE else View.GONE
             }
         }
 
         val closeWithAnimation: () -> Unit = {
             if (!isClosing) {
                 isClosing = true
+                hideKeyboard()
                 if (MotionTokens.isReducedMotion(context)) {
                     safeDismiss()
                 } else {
@@ -174,10 +442,10 @@ object ImageViewerDialog {
             }
         }
 
-        // Swipe-down-to-dismiss when zoom is at 1.0x
+        // Swipe-down-to-dismiss when zoom is at 1.0x and no dock/panel/crop is blocking
         binding.ivFullImage.swipeDownListener = object : ZoomableImageView.SwipeDownListener {
             override fun onSwipeDrag(deltaY: Float) {
-                if (isClosing) return
+                if (isClosing || activePanelMode != null || isDockExpanded) return
                 val progress = (deltaY / (360f * density)).coerceIn(0f, 1f)
                 binding.ivFullImage.translationY = deltaY
                 val scale = (1f - progress * 0.22f).coerceIn(0.76f, 1f)
@@ -189,7 +457,7 @@ object ImageViewerDialog {
             }
 
             override fun onSwipeRelease(deltaY: Float, velocityY: Float) {
-                if (isClosing) return
+                if (isClosing || activePanelMode != null || isDockExpanded) return
                 if (deltaY > dismissThresholdPx || velocityY > 1100f * density) {
                     closeWithAnimation()
                 } else {
@@ -204,23 +472,129 @@ object ImageViewerDialog {
         }
 
         binding.btnViewerClose.setOnClickListener {
-            if (isCropMode && !isProcessing) {
-                setCropMode(false)
-            } else {
-                closeWithAnimation()
+            when {
+                activePanelMode != null -> requestCancelNotePanel()
+                isCropMode && !isProcessing -> setCropMode(false)
+                isDockExpanded -> setDockExpanded(false, true)
+                else -> closeWithAnimation()
             }
         }
-        binding.btnViewerShare.setOnClickListener { onShareClick(item) }
-        binding.btnViewerEdit.setOnClickListener {
+
+        binding.vViewerDockBackdrop.setOnClickListener {
+            if (activePanelMode == null && isDockExpanded) {
+                setDockExpanded(false, true)
+            }
+        }
+
+        binding.btnViewerDockHub.setOnClickListener {
+            if (isClosing || isProcessing || isCropMode || activePanelMode != null) return@setOnClickListener
+            setDockExpanded(!isDockExpanded, true)
+        }
+
+        binding.actionViewerDoubt.setOnClickListener {
+            if (isClosing || isProcessing) return@setOnClickListener
+            openNotePanel(NotePanelMode.DOUBT)
+        }
+
+        binding.actionViewerSolution.setOnClickListener {
+            if (isClosing || isProcessing) return@setOnClickListener
+            openNotePanel(NotePanelMode.SOLUTION)
+        }
+
+        binding.actionViewerEditCrop.setOnClickListener {
+            if (isClosing || isProcessing) return@setOnClickListener
+            if (onEditClick != null) {
+                setEditSubVisible(!isEditSubOpen)
+            } else {
+                setCropMode(true)
+            }
+        }
+
+        binding.btnViewerSubCrop.setOnClickListener {
+            if (isClosing || isProcessing) return@setOnClickListener
+            setEditSubVisible(false)
+            setCropMode(true)
+        }
+
+        binding.btnViewerSubDetails.setOnClickListener {
             if (isClosing || isProcessing) return@setOnClickListener
             isClosing = true
             safeDismiss()
-            onEditClick?.invoke(item)
+            onEditClick?.invoke(currentItem)
         }
-        binding.btnViewerCrop.setOnClickListener {
+
+        binding.actionViewerShare.setOnClickListener {
             if (isClosing || isProcessing) return@setOnClickListener
-            setCropMode(true)
+            setDockExpanded(false, true)
+            onShareClick(currentItem)
         }
+
+        binding.actionViewerRotate.setOnClickListener {
+            if (isClosing || isProcessing || imageExecutor.isShutdown) return@setOnClickListener
+            isProcessing = true
+            binding.actionViewerRotate.isEnabled = false
+            binding.actionViewerRotate.alpha = 0.5f
+            binding.actionViewerEditCrop.isEnabled = false
+            binding.actionViewerEditCrop.alpha = 0.5f
+            try {
+                imageExecutor.execute {
+                    val rotated = rotateImageFileClockwise90(file)
+                    mainHandler.post {
+                        isProcessing = false
+                        val hostAlive = context !is Activity || (!context.isFinishing && !context.isDestroyed)
+                        if (!dialog.isShowing || !hostAlive || isClosing) {
+                            if (rotated != null && !rotated.isRecycled) rotated.recycle()
+                            return@post
+                        }
+                        binding.actionViewerRotate.isEnabled = isDockExpanded
+                        binding.actionViewerRotate.alpha = if (isDockExpanded) 1f else 0f
+                        binding.actionViewerEditCrop.isEnabled = isDockExpanded
+                        binding.actionViewerEditCrop.alpha = if (isDockExpanded) 1f else 0f
+                        if (rotated != null) {
+                            val previous = currentBitmap
+                            currentBitmap = rotated
+                            binding.ivFullImage.setImageBitmap(rotated)
+                            if (previous !== rotated && !previous.isRecycled) {
+                                previous.recycle()
+                            }
+                            onImageRotated?.invoke(file.absolutePath)
+                        } else {
+                            Toast.makeText(context, "Could not rotate screenshot", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            } catch (_: RejectedExecutionException) {
+                isProcessing = false
+                binding.actionViewerRotate.isEnabled = isDockExpanded
+                binding.actionViewerRotate.alpha = if (isDockExpanded) 1f else 0f
+                binding.actionViewerEditCrop.isEnabled = isDockExpanded
+                binding.actionViewerEditCrop.alpha = if (isDockExpanded) 1f else 0f
+            }
+        }
+
+        binding.btnViewerPanelCancel.setOnClickListener {
+            requestCancelNotePanel()
+        }
+
+        binding.btnViewerPanelSave.setOnClickListener {
+            val mode = activePanelMode ?: return@setOnClickListener
+            val trimmed = binding.etViewerPanelText.text?.toString()?.trim().orEmpty()
+            when (mode) {
+                NotePanelMode.DOUBT -> {
+                    repository.updateScreenshotDoubtNote(currentItem.id, trimmed)
+                    currentItem = currentItem.copy(content = trimmed)
+                    Toast.makeText(context, "Doubt note saved", Toast.LENGTH_SHORT).show()
+                }
+                NotePanelMode.SOLUTION -> {
+                    repository.updateSolutionText(currentItem.id, trimmed)
+                    currentItem = currentItem.copy(solutionText = trimmed)
+                    Toast.makeText(context, "Solution saved", Toast.LENGTH_SHORT).show()
+                }
+            }
+            syncDockDots()
+            closeNotePanel()
+        }
+
         binding.btnViewerCropCancel.setOnClickListener {
             if (isProcessing) return@setOnClickListener
             setCropMode(false)
@@ -268,55 +642,14 @@ object ImageViewerDialog {
                 binding.btnViewerCropCancel.isEnabled = true
             }
         }
-        binding.btnViewerRotate.setOnClickListener {
-            if (isClosing || isProcessing || imageExecutor.isShutdown) return@setOnClickListener
-            isProcessing = true
-            binding.btnViewerRotate.isEnabled = false
-            binding.btnViewerRotate.alpha = 0.5f
-            binding.btnViewerCrop.isEnabled = false
-            binding.btnViewerCrop.alpha = 0.5f
-            try {
-                imageExecutor.execute {
-                    val rotated = rotateImageFileClockwise90(file)
-                    mainHandler.post {
-                        isProcessing = false
-                        val hostAlive = context !is Activity || (!context.isFinishing && !context.isDestroyed)
-                        if (!dialog.isShowing || !hostAlive || isClosing) {
-                            if (rotated != null && !rotated.isRecycled) rotated.recycle()
-                            return@post
-                        }
-                        binding.btnViewerRotate.isEnabled = true
-                        binding.btnViewerRotate.alpha = 1f
-                        binding.btnViewerCrop.isEnabled = true
-                        binding.btnViewerCrop.alpha = 1f
-                        if (rotated != null) {
-                            val previous = currentBitmap
-                            currentBitmap = rotated
-                            binding.ivFullImage.setImageBitmap(rotated)
-                            if (previous !== rotated && !previous.isRecycled) {
-                                previous.recycle()
-                            }
-                            onImageRotated?.invoke(file.absolutePath)
-                        } else {
-                            Toast.makeText(context, "Could not rotate screenshot", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                }
-            } catch (_: RejectedExecutionException) {
-                isProcessing = false
-                binding.btnViewerRotate.isEnabled = true
-                binding.btnViewerRotate.alpha = 1f
-                binding.btnViewerCrop.isEnabled = true
-                binding.btnViewerCrop.alpha = 1f
-            }
-        }
 
         dialog.setOnKeyListener { _, keyCode, event ->
             if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-                if (isCropMode && !isProcessing) {
-                    setCropMode(false)
-                } else {
-                    closeWithAnimation()
+                when {
+                    activePanelMode != null -> requestCancelNotePanel()
+                    isCropMode && !isProcessing -> setCropMode(false)
+                    isDockExpanded -> setDockExpanded(false, true)
+                    else -> closeWithAnimation()
                 }
                 true
             } else {
@@ -331,6 +664,14 @@ object ImageViewerDialog {
             MotionTokens.cancelAllSprings(binding.viewerChromeTop)
             MotionTokens.cancelAllSprings(binding.viewerChromeBottom)
             MotionTokens.cancelAllSprings(binding.ivFullImage)
+            MotionTokens.cancelAllSprings(binding.btnViewerDockHub)
+            MotionTokens.cancelAllSprings(binding.ivViewerDockHubIcon)
+            MotionTokens.cancelAllSprings(binding.ivViewerDockCloseIcon)
+            MotionTokens.cancelAllSprings(binding.layoutViewerEditSubChoice)
+            MotionTokens.cancelAllSprings(binding.layoutViewerNotePanel)
+            for (view in dockItems) {
+                MotionTokens.cancelAllSprings(view)
+            }
             binding.ivFullImage.swipeDownListener = null
             binding.ivFullImage.isInteractionEnabled = true
             binding.ivFullImage.setImageDrawable(null)
@@ -340,7 +681,7 @@ object ImageViewerDialog {
             }
         }
 
-        // Hero entrance morph from tapped thumbnail Rect (same screen coordinate space via viewerRoot)
+        // Hero entrance morph from tapped thumbnail Rect
         if (!MotionTokens.isReducedMotion(context)) {
             binding.vViewerScrim.alpha = 0f
             binding.viewerChromeTop.alpha = 0f

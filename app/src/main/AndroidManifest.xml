@@ -40,7 +40,8 @@
         <activity
             android:name=".ui.ReviseActivity"
             android:exported="false"
-            android:theme="@style/Theme.DoubtBubble" />
+            android:theme="@style/Theme.DoubtBubble"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".ui.SettingsActivity"

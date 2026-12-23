@@ -4,21 +4,24 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.text.method.ScrollingMovementMethod
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.dynamicanimation.animation.DynamicAnimation
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.romit.doubtbubble.R
 import com.romit.doubtbubble.data.DoubtRepository
 import com.romit.doubtbubble.data.VaultRepository
@@ -47,8 +50,16 @@ class ReviseActivity : AppCompatActivity() {
     private var masteredCount = 0
     private var totalUniqueCount = 0
     private var previousMasteredDisplay = 0
+    private enum class DrawerMode {
+        DOUBT_NOTE,
+        SOLUTION
+    }
+
     private var isAnswerRevealed = false
     private var isPeeking = false
+    private var activeDrawerMode: DrawerMode? = null
+    private var isDrawerEditing = false
+    private var drawerOriginalText = ""
     private var hasCelebratedComplete = false
     private val uiHandler = Handler(Looper.getMainLooper())
     private var peekRunnable: Runnable? = null
@@ -94,6 +105,18 @@ class ReviseActivity : AppCompatActivity() {
         touchSlop = ViewConfiguration.get(this).scaledTouchSlop
         syncAnswerContentInteractivity()
         setupControls()
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    isDrawerEditing -> requestCancelDrawerEdit()
+                    activeDrawerMode != null -> closeDrawer(animate = true)
+                    else -> {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    }
+                }
+            }
+        })
 
         if (savedInstanceState != null) {
             val savedIds = savedInstanceState.getStringArrayList(STATE_REMAINING_IDS)
@@ -274,6 +297,59 @@ class ReviseActivity : AppCompatActivity() {
             setCurtainVisible(visible = true, animate = true)
         }
 
+        binding.btnReviseExpandNote.setOnClickListener {
+            if (!isAnswerRevealed) return@setOnClickListener
+            openDrawer(DrawerMode.DOUBT_NOTE, startInEdit = false)
+        }
+
+        binding.tvReviseAnswerContent.setOnClickListener {
+            if (!isAnswerRevealed) {
+                isAnswerRevealed = true
+                setCurtainVisible(visible = false, animate = true)
+            } else {
+                openDrawer(DrawerMode.DOUBT_NOTE, startInEdit = false)
+            }
+        }
+
+        binding.btnReviseSolutionPill.setOnClickListener {
+            MotionTokens.popView(it, 0.96f)
+            openDrawer(DrawerMode.SOLUTION, startInEdit = false)
+        }
+
+        binding.btnReviseDrawerCollapse.setOnClickListener {
+            if (isDrawerEditing) {
+                requestCancelDrawerEdit()
+            } else {
+                closeDrawer(animate = true)
+            }
+        }
+
+        binding.btnReviseDrawerHide.setOnClickListener {
+            closeDrawer(animate = true)
+            cancelPeekTimer()
+            isPeeking = false
+            isAnswerRevealed = false
+            setCurtainVisible(visible = true, animate = true)
+        }
+
+        binding.btnReviseDrawerEdit.setOnClickListener {
+            val mode = activeDrawerMode ?: return@setOnClickListener
+            enterDrawerEditMode(mode)
+        }
+
+        binding.layoutReviseDrawerEmpty.setOnClickListener {
+            val mode = activeDrawerMode ?: return@setOnClickListener
+            enterDrawerEditMode(mode)
+        }
+
+        binding.btnReviseDrawerCancel.setOnClickListener {
+            requestCancelDrawerEdit()
+        }
+
+        binding.btnReviseDrawerSave.setOnClickListener {
+            saveDrawerEdit()
+        }
+
         binding.cardReviseThumb.setOnClickListener { thumb ->
             val current = queue.firstOrNull() ?: return@setOnClickListener
             val loc = IntArray(2)
@@ -334,6 +410,7 @@ class ReviseActivity : AppCompatActivity() {
             return
         }
 
+        closeDrawer(animate = false)
         isAnswerRevealed = false
         isPeeking = false
         setCurtainVisible(visible = true, animate = false)
@@ -401,6 +478,226 @@ class ReviseActivity : AppCompatActivity() {
             "DOUBT NOTE"
         }
         binding.tvReviseAnswerContent.text = note.ifBlank { "(No attached note — try solving mentally and swipe Got It once done.)" }
+
+        val hasSolution = current.solutionText.isNotBlank()
+        binding.btnReviseSolutionPill.setBackgroundResource(
+            if (hasSolution) R.drawable.bg_revise_solution_pill_filled else R.drawable.bg_revise_solution_pill
+        )
+        binding.tvReviseSolutionPillState.text = if (hasSolution) "Saved" else "Add"
+        binding.tvReviseSolutionPillState.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (hasSolution) R.color.category_note_text else R.color.text_tertiary
+            )
+        )
+        binding.ivReviseSolutionPillIcon.imageTintList = ColorStateList.valueOf(
+            ContextCompat.getColor(
+                this,
+                if (hasSolution) R.color.category_note_text else R.color.text_secondary
+            )
+        )
+
+        // If drawer is currently open in view mode, refresh its text live
+        if (activeDrawerMode != null && !isDrawerEditing) {
+            renderDrawerContent(activeDrawerMode!!, current)
+        }
+    }
+
+    private fun openDrawer(mode: DrawerMode, startInEdit: Boolean) {
+        val current = queue.firstOrNull() ?: return
+        activeDrawerMode = mode
+        isDrawerEditing = false
+        binding.reviseCard.swipeEnabled = true
+
+        val isSolution = mode == DrawerMode.SOLUTION
+        val accentColor = ContextCompat.getColor(
+            this,
+            if (isSolution) R.color.category_note_text else R.color.primary
+        )
+        binding.ivReviseDrawerIcon.setImageResource(
+            if (isSolution) R.drawable.ic_bulb else R.drawable.ic_note_text
+        )
+        binding.ivReviseDrawerIcon.imageTintList = ColorStateList.valueOf(accentColor)
+        binding.tvReviseDrawerTitle.text = if (isSolution) "SOLUTION / TRICK" else "DOUBT NOTE"
+        binding.tvReviseDrawerTitle.setTextColor(accentColor)
+        binding.btnReviseDrawerEdit.setTextColor(accentColor)
+        binding.btnReviseDrawerEdit.iconTint = ColorStateList.valueOf(accentColor)
+        binding.btnReviseDrawerHide.visibility = if (isSolution) View.GONE else View.VISIBLE
+
+        renderDrawerContent(mode, current)
+
+        val drawer = binding.layoutReviseDrawer
+        drawer.visibility = View.VISIBLE
+        if (MotionTokens.isReducedMotion(this)) {
+            MotionTokens.cancelAllSprings(drawer)
+            drawer.alpha = 1f
+            drawer.translationY = 0f
+            drawer.scaleY = 1f
+        } else {
+            val density = resources.displayMetrics.density
+            drawer.alpha = 0f
+            drawer.translationY = 48f * density
+            drawer.scaleY = 0.94f
+            MotionTokens.springFade(drawer, 1f)
+            MotionTokens.springTo(
+                drawer,
+                DynamicAnimation.TRANSLATION_Y,
+                0f,
+                MotionTokens.SPATIAL_STIFFNESS,
+                MotionTokens.SPATIAL_DAMPING
+            )
+            MotionTokens.springTo(
+                drawer,
+                DynamicAnimation.SCALE_Y,
+                1f,
+                MotionTokens.SPATIAL_STIFFNESS,
+                0.68f
+            )
+        }
+
+        if (startInEdit) {
+            enterDrawerEditMode(mode)
+        }
+    }
+
+    private fun renderDrawerContent(mode: DrawerMode, item: DoubtItem) {
+        val text = if (mode == DrawerMode.SOLUTION) item.solutionText.trim() else item.content.trim()
+        binding.layoutReviseDrawerEdit.visibility = View.GONE
+        binding.svReviseDrawerView.visibility = View.VISIBLE
+        binding.btnReviseDrawerEdit.visibility = View.VISIBLE
+        if (text.isBlank()) {
+            binding.tvReviseDrawerBody.visibility = View.GONE
+            binding.layoutReviseDrawerEmpty.visibility = View.VISIBLE
+            binding.tvReviseDrawerEmptyTitle.text = if (mode == DrawerMode.SOLUTION) {
+                "Add a trick, formula, or solution..."
+            } else {
+                "No doubt note yet — tap to add one"
+            }
+        } else {
+            binding.layoutReviseDrawerEmpty.visibility = View.GONE
+            binding.tvReviseDrawerBody.visibility = View.VISIBLE
+            binding.tvReviseDrawerBody.text = text
+        }
+    }
+
+    private fun enterDrawerEditMode(mode: DrawerMode) {
+        val current = queue.firstOrNull() ?: return
+        isDrawerEditing = true
+        binding.reviseCard.swipeEnabled = false
+        val isSolution = mode == DrawerMode.SOLUTION
+        val initial = if (isSolution) current.solutionText else current.content
+        drawerOriginalText = initial
+
+        binding.svReviseDrawerView.visibility = View.GONE
+        binding.btnReviseDrawerEdit.visibility = View.GONE
+        binding.btnReviseDrawerHide.visibility = View.GONE
+        binding.layoutReviseDrawerEdit.visibility = View.VISIBLE
+
+        val accentColor = ContextCompat.getColor(
+            this,
+            if (isSolution) R.color.category_note_text else R.color.primary
+        )
+        binding.btnReviseDrawerSave.backgroundTintList = ColorStateList.valueOf(accentColor)
+        binding.etReviseDrawerInput.hint = if (isSolution) {
+            "Write a formula, trick, shortcut, or solution..."
+        } else {
+            "Write your doubt note..."
+        }
+        binding.etReviseDrawerInput.setText(initial)
+        binding.etReviseDrawerInput.setSelection(initial.length)
+        binding.etReviseDrawerInput.requestFocus()
+        binding.etReviseDrawerInput.post {
+            try {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                imm.showSoftInput(binding.etReviseDrawerInput, InputMethodManager.SHOW_IMPLICIT)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun requestCancelDrawerEdit() {
+        val currentText = binding.etReviseDrawerInput.text?.toString().orEmpty()
+        if (currentText != drawerOriginalText) {
+            val label = if (activeDrawerMode == DrawerMode.SOLUTION) "solution" else "doubt note"
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Discard changes?")
+                .setMessage("Your unsaved edits to this $label will be lost.")
+                .setPositiveButton("Discard") { _, _ -> exitDrawerEditMode() }
+                .setNegativeButton("Keep Editing", null)
+                .show()
+        } else {
+            exitDrawerEditMode()
+        }
+    }
+
+    private fun exitDrawerEditMode() {
+        hideDrawerKeyboard()
+        isDrawerEditing = false
+        binding.reviseCard.swipeEnabled = true
+        val mode = activeDrawerMode ?: return
+        val current = queue.firstOrNull() ?: return
+        binding.btnReviseDrawerHide.visibility = if (mode == DrawerMode.SOLUTION) View.GONE else View.VISIBLE
+        renderDrawerContent(mode, current)
+    }
+
+    private fun saveDrawerEdit() {
+        val mode = activeDrawerMode ?: return
+        val current = queue.firstOrNull() ?: return
+        val trimmed = binding.etReviseDrawerInput.text?.toString()?.trim().orEmpty()
+        val updated = when (mode) {
+            DrawerMode.DOUBT_NOTE -> {
+                repository.updateScreenshotDoubtNote(current.id, trimmed)
+                Toast.makeText(this, "Doubt note saved", Toast.LENGTH_SHORT).show()
+                current.copy(content = trimmed)
+            }
+            DrawerMode.SOLUTION -> {
+                repository.updateSolutionText(current.id, trimmed)
+                Toast.makeText(this, "Solution saved", Toast.LENGTH_SHORT).show()
+                current.copy(solutionText = trimmed)
+            }
+        }
+        queue.removeFirst()
+        queue.addFirst(updated)
+        val idx = initialItems.indexOfFirst { it.id == updated.id }
+        if (idx >= 0) initialItems[idx] = updated
+        hideDrawerKeyboard()
+        isDrawerEditing = false
+        binding.reviseCard.swipeEnabled = true
+        binding.btnReviseDrawerHide.visibility = if (mode == DrawerMode.SOLUTION) View.GONE else View.VISIBLE
+        bindCardMetadata(updated)
+        renderDrawerContent(mode, updated)
+    }
+
+    private fun closeDrawer(animate: Boolean) {
+        hideDrawerKeyboard()
+        activeDrawerMode = null
+        isDrawerEditing = false
+        binding.reviseCard.swipeEnabled = true
+        val drawer = binding.layoutReviseDrawer
+        if (!animate || MotionTokens.isReducedMotion(this)) {
+            MotionTokens.cancelAllSprings(drawer)
+            drawer.visibility = View.GONE
+            drawer.alpha = 1f
+            drawer.translationY = 0f
+            drawer.scaleY = 1f
+            return
+        }
+        val density = resources.displayMetrics.density
+        MotionTokens.springFade(drawer, 0f) {
+            if (activeDrawerMode == null) {
+                drawer.visibility = View.GONE
+            }
+        }
+        MotionTokens.springTo(drawer, DynamicAnimation.TRANSLATION_Y, 36f * density, MotionTokens.SNAPPY_STIFFNESS, 0.88f)
+        MotionTokens.springTo(drawer, DynamicAnimation.SCALE_Y, 0.95f, MotionTokens.SNAPPY_STIFFNESS, 0.88f)
+    }
+
+    private fun hideDrawerKeyboard() {
+        try {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.hideSoftInputFromWindow(binding.etReviseDrawerInput.windowToken, 0)
+        } catch (_: Exception) {
+        }
     }
 
     private fun cancelPeekTimer() {
@@ -470,16 +767,9 @@ class ReviseActivity : AppCompatActivity() {
 
     private fun syncAnswerContentInteractivity() {
         val interactive = isAnswerRevealed
+        binding.btnReviseExpandNote.visibility = if (interactive) View.VISIBLE else View.GONE
         binding.btnReviseHideNote.visibility = if (interactive) View.VISIBLE else View.GONE
-        binding.tvReviseAnswerContent.isEnabled = interactive
-        binding.tvReviseAnswerContent.movementMethod = if (interactive) {
-            ScrollingMovementMethod.getInstance()
-        } else {
-            null
-        }
-        if (!interactive) {
-            binding.tvReviseAnswerContent.scrollTo(0, 0)
-        }
+        binding.tvReviseAnswerContent.isEnabled = true
     }
 
     private fun setCurtainVisible(visible: Boolean, animate: Boolean) {
@@ -582,6 +872,7 @@ class ReviseActivity : AppCompatActivity() {
     override fun onDestroy() {
         cancelPeekTimer()
         uiHandler.removeCallbacksAndMessages(null)
+        MotionTokens.cancelAllSprings(binding.layoutReviseDrawer)
         imageExecutor.shutdownNow()
         clearCurrentBitmap()
         super.onDestroy()

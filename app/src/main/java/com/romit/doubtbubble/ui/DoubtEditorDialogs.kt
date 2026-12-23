@@ -39,6 +39,7 @@ object DoubtEditorDialogs {
         dialogBinding.tilEditContent.hint = "Doubt details"
         dialogBinding.chipGroupEditCategory.check(R.id.chipEditCatNote)
         val activeTags = mutableListOf<String>()
+        wireSolutionToggle(dialogBinding, initialSolution = "")
         wireSectionAndQNumberBar(dialogBinding)
         wireTagEditor(
             context = activity,
@@ -55,7 +56,8 @@ object DoubtEditorDialogs {
             .setPositiveButton("Add") { _, _ ->
                 val title = dialogBinding.etEditTitle.text?.toString()?.trim().orEmpty()
                 val content = dialogBinding.etEditContent.text?.toString()?.trim().orEmpty()
-                if (title.isEmpty() && content.isEmpty()) {
+                val solutionText = dialogBinding.etEditSolution.text?.toString()?.trim().orEmpty()
+                if (title.isEmpty() && content.isEmpty() && solutionText.isEmpty()) {
                     Toast.makeText(activity, "Enter a title or note first", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
@@ -98,12 +100,15 @@ object DoubtEditorDialogs {
                     targetSessionLabel = session.rawLabel,
                     targetStartMillis = session.startMillis,
                     targetEndMillis = session.endMillis,
-                    isSolved = dialogBinding.switchEditResolved.isChecked
+                    isSolved = dialogBinding.switchEditResolved.isChecked,
+                    solutionText = solutionText
                 )
                 Toast.makeText(activity, "Added note to ${session.title}", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Cancel", null)
             .create()
+
+        dialog.setCanceledOnTouchOutside(false)
 
         dialog.window?.setSoftInputMode(
             WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
@@ -269,6 +274,7 @@ object DoubtEditorDialogs {
         val initialTitle = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
         dialogBinding.etEditTitle.setText(initialTitle)
         dialogBinding.etEditContent.setText(item.content)
+        wireSolutionToggle(dialogBinding, initialSolution = item.solutionText)
         dialogBinding.switchEditResolved.isChecked = item.isEffectivelySolved
 
         val initialCatChip = when (item.category) {
@@ -375,6 +381,7 @@ object DoubtEditorDialogs {
                     forceAppendForCapture = preserveCategorySuffix
                 )
                 val newContent = dialogBinding.etEditContent.text?.toString()?.trim().orEmpty()
+                val newSolutionText = dialogBinding.etEditSolution.text?.toString()?.trim().orEmpty()
                 val newSubject = when (dialogBinding.chipGroupEditSubject.checkedChipId) {
                     R.id.chipEditMath -> "Math"
                     R.id.chipEditScience -> "Science"
@@ -403,6 +410,7 @@ object DoubtEditorDialogs {
                         title = newTitle,
                         questionLabel = if (item.questionLabel != null || !item.imagePath.isNullOrBlank()) newTitle else null,
                         content = newContent,
+                        solutionText = newSolutionText,
                         subject = newSubject,
                         category = newCategory,
                         tags = DoubtItem.normalizeTags(activeTags),
@@ -416,6 +424,8 @@ object DoubtEditorDialogs {
             }
             .setNegativeButton("Cancel", null)
             .create()
+
+        dialog.setCanceledOnTouchOutside(false)
 
         dialog.setOnDismissListener {
             dialogDismissed = true
@@ -462,6 +472,46 @@ object DoubtEditorDialogs {
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun wireSolutionToggle(
+        dialogBinding: DialogEditDoubtBinding,
+        initialSolution: String
+    ) {
+        val cleanInitial = initialSolution.trim()
+        dialogBinding.etEditSolution.setText(cleanInitial)
+        var isExpanded = cleanInitial.isNotEmpty()
+
+        val updateBadge: (String) -> Unit = { text ->
+            val hasText = text.trim().isNotEmpty()
+            dialogBinding.tvEditSolutionBadge.text = if (hasText) "Added" else "Optional"
+            dialogBinding.tvEditSolutionBadge.setTextColor(
+                ContextCompat.getColor(
+                    dialogBinding.root.context,
+                    if (hasText) R.color.category_note_text else R.color.text_tertiary
+                )
+            )
+        }
+        updateBadge(cleanInitial)
+        dialogBinding.tilEditSolution.visibility = if (isExpanded) View.VISIBLE else View.GONE
+        dialogBinding.ivEditSolutionChevron.rotation = if (isExpanded) 180f else 0f
+
+        dialogBinding.etEditSolution.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                updateBadge(s?.toString().orEmpty())
+            }
+        })
+
+        dialogBinding.layoutToggleEditSolution.setOnClickListener {
+            isExpanded = !isExpanded
+            dialogBinding.tilEditSolution.visibility = if (isExpanded) View.VISIBLE else View.GONE
+            MotionTokens.springRotate(dialogBinding.ivEditSolutionChevron, if (isExpanded) 180f else 0f)
+            if (isExpanded) {
+                MotionTokens.popView(dialogBinding.tilEditSolution, 0.96f)
+            }
+        }
     }
 
     private fun wireSectionAndQNumberBar(dialogBinding: DialogEditDoubtBinding) {

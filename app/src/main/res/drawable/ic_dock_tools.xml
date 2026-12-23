@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Sleek 4-node bento / contextual tools glyph -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M5,7a2,2 0 1,1 4,0a2,2 0 1,1 -4,0zM15,7a2,2 0 1,1 4,0a2,2 0 1,1 -4,0zM5,17a2,2 0 1,1 4,0a2,2 0 1,1 -4,0zM15,17a2,2 0 1,1 4,0a2,2 0 1,1 -4,0z" />
+    <!-- Subtle center diamond spark -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,9.2L14.8,12L12,14.8L9.2,12z" />
+</vector>

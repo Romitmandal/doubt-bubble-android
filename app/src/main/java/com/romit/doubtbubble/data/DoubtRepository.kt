@@ -400,6 +400,26 @@ class DoubtRepository private constructor(context: Context) {
         return changed
     }
 
+    fun updateSolutionText(id: String, solutionText: String): Boolean {
+        var changed = false
+        val trimmed = solutionText.trim()
+        synchronized(lock) {
+            val idx = doubts.indexOfFirst { it.id == id }
+            if (idx >= 0) {
+                val current = doubts[idx]
+                if (current.solutionText != trimmed) {
+                    doubts[idx] = current.copy(solutionText = trimmed)
+                    saveToDiskLocked()
+                    changed = true
+                }
+            }
+        }
+        if (changed) {
+            notifyListeners()
+        }
+        return changed
+    }
+
     fun moveDoubtToSession(
         id: String,
         targetSessionId: String?,
@@ -787,11 +807,13 @@ class DoubtRepository private constructor(context: Context) {
         solved: Boolean = false,
         sessionLabel: String = "",
         vaultSubjectId: String? = null,
-        vaultChapterId: String? = null
+        vaultChapterId: String? = null,
+        solutionText: String = ""
     ): DoubtItem {
         val today = LocalDate.now().toString()
         val trimmedTitle = rawTitle.trim()
         val trimmedContent = content.trim()
+        val trimmedSolution = solutionText.trim()
         val cleanTags = DoubtItem.normalizeTags(tags)
         val cleanVaultSubject = vaultSubjectId?.takeIf { it.isNotBlank() }
         val cleanVaultChapter = if (cleanVaultSubject != null) {
@@ -838,7 +860,8 @@ class DoubtRepository private constructor(context: Context) {
                 tags = cleanTags,
                 trashed = false,
                 trashedAt = null,
-                shortCode = allocateShortCodeLocked()
+                shortCode = allocateShortCodeLocked(),
+                solutionText = trimmedSolution
             )
             doubts.add(created)
             saveToDiskLocked()
@@ -857,7 +880,8 @@ class DoubtRepository private constructor(context: Context) {
         subject: String? = null,
         updateFolder: Boolean = false,
         targetVaultSubjectId: String? = null,
-        targetVaultChapterId: String? = null
+        targetVaultChapterId: String? = null,
+        solutionText: String? = null
     ): DoubtItem? {
         var result: DoubtItem? = null
         var changed = false
@@ -883,6 +907,7 @@ class DoubtRepository private constructor(context: Context) {
                 cur.questionLabel
             }
             val nextContent = content?.trim() ?: cur.content
+            val nextSolutionText = solutionText?.trim() ?: cur.solutionText
             val nextTags = if (tags != null) DoubtItem.normalizeTags(tags) else cur.tags
             val nextSolved = solved ?: cur.isEffectivelySolved
             val nextSubject = subject?.trim() ?: cur.subject
@@ -915,6 +940,7 @@ class DoubtRepository private constructor(context: Context) {
                 title = nextTitle,
                 questionLabel = nextQLabel,
                 content = nextContent,
+                solutionText = nextSolutionText,
                 tags = nextTags,
                 resolved = nextSolved,
                 isSolved = nextSolved,
@@ -1402,11 +1428,13 @@ class DoubtRepository private constructor(context: Context) {
         targetStartMillis: Long?,
         targetEndMillis: Long?,
         isSolved: Boolean = false,
-        questionLabel: String? = null
+        questionLabel: String? = null,
+        solutionText: String = ""
     ): AddResult {
         val cleanDateIso = targetDateIso.takeIf { it.isNotBlank() } ?: LocalDate.now().toString()
         val trimmedTitle = rawTitle.trim()
         val trimmedContent = content.trim()
+        val trimmedSolution = solutionText.trim()
         val cleanTags = DoubtItem.normalizeTags(tags)
         val isQuickOrCustom = isSyntheticSectionId(targetSessionId)
         val cleanStart = if (isQuickOrCustom) null else targetStartMillis?.takeIf { it > 0L }
@@ -1455,7 +1483,8 @@ class DoubtRepository private constructor(context: Context) {
                 questionLabel = finalQuestionLabel,
                 isSolved = isSolved,
                 tags = cleanTags,
-                shortCode = allocateShortCodeLocked()
+                shortCode = allocateShortCodeLocked(),
+                solutionText = trimmedSolution
             )
             doubts.add(item)
             saveToDiskLocked()
@@ -2601,6 +2630,11 @@ class DoubtRepository private constructor(context: Context) {
         } else {
             ""
         }
+        val solutionText = if (obj.has("solutionText") && !obj.isNull("solutionText")) {
+            obj.optString("solutionText", "").trim()
+        } else {
+            ""
+        }
 
         return DoubtItem(
             id = obj.optString("id").takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
@@ -2626,7 +2660,8 @@ class DoubtRepository private constructor(context: Context) {
             trashed = trashed,
             trashedAt = trashedAt,
             shortCode = shortCode,
-            ocrText = ocrText
+            ocrText = ocrText,
+            solutionText = solutionText
         )
     }
 
@@ -2673,6 +2708,7 @@ class DoubtRepository private constructor(context: Context) {
                 }
                 if (item.shortCode.isNotBlank()) put("shortCode", item.shortCode)
                 if (item.ocrText.isNotBlank()) put("ocrText", item.ocrText)
+                if (item.solutionText.isNotBlank()) put("solutionText", item.solutionText)
             }
             arr.put(obj)
         }
