@@ -571,6 +571,12 @@
                             android:textColorHint="@color/text_tertiary"
                             android:textSize="14.5sp" />
 
+                        <com.romit.doubtbubble.ui.SymbolsStripView
+                            android:id="@+id/symbolsStripRevise"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp" />
+
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"

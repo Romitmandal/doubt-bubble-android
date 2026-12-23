@@ -533,6 +533,16 @@
                 android:textSize="11.5sp"
                 android:textStyle="bold" />
 
+            <ImageButton
+                android:id="@+id/btnViewerPanelExpand"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Expand panel"
+                android:padding="9dp"
+                android:src="@drawable/ic_expand"
+                app:tint="@color/viewer_text_secondary" />
+
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnViewerPanelCancel"
                 style="@style/Widget.Material3.Button.TextButton"
@@ -540,7 +550,7 @@
                 android:layout_height="44dp"
                 android:minWidth="0dp"
                 android:minHeight="44dp"
-                android:paddingHorizontal="12dp"
+                android:paddingHorizontal="10dp"
                 android:text="Cancel"
                 android:textColor="@color/viewer_text_secondary"
                 android:textSize="13sp" />
@@ -565,16 +575,15 @@
         <EditText
             android:id="@+id/etViewerPanelText"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_height="0dp"
             android:layout_marginTop="10dp"
+            android:layout_weight="1"
             android:background="@drawable/bg_viewer_input"
             android:fadeScrollbars="false"
             android:gravity="top|start"
             android:importantForAutofill="no"
             android:inputType="textMultiLine|textCapSentences"
             android:lineSpacingExtra="3dp"
-            android:maxLines="10"
-            android:minLines="5"
             android:overScrollMode="ifContentScrolls"
             android:padding="13dp"
             android:scrollbars="vertical"
@@ -582,11 +591,17 @@
             android:textColorHint="@color/viewer_text_secondary"
             android:textSize="14.5sp" />
 
+        <com.romit.doubtbubble.ui.SymbolsStripView
+            android:id="@+id/symbolsStripViewer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" />
+
         <TextView
             android:id="@+id/tvViewerPanelHint"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="7dp"
             android:text="Stays open until Save or Cancel — safe for voice typing."
             android:textColor="@color/viewer_text_secondary"
             android:textSize="11sp" />

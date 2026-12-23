@@ -20,6 +20,8 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.FloatPropertyCompat
+import androidx.dynamicanimation.animation.SpringAnimation
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.romit.doubtbubble.R
 import com.romit.doubtbubble.data.DoubtRepository
@@ -68,6 +70,8 @@ object ImageViewerDialog {
         var isDockExpanded = false
         var isEditSubOpen = false
         var activePanelMode: NotePanelMode? = null
+        var isPanelExpanded = false
+        var panelHeightAnim: SpringAnimation? = null
         var panelOriginalText = ""
         val imageExecutor = Executors.newSingleThreadExecutor()
         val mainHandler = Handler(Looper.getMainLooper())
@@ -104,6 +108,82 @@ object ImageViewerDialog {
         binding.tvViewerTitle.text = defaultTitle
         binding.ivFullImage.setImageBitmap(currentBitmap)
         binding.tvViewerEditCropLabel.text = if (onEditClick != null) "Edit / Crop" else "Crop"
+        binding.symbolsStripViewer.setDarkGlassStyle(true)
+        binding.symbolsStripViewer.attachTarget(binding.etViewerPanelText)
+
+        val panelHeightProp = object : FloatPropertyCompat<View>("viewerPanelHeight") {
+            override fun getValue(view: View): Float = view.layoutParams.height.toFloat()
+            override fun setValue(view: View, value: Float) {
+                val lp = view.layoutParams
+                lp.height = value.toInt().coerceAtLeast(1)
+                view.layoutParams = lp
+            }
+        }
+
+        val computePanelHeights: () -> Pair<Int, Int> = {
+            val rootH = binding.viewerRoot.height.takeIf { it > 0 }
+                ?: context.resources.displayMetrics.heightPixels
+            val maxAvail = (rootH - (76f * density).toInt()).coerceAtLeast((220f * density).toInt())
+            val compact = ((rootH * 0.36f).toInt())
+                .coerceIn((250f * density).toInt(), (320f * density).toInt())
+                .coerceAtMost(maxAvail)
+            val expanded = maxAvail.coerceAtLeast(compact)
+            compact to expanded
+        }
+
+        val applyPanelExpandedState: (Boolean, Boolean) -> Unit = { expanded, animate ->
+            isPanelExpanded = expanded
+            binding.btnViewerPanelExpand.setImageResource(
+                if (expanded) R.drawable.ic_shrink else R.drawable.ic_expand
+            )
+            binding.btnViewerPanelExpand.contentDescription =
+                if (expanded) "Collapse panel" else "Expand panel"
+
+            val (compactH, expandedH) = computePanelHeights()
+            val targetH = if (expanded) expandedH else compactH
+            val panel = binding.layoutViewerNotePanel
+
+            panelHeightAnim?.cancel()
+            panelHeightAnim = null
+
+            if (!animate || MotionTokens.isReducedMotion(context)) {
+                val lp = panel.layoutParams
+                lp.height = targetH
+                panel.layoutParams = lp
+            } else {
+                if (panel.layoutParams.height <= 0) {
+                    val lp = panel.layoutParams
+                    lp.height = compactH
+                    panel.layoutParams = lp
+                }
+                MotionTokens.popView(binding.btnViewerPanelExpand, 0.86f)
+                panelHeightAnim = MotionTokens.createFloatAnimation(
+                    target = panel,
+                    property = panelHeightProp,
+                    finalValue = targetH.toFloat(),
+                    stiffness = MotionTokens.SPATIAL_STIFFNESS,
+                    dampingRatio = MotionTokens.SPATIAL_DAMPING
+                ).apply {
+                    start()
+                }
+            }
+        }
+
+        val layoutChangeListener = View.OnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            val newH = bottom - top
+            val oldH = oldBottom - oldTop
+            if (activePanelMode != null && newH != oldH && newH > 0) {
+                val (compactH, expandedH) = computePanelHeights()
+                val lp = binding.layoutViewerNotePanel.layoutParams
+                val target = if (isPanelExpanded) expandedH else compactH.coerceAtMost(expandedH)
+                if (lp.height != target) {
+                    panelHeightAnim?.cancel()
+                    lp.height = target
+                    binding.layoutViewerNotePanel.layoutParams = lp
+                }
+            }
+        }
+        binding.viewerRoot.addOnLayoutChangeListener(layoutChangeListener)
 
         val syncDockDots: () -> Unit = {
             binding.vViewerDoubtDot.visibility = if (currentItem.content.isNotBlank()) View.VISIBLE else View.GONE
@@ -269,7 +349,10 @@ object ImageViewerDialog {
 
         val closeNotePanel: () -> Unit = {
             hideKeyboard()
+            panelHeightAnim?.cancel()
+            panelHeightAnim = null
             activePanelMode = null
+            isPanelExpanded = false
             binding.ivFullImage.isInteractionEnabled = !isCropMode
             val panel = binding.layoutViewerNotePanel
             if (MotionTokens.isReducedMotion(context)) {
@@ -334,6 +417,7 @@ object ImageViewerDialog {
             }
             binding.etViewerPanelText.setText(initialText)
             binding.etViewerPanelText.setSelection(initialText.length)
+            applyPanelExpandedState(false, false)
 
             val panel = binding.layoutViewerNotePanel
             panel.visibility = View.VISIBLE
@@ -572,6 +656,11 @@ object ImageViewerDialog {
             }
         }
 
+        binding.btnViewerPanelExpand.setOnClickListener {
+            if (activePanelMode == null) return@setOnClickListener
+            applyPanelExpandedState(!isPanelExpanded, true)
+        }
+
         binding.btnViewerPanelCancel.setOnClickListener {
             requestCancelNotePanel()
         }
@@ -660,6 +749,9 @@ object ImageViewerDialog {
         dialog.setOnDismissListener {
             mainHandler.removeCallbacksAndMessages(null)
             imageExecutor.shutdownNow()
+            panelHeightAnim?.cancel()
+            panelHeightAnim = null
+            binding.viewerRoot.removeOnLayoutChangeListener(layoutChangeListener)
             MotionTokens.cancelAllSprings(binding.vViewerScrim)
             MotionTokens.cancelAllSprings(binding.viewerChromeTop)
             MotionTokens.cancelAllSprings(binding.viewerChromeBottom)

@@ -350,6 +350,8 @@ class ReviseActivity : AppCompatActivity() {
             saveDrawerEdit()
         }
 
+        binding.symbolsStripRevise.attachTarget(binding.etReviseDrawerInput)
+
         binding.cardReviseThumb.setOnClickListener { thumb ->
             val current = queue.firstOrNull() ?: return@setOnClickListener
             val loc = IntArray(2)

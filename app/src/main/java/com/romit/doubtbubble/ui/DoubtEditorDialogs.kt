@@ -40,6 +40,7 @@ object DoubtEditorDialogs {
         dialogBinding.chipGroupEditCategory.check(R.id.chipEditCatNote)
         val activeTags = mutableListOf<String>()
         wireSolutionToggle(dialogBinding, initialSolution = "")
+        wireSymbolsStrip(dialogBinding)
         wireSectionAndQNumberBar(dialogBinding)
         wireTagEditor(
             context = activity,
@@ -275,6 +276,7 @@ object DoubtEditorDialogs {
         dialogBinding.etEditTitle.setText(initialTitle)
         dialogBinding.etEditContent.setText(item.content)
         wireSolutionToggle(dialogBinding, initialSolution = item.solutionText)
+        wireSymbolsStrip(dialogBinding)
         dialogBinding.switchEditResolved.isChecked = item.isEffectivelySolved
 
         val initialCatChip = when (item.category) {
@@ -472,6 +474,18 @@ object DoubtEditorDialogs {
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun wireSymbolsStrip(dialogBinding: DialogEditDoubtBinding) {
+        dialogBinding.symbolsStripEdit.setTargetProvider {
+            when {
+                dialogBinding.etEditSolution.hasFocus() -> dialogBinding.etEditSolution
+                dialogBinding.etEditContent.hasFocus() -> dialogBinding.etEditContent
+                dialogBinding.tilEditSolution.visibility == View.VISIBLE &&
+                    dialogBinding.etEditSolution.isFocused -> dialogBinding.etEditSolution
+                else -> dialogBinding.etEditContent
+            }
+        }
     }
 
     private fun wireSolutionToggle(
