@@ -24,6 +24,7 @@ class ZoomableImageView @JvmOverloads constructor(
 ) : AppCompatImageView(context, attrs, defStyleAttr) {
 
     interface SwipeDownListener {
+        fun onSwipeStart() {}
         fun onSwipeDrag(deltaY: Float)
         fun onSwipeRelease(deltaY: Float, velocityY: Float)
     }
@@ -183,12 +184,7 @@ class ZoomableImageView @JvmOverloads constructor(
                         parent?.requestDisallowInterceptTouchEvent(true)
                         // Subtract touchSlop on activation so drag starts smoothly with zero jump.
                         swipeOriginRawY = downRawY + touchSlop
-                        MotionTokens.cancelViewSprings(
-                            this,
-                            DynamicAnimation.TRANSLATION_Y,
-                            DynamicAnimation.SCALE_X,
-                            DynamicAnimation.SCALE_Y
-                        )
+                        swipeDownListener?.onSwipeStart()
                     }
                     if (isSwipeDownActive) {
                         swipeDownListener?.onSwipeDrag((event.rawY - swipeOriginRawY).coerceAtLeast(0f))

@@ -174,8 +174,9 @@ class DoubtSwipeCallback(
         }
 
         val radius = dp(16f)
-        val insetBottom = dp(10f)
-        val insetStart = dp(6f)
+        val insetBottom = dp(13f)
+        val insetStart = dp(4f)
+        val insetEnd = dp(4f)
         val progress = (abs(clampedDx) / dp(84f)).coerceIn(0f, 1f)
         val iconScale = if (crossed) 1.15f else 0.72f + 0.28f * progress
         val iconSize = (dp(22f) * iconScale).toInt()
@@ -185,7 +186,7 @@ class DoubtSwipeCallback(
             bgRect.set(
                 itemView.left + insetStart,
                 itemView.top.toFloat(),
-                itemView.right.toFloat(),
+                itemView.right - insetEnd,
                 itemView.bottom - insetBottom
             )
             solveBgPaint.alpha = (progress * 255).toInt()
@@ -207,13 +208,13 @@ class DoubtSwipeCallback(
             bgRect.set(
                 itemView.left + insetStart,
                 itemView.top.toFloat(),
-                itemView.right.toFloat(),
+                itemView.right - insetEnd,
                 itemView.bottom - insetBottom
             )
             vaultBgPaint.alpha = (progress * 255).toInt()
             c.drawRoundRect(bgRect, radius, radius, vaultBgPaint)
 
-            val iconRight = (itemView.right - dp(18f)).toInt()
+            val iconRight = (itemView.right - insetEnd - dp(18f)).toInt()
             val iconLeft = iconRight - iconSize
             val iconTop = (cy - iconSize / 2f).toInt()
             vaultIcon?.setBounds(iconLeft, iconTop, iconRight, iconTop + iconSize)

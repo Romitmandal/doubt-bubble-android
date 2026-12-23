@@ -125,12 +125,12 @@ class OverlayService : Service() {
     private var lastCapturePrefix: String = ""
     private var lastCaptureSection: String = ""
     private var lastCaptureQNum: String = ""
-    private var lastAppliedThemeMode: SessionPrefs.ThemeMode = SessionPrefs.ThemeMode.SYSTEM
+    private var lastAppliedThemeSignature: String = ""
 
     private val sessionPrefsThemeListener: () -> Unit = {
-        val currentMode = sessionPrefs.themeMode
-        if (currentMode != lastAppliedThemeMode) {
-            lastAppliedThemeMode = currentMode
+        val currentSig = sessionPrefs.themeSignature
+        if (currentSig != lastAppliedThemeSignature) {
+            lastAppliedThemeSignature = currentSig
             applyCardThemeColors()
         }
     }
@@ -157,7 +157,7 @@ class OverlayService : Service() {
         }
 
         startForegroundCompat(includeMediaProjection = false)
-        lastAppliedThemeMode = sessionPrefs.themeMode
+        lastAppliedThemeSignature = sessionPrefs.themeSignature
         sessionPrefs.addListener(sessionPrefsThemeListener)
         initOverlayViews()
         showBubble()
@@ -1882,37 +1882,38 @@ class OverlayService : Service() {
 
     private fun applyCardThemeColors() {
         if (!::cardBinding.isInitialized) return
-        val themedCtx = ContextThemeWrapper(sessionPrefs.createThemedContext(this), R.style.Theme_DoubtBubble)
-        val textPrimary = ContextCompat.getColor(themedCtx, R.color.text_primary)
-        val textSecondary = ContextCompat.getColor(themedCtx, R.color.text_secondary)
-        val primary = ContextCompat.getColor(themedCtx, R.color.primary)
-        val onPrimary = ContextCompat.getColor(themedCtx, R.color.on_primary)
-        val primaryContainer = ContextCompat.getColorStateList(themedCtx, R.color.primary_container)
-        val onPrimaryContainer = ContextCompat.getColor(themedCtx, R.color.on_primary_container)
-        val secondaryTint = ContextCompat.getColorStateList(themedCtx, R.color.text_secondary)
-        val primaryTint = ContextCompat.getColorStateList(themedCtx, R.color.primary)
-        val onPrimaryContainerTint = ContextCompat.getColorStateList(themedCtx, R.color.on_primary_container)
-        val danger = ContextCompat.getColor(themedCtx, R.color.danger)
-        val categoryOrBg = ContextCompat.getColorStateList(themedCtx, R.color.category_or_bg)
-        val categoryOrText = ContextCompat.getColor(themedCtx, R.color.category_or_text)
-        val surfaceHigh = ContextCompat.getColorStateList(themedCtx, R.color.surface_container_high)
+        val p = com.romit.doubtbubble.ui.AppThemeManager.palette(this)
+        val density = resources.displayMetrics.density
+        val textPrimary = p.textPrimary
+        val textSecondary = p.textSecondary
+        val primary = p.primary
+        val onPrimary = p.onPrimary
+        val primaryContainer = android.content.res.ColorStateList.valueOf(p.primaryContainer)
+        val onPrimaryContainer = p.onPrimaryContainer
+        val secondaryTint = android.content.res.ColorStateList.valueOf(textSecondary)
+        val primaryTint = android.content.res.ColorStateList.valueOf(primary)
+        val onPrimaryContainerTint = android.content.res.ColorStateList.valueOf(onPrimaryContainer)
+        val danger = p.danger
+        val categoryOrBg = android.content.res.ColorStateList.valueOf(p.orBg)
+        val categoryOrText = p.orText
+        val surfaceHigh = android.content.res.ColorStateList.valueOf(p.surfaceHigh)
 
-        cardBinding.cardRoot.background = ContextCompat.getDrawable(themedCtx, R.drawable.bg_overlay_card)
+        cardBinding.cardRoot.background = com.romit.doubtbubble.ui.AppThemeManager.roundedDrawable(p.card, 16f * density)
         cardBinding.tvCardHeader.setTextColor(textPrimary)
         cardBinding.btnMiniBar.imageTintList = secondaryTint
         cardBinding.btnMinimize.imageTintList = secondaryTint
 
-        cardBinding.etTitle.background = ContextCompat.getDrawable(themedCtx, R.drawable.bg_input_box)
+        cardBinding.etTitle.background = com.romit.doubtbubble.ui.AppThemeManager.roundedDrawable(p.inputBg, 12f * density)
         cardBinding.etTitle.setTextColor(textPrimary)
-        cardBinding.etTitle.setHintTextColor(textSecondary)
+        cardBinding.etTitle.setHintTextColor(p.textTertiary)
 
-        cardBinding.etDoubt.background = ContextCompat.getDrawable(themedCtx, R.drawable.bg_input_box)
+        cardBinding.etDoubt.background = com.romit.doubtbubble.ui.AppThemeManager.roundedDrawable(p.inputBg, 12f * density)
         cardBinding.etDoubt.setTextColor(textPrimary)
-        cardBinding.etDoubt.setHintTextColor(textSecondary)
+        cardBinding.etDoubt.setHintTextColor(p.textTertiary)
 
         cardBinding.btnMiniSave.backgroundTintList = primaryTint
         cardBinding.btnMiniSave.setTextColor(onPrimary)
-        cardBinding.btnMiniExpand.background = ContextCompat.getDrawable(themedCtx, R.drawable.bg_rail_btn)
+        cardBinding.btnMiniExpand.background = com.romit.doubtbubble.ui.AppThemeManager.pillDrawable(p.primaryContainer)
         cardBinding.btnMiniExpand.imageTintList = onPrimaryContainerTint
         cardBinding.btnMiniClose.imageTintList = secondaryTint
 
@@ -1924,7 +1925,7 @@ class OverlayService : Service() {
         cardBinding.btnQuickDial.setTextColor(categoryOrText)
         cardBinding.btnQuickSkip.setTextColor(textSecondary)
 
-        cardBinding.layoutSessionStrip.background = ContextCompat.getDrawable(themedCtx, R.drawable.bg_icon_tile_amber)
+        cardBinding.layoutSessionStrip.background = com.romit.doubtbubble.ui.AppThemeManager.roundedDrawable(p.sessionStripBg, 12f * density)
         cardBinding.tvSessionStripText.setTextColor(textPrimary)
         cardBinding.btnSessionReset.setTextColor(danger)
         cardBinding.btnSessionEdit.setTextColor(primary)

@@ -9,6 +9,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -29,8 +30,11 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.util.Log
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewAnimationUtils
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.animation.LinearInterpolator
 import android.view.inputmethod.EditorInfo
@@ -43,7 +47,10 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
 import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.FloatPropertyCompat
+import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.exifinterface.media.ExifInterface
 import androidx.recyclerview.widget.ConcatAdapter
 import androidx.recyclerview.widget.ItemTouchHelper
@@ -120,6 +127,21 @@ class MainActivity : AppCompatActivity() {
     private var undoTimerAnimator: ObjectAnimator? = null
     private var searchRevealAnimator: Animator? = null
     private var pendingUndoAction: (() -> Unit)? = null
+    private lateinit var activePalette: AppThemeManager.Palette
+    private var appliedThemeSignature: String = ""
+    private var lastBubbleRunningState: Boolean? = null
+    private var bubbleCollapseAnim: SpringAnimation? = null
+    private var bubbleExpandedTargetHeight: Int = 0
+    private var isFabTuckedAway: Boolean = false
+    private var activeVaultSubjectTintColor: Int? = null
+    private var pendingRecentFilterCascade: Boolean = false
+    private var pendingVaultFilterCascade: Boolean = false
+    private var isPeekActive: Boolean = false
+    private var peekItem: DoubtItem? = null
+    private var peekSectionKey: String? = null
+    private var peekBitmap: Bitmap? = null
+    private var isFingerOverPeekSelect: Boolean = false
+    private val peekSelectRect = Rect()
 
     private var currentTab: MainTab = MainTab.RECENT
     private var currentFilter: DoubtFilter = DoubtFilter.ALL
@@ -290,6 +312,9 @@ class MainActivity : AppCompatActivity() {
         repository = DoubtRepository.getInstance(this)
         vaultRepo = VaultRepository.getInstance(this)
         sessionPrefs = SessionPrefs.getInstance(this)
+        activePalette = AppThemeManager.palette(this)
+        appliedThemeSignature = sessionPrefs.themeSignature
+        AppThemeManager.applyWindowChrome(this, activePalette)
 
         val autoDeleteDays = sessionPrefs.autoDeleteMode.days
         if (autoDeleteDays > 0) {
@@ -326,10 +351,10 @@ class MainActivity : AppCompatActivity() {
             pendingImageTarget = restorePendingImageTarget(savedInstanceState)
         }
 
-        binding.tvSelectionCount.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+        binding.tvSelectionCount.setTextColor(activePalette.textPrimary)
         binding.tvSelectionCount.setTextSizeSp(14f)
         binding.tvSelectionCount.setValue("0 selected", 0, 0, animate = false)
-        binding.tvSessionTimeLeft.setTextColor(ContextCompat.getColor(this, R.color.primary))
+        binding.tvSessionTimeLeft.setTextColor(activePalette.primary)
         binding.tvSessionTimeLeft.setTextSizeSp(11.5f)
 
         setupAdaptersAndLists()
@@ -342,6 +367,7 @@ class MainActivity : AppCompatActivity() {
         setupUndoBar()
         setupBubbleAndSessionControls()
         setupBackHandler()
+        applyThemePaletteToScreen()
         applyRestoredUiState()
 
         handleIncomingIntent(intent)
@@ -437,8 +463,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val primaryText = ContextCompat.getColor(this, R.color.primary)
-        val secondaryText = ContextCompat.getColor(this, R.color.text_secondary)
+        val primaryText = activePalette.primary
+        val secondaryText = activePalette.textSecondary
         if (currentTab == MainTab.VAULT) {
             binding.tabRecent.setTextColor(secondaryText)
             binding.tabVault.setTextColor(primaryText)
@@ -553,14 +579,19 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onMoveClick = { item -> showMoveToSessionDialog(item) },
-            onDeleteClick = { item -> DoubtEditorDialogs.confirmDelete(this, repository, item) },
+            onDeleteClick = { item ->
+                repository.softDeleteDoubt(item.id)
+                showUndoPill("Moved to Trash") {
+                    repository.restoreDoubt(item.id)
+                }
+            },
             onDoubtNoteClick = { item ->
                 DoubtEditorDialogs.showEditDialog(this, repository, dialogThumbExecutor, item, focusDoubtNote = true) {
                     DoubtShareHelper.shareDoubt(this, it)
                 }
             },
             onSaveToVaultClick = { item ->
-                VaultDialogs.showSaveToVaultPicker(this, vaultRepo, repository, item)
+                openSaveToVaultWithUndo(listOf(item))
             },
             onCopyToFolderClick = { item ->
                 VaultDialogs.showCopyToFolderPickerForItems(this, vaultRepo, repository, listOf(item))
@@ -581,8 +612,12 @@ class MainActivity : AppCompatActivity() {
                 val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
                 DoubtEditorDialogs.showBulkTagDialog(this, repository, listOf(item), label, ::showUndoPill)
             },
-            onItemLongClick = { item, sectionKey ->
-                enterSelectionMode(initialIds = setOf(item.id), scopeSessionKey = sectionKey)
+            onItemLongClick = { item, sectionKey, _ ->
+                if (isSelectionMode) {
+                    toggleItemSelection(item.id)
+                } else {
+                    showPeekPreview(item, sectionKey)
+                }
             },
             onToggleSelect = { item ->
                 toggleItemSelection(item.id)
@@ -601,6 +636,13 @@ class MainActivity : AppCompatActivity() {
         binding.rvDoubts.adapter = recentAdapter
         binding.rvDoubts.edgeEffectFactory = BounceEdgeEffectFactory()
         attachFabScrollBehavior(binding.rvDoubts)
+        setupJumpRail(
+            rail = binding.railRecentJump,
+            bubble = binding.tvRecentJumpBubble,
+            recyclerView = binding.rvDoubts
+        ) {
+            buildJumpTargets(recentAdapter.currentList, positionOffset = 0)
+        }
 
         val recentSwipeCallback = DoubtSwipeCallback(
             context = this,
@@ -621,7 +663,7 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onSaveToVault = { item ->
-                VaultDialogs.showSaveToVaultPicker(this, vaultRepo, repository, item)
+                openSaveToVaultWithUndo(listOf(item))
             },
             isSwipeEnabled = { !isSelectionMode }
         )
@@ -754,14 +796,19 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onMoveClick = { item -> showMoveToSessionDialog(item) },
-            onDeleteClick = { item -> DoubtEditorDialogs.confirmDelete(this, repository, item) },
+            onDeleteClick = { item ->
+                repository.softDeleteDoubt(item.id)
+                showUndoPill("Moved to Trash") {
+                    repository.restoreDoubt(item.id)
+                }
+            },
             onDoubtNoteClick = { item ->
                 DoubtEditorDialogs.showEditDialog(this, repository, dialogThumbExecutor, item, focusDoubtNote = true) {
                     DoubtShareHelper.shareDoubt(this, it)
                 }
             },
             onSaveToVaultClick = { item ->
-                VaultDialogs.showSaveToVaultPicker(this, vaultRepo, repository, item)
+                openSaveToVaultWithUndo(listOf(item))
             },
             onCopyToFolderClick = { item ->
                 VaultDialogs.showCopyToFolderPickerForItems(this, vaultRepo, repository, listOf(item))
@@ -782,8 +829,12 @@ class MainActivity : AppCompatActivity() {
                 val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
                 DoubtEditorDialogs.showBulkTagDialog(this, repository, listOf(item), label, ::showUndoPill)
             },
-            onItemLongClick = { item, _ ->
-                enterSelectionMode(initialIds = setOf(item.id), scopeSessionKey = null)
+            onItemLongClick = { item, _, _ ->
+                if (isSelectionMode) {
+                    toggleItemSelection(item.id)
+                } else {
+                    showPeekPreview(item, sectionKey = null)
+                }
             },
             onToggleSelect = { item ->
                 toggleItemSelection(item.id)
@@ -831,7 +882,7 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onSaveToVault = { item ->
-                VaultDialogs.showSaveToVaultPicker(this, vaultRepo, repository, item)
+                openSaveToVaultWithUndo(listOf(item))
             },
             vaultActionLabel = "Move",
             isSwipeEnabled = { !isSelectionMode },
@@ -847,6 +898,13 @@ class MainActivity : AppCompatActivity() {
         binding.rvVault.adapter = vaultFolderAdapter
         binding.rvVault.edgeEffectFactory = BounceEdgeEffectFactory()
         attachFabScrollBehavior(binding.rvVault)
+        setupJumpRail(
+            rail = binding.railVaultJump,
+            bubble = binding.tvVaultJumpBubble,
+            recyclerView = binding.rvVault
+        ) {
+            buildVaultJumpTargets()
+        }
     }
 
     private fun setupTopBarAndSearch() {
@@ -1020,8 +1078,8 @@ class MainActivity : AppCompatActivity() {
         currentTab = tab
         positionSegmentIndicator(animate = true)
 
-        val primaryText = ContextCompat.getColor(this, R.color.primary)
-        val secondaryText = ContextCompat.getColor(this, R.color.text_secondary)
+        val primaryText = activePalette.primary
+        val secondaryText = activePalette.textSecondary
         if (tab == MainTab.RECENT) {
             binding.tabRecent.setTextColor(primaryText)
             binding.tabVault.setTextColor(secondaryText)
@@ -1032,11 +1090,12 @@ class MainActivity : AppCompatActivity() {
             binding.layoutRecentContainer.visibility = View.VISIBLE
             binding.layoutRecentContainer.alpha = 1f
             binding.fabVaultAdd.text = "Add"
-            binding.fabVaultAdd.visibility = if (isSelectionMode) View.GONE else View.VISIBLE
-            binding.fabVaultAdd.extend()
+            if (!isSelectionMode) resetFabVisibility(extend = true)
             MotionTokens.popView(binding.tabRecent, 0.94f)
             MotionTokens.popView(binding.fabVaultAdd, 0.88f)
             runSafeTabFade(binding.layoutRecentContainer)
+            MotionTokens.runStaggerCascade(binding.rvDoubts)
+            binding.railRecentJump.refreshAvailability(!isSelectionMode)
         } else {
             binding.tabRecent.setTextColor(secondaryText)
             binding.tabVault.setTextColor(primaryText)
@@ -1046,12 +1105,13 @@ class MainActivity : AppCompatActivity() {
             binding.layoutRecentContainer.visibility = View.GONE
             binding.layoutVaultContainer.visibility = View.VISIBLE
             binding.layoutVaultContainer.alpha = 1f
-            binding.fabVaultAdd.visibility = if (isSelectionMode) View.GONE else View.VISIBLE
-            binding.fabVaultAdd.extend()
+            if (!isSelectionMode) resetFabVisibility(extend = true)
             MotionTokens.popView(binding.tabVault, 0.94f)
             MotionTokens.popView(binding.fabVaultAdd, 0.88f)
             refreshVaultView()
             runSafeTabFade(binding.layoutVaultContainer)
+            MotionTokens.runStaggerCascade(binding.rvVault)
+            binding.railVaultJump.refreshAvailability(!isSelectionMode)
         }
         repositionUndoPill()
     }
@@ -1060,13 +1120,48 @@ class MainActivity : AppCompatActivity() {
         recyclerView.addOnScrollListener(object : androidx.recyclerview.widget.RecyclerView.OnScrollListener() {
             override fun onScrolled(rv: androidx.recyclerview.widget.RecyclerView, dx: Int, dy: Int) {
                 if (isSelectionMode || isSpeedDialOpen) return
-                if (dy > 10 && binding.fabVaultAdd.isExtended) {
-                    binding.fabVaultAdd.shrink()
-                } else if ((dy < -10 || !rv.canScrollVertically(-1)) && !binding.fabVaultAdd.isExtended) {
-                    binding.fabVaultAdd.extend()
+                val fab = binding.fabVaultAdd
+                if (dy > 8 && fab.isExtended) {
+                    fab.shrink()
+                }
+                if (dy > 14 && !isFabTuckedAway) {
+                    isFabTuckedAway = true
+                    val hideOffset = (fab.height.takeIf { it > 0 } ?: (64f * resources.displayMetrics.density).toInt()) +
+                        32f * resources.displayMetrics.density
+                    if (MotionTokens.isReducedMotion(this@MainActivity)) {
+                        fab.translationY = hideOffset
+                        fab.alpha = 0f
+                    } else {
+                        MotionTokens.springTo(fab, DynamicAnimation.TRANSLATION_Y, hideOffset, MotionTokens.SNAPPY_STIFFNESS, 0.85f)
+                        MotionTokens.springFade(fab, 0f)
+                    }
+                } else if (dy < -6 || !rv.canScrollVertically(-1)) {
+                    if (isFabTuckedAway) {
+                        isFabTuckedAway = false
+                        if (MotionTokens.isReducedMotion(this@MainActivity)) {
+                            fab.translationY = 0f
+                            fab.alpha = 1f
+                        } else {
+                            MotionTokens.springTo(fab, DynamicAnimation.TRANSLATION_Y, 0f, MotionTokens.SPATIAL_STIFFNESS, MotionTokens.SPATIAL_DAMPING)
+                            MotionTokens.springFade(fab, 1f)
+                        }
+                    }
+                    if ((dy < -10 || !rv.canScrollVertically(-1)) && !fab.isExtended) {
+                        fab.extend()
+                    }
                 }
             }
         })
+    }
+
+    private fun resetFabVisibility(extend: Boolean) {
+        val fab = binding.fabVaultAdd
+        isFabTuckedAway = false
+        MotionTokens.cancelViewSprings(fab, DynamicAnimation.TRANSLATION_Y, DynamicAnimation.ALPHA)
+        fab.visibility = View.VISIBLE
+        fab.translationY = 0f
+        fab.alpha = 1f
+        if (extend) fab.extend()
     }
 
     private fun runSafeTabFade(target: View) {
@@ -1114,6 +1209,7 @@ class MainActivity : AppCompatActivity() {
                 R.id.chipFilterSolved -> DoubtFilter.SOLVED
                 else -> DoubtFilter.ALL
             }
+            pendingRecentFilterCascade = true
             refreshDoubts()
         }
 
@@ -1126,6 +1222,7 @@ class MainActivity : AppCompatActivity() {
                 R.id.chipVaultSolved -> DoubtFilter.SOLVED
                 else -> DoubtFilter.ALL
             }
+            pendingVaultFilterCascade = true
             refreshVaultView()
         }
 
@@ -1181,15 +1278,32 @@ class MainActivity : AppCompatActivity() {
         button: android.widget.ImageButton,
         activeContainer: View,
         activeChip: com.google.android.material.chip.Chip,
-        activeTag: String?
+        activeTag: String?,
+        accentOverride: Int? = null
     ) {
+        val accent = accentOverride ?: activePalette.primary
+        val container = if (accentOverride != null) {
+            ColorUtils.blendARGB(activePalette.card, accentOverride, if (activePalette.isDark) 0.24f else 0.14f)
+        } else {
+            activePalette.primaryContainer
+        }
+        val onContainer = if (accentOverride != null) {
+            if (activePalette.isDark) ColorUtils.blendARGB(accentOverride, Color.WHITE, 0.45f)
+            else ColorUtils.blendARGB(accentOverride, Color.parseColor("#141310"), 0.22f)
+        } else {
+            activePalette.onPrimaryContainer
+        }
         if (!activeTag.isNullOrBlank()) {
-            button.imageTintList = ContextCompat.getColorStateList(this, R.color.primary)
-            button.setBackgroundResource(R.drawable.bg_tag_chip)
+            button.imageTintList = ColorStateList.valueOf(accent)
+            button.background = AppThemeManager.pillDrawable(container)
             activeContainer.visibility = View.VISIBLE
             activeChip.text = "Tag: $activeTag"
+            activeChip.chipBackgroundColor = ColorStateList.valueOf(container)
+            activeChip.chipStrokeColor = ColorStateList.valueOf(accent)
+            activeChip.setTextColor(onContainer)
+            activeChip.closeIconTint = ColorStateList.valueOf(onContainer)
         } else {
-            button.imageTintList = ContextCompat.getColorStateList(this, R.color.text_secondary)
+            button.imageTintList = ColorStateList.valueOf(activePalette.textSecondary)
             val typedValue = android.util.TypedValue()
             if (theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, typedValue, true)) {
                 button.setBackgroundResource(typedValue.resourceId)
@@ -1354,10 +1468,7 @@ class MainActivity : AppCompatActivity() {
                             sourceSessionId = primary.sessionId,
                             excludedSessionKeys = unfiledSessions.map { it.sectionKey }.toSet()
                         )
-                        2 -> VaultDialogs.showSaveToVaultPickerForItems(
-                            context = this,
-                            vaultRepo = vaultRepo,
-                            doubtRepo = repository,
+                        2 -> openSaveToVaultWithUndo(
                             items = allUnfiled,
                             pickerTitle = "Unfiled captures"
                         )
@@ -1679,6 +1790,7 @@ class MainActivity : AppCompatActivity() {
         clearSpeedDialTasks()
         hideUndoPill(animate = false)
         isSpeedDialOpen = true
+        resetFabVisibility(extend = false)
         speedDialWasFabExtended = binding.fabVaultAdd.isExtended
         binding.fabVaultAdd.shrink()
         binding.fabVaultAdd.contentDescription = "Close add menu"
@@ -1887,10 +1999,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnBulkVault.setOnClickListener {
             val items = getSelectedItems()
             if (items.isEmpty()) return@setOnClickListener
-            VaultDialogs.showSaveToVaultPickerForItems(
-                context = this,
-                vaultRepo = vaultRepo,
-                doubtRepo = repository,
+            openSaveToVaultWithUndo(
                 items = items,
                 pickerTitle = "${items.size} selected items",
                 onFiled = { _, _ -> exitSelectionMode(animate = true) }
@@ -1958,22 +2067,23 @@ class MainActivity : AppCompatActivity() {
         binding.btnBulkDelete.setOnClickListener {
             val items = getSelectedItems()
             if (items.isEmpty()) return@setOnClickListener
-            val imageCount = items.count { !it.imagePath.isNullOrBlank() }
-            val msg = if (imageCount > 0) {
-                "Delete ${items.size} selected item(s), including $imageCount private screenshot(s)? This cannot be undone."
-            } else {
-                "Delete ${items.size} selected item(s) permanently from offline storage?"
-            }
-            MaterialAlertDialogBuilder(this)
-                .setTitle("Delete ${items.size} item(s)?")
+            val msg = "Move ${items.size} selected item(s) to Trash? You can undo right away or restore later from Settings → Trash Bin."
+            val dialog = MaterialAlertDialogBuilder(this)
+                .setTitle("Move ${items.size} item(s) to Trash?")
                 .setMessage(msg)
-                .setPositiveButton("Delete") { _, _ ->
-                    val deleted = repository.bulkDeleteDoubts(items.map { it.id }.toSet())
-                    Toast.makeText(this, "Deleted $deleted item(s)", Toast.LENGTH_SHORT).show()
+                .setPositiveButton("Move to Trash") { _, _ ->
+                    val trashedIds = items.mapNotNull { repository.softDeleteDoubt(it.id)?.id }
                     exitSelectionMode(animate = true)
+                    if (trashedIds.isNotEmpty()) {
+                        showUndoPill("Moved ${trashedIds.size} item(s) to Trash") {
+                            trashedIds.forEach { repository.restoreDoubt(it) }
+                        }
+                    }
                 }
                 .setNegativeButton("Cancel", null)
-                .show()
+                .create()
+            dialog.setOnShowListener { AppThemeManager.styleAlertDialog(dialog, activePalette) }
+            dialog.show()
         }
     }
 
@@ -2015,7 +2125,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 pendingStartAfterPermissions = false
                 stopService(Intent(this, OverlayService::class.java))
-                updateBubbleStatusUi()
+                updateBubbleStatusUi(forceRunning = false)
             }
         }
     }
@@ -2066,6 +2176,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (sessionPrefs.themeSignature != appliedThemeSignature) {
+            recreate()
+            return
+        }
         refreshAllViews()
         recentAdapter.refreshStaleThumbnails()
         vaultItemsAdapter.refreshStaleThumbnails()
@@ -2076,6 +2190,9 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         clearSpeedDialTasks()
         stopExamPaceTicker()
+        bubbleCollapseAnim?.cancel()
+        bubbleCollapseAnim = null
+        clearPeekBitmap()
         uiHandler.removeCallbacksAndMessages(null)
         undoTimerAnimator?.cancel()
         searchRevealAnimator?.cancel()
@@ -2190,9 +2307,12 @@ class MainActivity : AppCompatActivity() {
             filter = currentFilter,
             extraPredicate = extraPred
         )
-        val shouldCascade = !hasRunInitialRecentCascade && groups.isNotEmpty() && currentTab == MainTab.RECENT
+        val shouldCascade = (!hasRunInitialRecentCascade || pendingRecentFilterCascade) &&
+            groups.isNotEmpty() && currentTab == MainTab.RECENT
+        pendingRecentFilterCascade = false
         recentAdapter.submitGroups(groups) {
-            if (shouldCascade && !hasRunInitialRecentCascade) {
+            binding.railRecentJump.refreshAvailability(!isSelectionMode)
+            if (shouldCascade) {
                 hasRunInitialRecentCascade = true
                 MotionTokens.runStaggerCascade(binding.rvDoubts)
             }
@@ -2295,6 +2415,7 @@ class MainActivity : AppCompatActivity() {
 
         if (subject == null) {
             // Level 0: Subjects Home
+            applyVaultSubjectTint(null)
             collapseSpeedDial(animate = false)
             binding.layoutVaultHeader.visibility = View.GONE
             binding.scrollVaultBreadcrumb.visibility = View.GONE
@@ -2303,7 +2424,7 @@ class MainActivity : AppCompatActivity() {
             binding.layoutVaultActiveTag.visibility = View.GONE
             binding.fabVaultAdd.text = "New Subject"
             if (currentTab == MainTab.VAULT && !isSelectionMode) {
-                binding.fabVaultAdd.visibility = View.VISIBLE
+                resetFabVisibility(extend = true)
             }
             if (binding.rvVault.adapter !== vaultFolderAdapter) {
                 binding.rvVault.adapter = vaultFolderAdapter
@@ -2336,9 +2457,12 @@ class MainActivity : AppCompatActivity() {
                     totalCount = total
                 )
             }
-            val shouldCascade = lastVaultCascadeLevel != "subjects" && rows.isNotEmpty() && currentTab == MainTab.VAULT
+            val shouldCascade = (lastVaultCascadeLevel != "subjects" || pendingVaultFilterCascade) &&
+                rows.isNotEmpty() && currentTab == MainTab.VAULT
+            pendingVaultFilterCascade = false
             vaultFolderAdapter.submitList(rows) {
-                if (shouldCascade && lastVaultCascadeLevel != "subjects") {
+                binding.railVaultJump.refreshAvailability(!isSelectionMode)
+                if (shouldCascade) {
                     lastVaultCascadeLevel = "subjects"
                     MotionTokens.runStaggerCascade(binding.rvVault)
                 }
@@ -2372,6 +2496,9 @@ class MainActivity : AppCompatActivity() {
             repository.getSubjectStats(subject.id)
         }
 
+        val subjectTint = AppThemeManager.resolveSubjectTint(subject.name, subject.colorHex, activePalette)
+        applyVaultSubjectTint(subjectTint)
+
         binding.layoutVaultHeader.visibility = View.VISIBLE
         binding.tvVaultHeaderTitle.text = currentTitle
         binding.tvVaultHeaderSubtitle.visibility = View.VISIBLE
@@ -2382,7 +2509,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         binding.tvVaultHeaderSubtitle.text = subMeta
-        renderVaultBreadcrumbs(subject, chapter)
+        renderVaultBreadcrumbs(subject, chapter, subjectTint.color)
 
         binding.btnVaultRevise.visibility = View.VISIBLE
         binding.btnVaultMore.visibility = View.VISIBLE
@@ -2396,7 +2523,8 @@ class MainActivity : AppCompatActivity() {
             button = binding.btnVaultTagFilter,
             activeContainer = binding.layoutVaultActiveTag,
             activeChip = binding.chipVaultActiveTag,
-            activeTag = vaultTag
+            activeTag = vaultTag,
+            accentOverride = subjectTint.color
         )
         if (!isSpeedDialOpen) {
             binding.fabVaultAdd.text = "Add"
@@ -2435,7 +2563,7 @@ class MainActivity : AppCompatActivity() {
         binding.chipVaultDoubts.text = if (chDoubt > 0) "Doubts $chDoubt" else getString(R.string.filter_doubts)
         binding.chipVaultSolved.text = if (chSolved > 0) "Solved $chSolved" else getString(R.string.filter_solved)
 
-        renderVaultInlineTagChips(unfilteredDirectItems, vaultTag)
+        renderVaultInlineTagChips(unfilteredDirectItems, vaultTag, subjectTint)
 
         val directItems = repository.getDoubtsForVaultFolder(
             subjectId = subject.id,
@@ -2478,13 +2606,18 @@ class MainActivity : AppCompatActivity() {
 
         val levelKey = "folder:${subject.id}:${currentFolderId.orEmpty()}"
         val hasContent = folderRows.isNotEmpty() || directItems.isNotEmpty()
-        val shouldCascade = lastVaultCascadeLevel != levelKey && hasContent && currentTab == MainTab.VAULT
+        val shouldCascade = (lastVaultCascadeLevel != levelKey || pendingVaultFilterCascade) &&
+            hasContent && currentTab == MainTab.VAULT
+        pendingVaultFilterCascade = false
         var committedFolder = false
         var committedItems = false
         val maybeCascade = {
-            if (committedFolder && committedItems && shouldCascade && lastVaultCascadeLevel != levelKey) {
-                lastVaultCascadeLevel = levelKey
-                MotionTokens.runStaggerCascade(binding.rvVault)
+            if (committedFolder && committedItems) {
+                binding.railVaultJump.refreshAvailability(!isSelectionMode)
+                if (shouldCascade) {
+                    lastVaultCascadeLevel = levelKey
+                    MotionTokens.runStaggerCascade(binding.rvVault)
+                }
             }
         }
         vaultFolderAdapter.submitList(folderRows) {
@@ -2512,15 +2645,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderVaultBreadcrumbs(subject: VaultSubject, chapter: VaultChapter?) {
+    private fun renderVaultBreadcrumbs(
+        subject: VaultSubject,
+        chapter: VaultChapter?,
+        accentOverride: Int? = null
+    ) {
         val container = binding.layoutVaultBreadcrumb
         container.removeAllViews()
         binding.scrollVaultBreadcrumb.visibility = View.VISIBLE
         val density = resources.displayMetrics.density
-        val secondaryColor = ContextCompat.getColor(this, R.color.text_secondary)
-        val tertiaryColor = ContextCompat.getColor(this, R.color.text_tertiary)
-        val primaryColor = ContextCompat.getColor(this, R.color.primary)
-        val textPrimary = ContextCompat.getColor(this, R.color.text_primary)
+        val secondaryColor = activePalette.textSecondary
+        val tertiaryColor = activePalette.textTertiary
+        val primaryColor = accentOverride ?: activePalette.primary
+        val textPrimary = activePalette.textPrimary
 
         val addSeparator = {
             container.addView(
@@ -2601,7 +2738,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderVaultInlineTagChips(
         folderItems: List<DoubtItem>,
-        activeTag: String?
+        activeTag: String?,
+        subjectTint: AppThemeManager.SubjectTint? = null
     ) {
         val countsByKey = linkedMapOf<String, Pair<String, Int>>()
         for (item in folderItems) {
@@ -2627,6 +2765,14 @@ class MainActivity : AppCompatActivity() {
         val sortedTags = countsByKey.values.sortedWith(
             compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first.lowercase() }
         )
+        val checkedBg = if (subjectTint != null) {
+            ColorUtils.blendARGB(activePalette.card, subjectTint.color, if (activePalette.isDark) 0.28f else 0.16f)
+        } else {
+            activePalette.primaryContainer
+        }
+        val checkedText = subjectTint?.onContainer ?: activePalette.onPrimaryContainer
+        val tagBgList = AppThemeManager.chipBgStateList(checkedBg, activePalette.chipBg)
+        val tagTextList = AppThemeManager.chipTextStateList(checkedText, activePalette.textSecondary)
         for ((tagName, count) in sortedTags) {
             val isSelected = !activeTag.isNullOrBlank() && activeTag.equals(tagName, ignoreCase = true)
             val chip = Chip(this).apply {
@@ -2634,12 +2780,14 @@ class MainActivity : AppCompatActivity() {
                 textSize = 11.5f
                 isCheckable = true
                 isChecked = isSelected
-                setChipBackgroundColorResource(R.color.chip_filter_bg)
+                chipBackgroundColor = tagBgList
                 chipStrokeWidth = 0f
-                setTextColor(ContextCompat.getColorStateList(this@MainActivity, R.color.chip_filter_text))
+                setTextColor(tagTextList)
+                checkedIconTint = ColorStateList.valueOf(checkedText)
                 setOnClickListener {
                     MotionTokens.popView(this, 0.91f)
                     selectedVaultTagFilter = if (isSelected) null else tagName
+                    pendingVaultFilterCascade = true
                     refreshVaultView()
                 }
             }
@@ -2647,8 +2795,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateBubbleStatusUi() {
-        val running = OverlayService.isRunning
+    private fun updateBubbleStatusUi(forceRunning: Boolean? = null) {
+        val running = forceRunning ?: OverlayService.isRunning
         val hasProjection = OverlayService.hasActiveProjection
         binding.switchBubble.isChecked = running
         binding.tvBubbleStatus.text = when {
@@ -2656,14 +2804,85 @@ class MainActivity : AppCompatActivity() {
             running -> "Active • Notes only"
             else -> getString(R.string.bubble_status_inactive)
         }
-        val dotColorRes = when {
-            running && hasProjection -> R.color.success
-            running -> R.color.status_warn
-            else -> R.color.status_inactive
+        val dotColor = when {
+            running && hasProjection -> activePalette.success
+            running -> activePalette.dialOrange
+            else -> activePalette.textTertiary
         }
-        binding.vBubbleStatusDot.backgroundTintList =
-            ContextCompat.getColorStateList(this, dotColorRes)
+        binding.vBubbleStatusDot.backgroundTintList = ColorStateList.valueOf(dotColor)
         binding.btnEnableCapture.visibility = if (running && !hasProjection) View.VISIBLE else View.GONE
+
+        val previous = lastBubbleRunningState
+        lastBubbleRunningState = running
+        binding.tvBubbleStatus.visibility = if (running) View.VISIBLE else View.GONE
+        animateBubbleExpandable(expand = running, immediate = previous == null || previous == running)
+    }
+
+    private fun animateBubbleExpandable(expand: Boolean, immediate: Boolean) {
+        val area = binding.layoutBubbleExpandableArea
+        bubbleCollapseAnim?.cancel()
+        bubbleCollapseAnim = null
+        val lp = area.layoutParams ?: return
+        if (immediate || MotionTokens.isReducedMotion(this)) {
+            area.visibility = if (expand) View.VISIBLE else View.GONE
+            area.alpha = if (expand) 1f else 0f
+            lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+            area.layoutParams = lp
+            return
+        }
+
+        val widthSpec = View.MeasureSpec.makeMeasureSpec(
+            (binding.cardBubbleControl.width).takeIf { it > 0 } ?: (resources.displayMetrics.widthPixels - (32f * resources.displayMetrics.density).toInt()),
+            View.MeasureSpec.EXACTLY
+        )
+        val heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        area.measure(widthSpec, heightSpec)
+        val measuredH = area.measuredHeight.coerceAtLeast(1)
+        if (expand) bubbleExpandedTargetHeight = measuredH
+
+        val startH = if (area.visibility == View.VISIBLE) area.height.takeIf { it > 0 } ?: (if (expand) 0 else measuredH) else 0
+        val endH = if (expand) measuredH else 0
+        lp.height = startH
+        area.layoutParams = lp
+        if (expand) {
+            area.visibility = View.VISIBLE
+            area.alpha = 0f
+            MotionTokens.springFade(area, 1f)
+        } else {
+            MotionTokens.springFade(area, 0f)
+        }
+
+        val heightProp = object : FloatPropertyCompat<View>("bubbleAreaHeight") {
+            override fun getValue(view: View): Float = view.layoutParams.height.coerceAtLeast(0).toFloat()
+            override fun setValue(view: View, value: Float) {
+                val p = view.layoutParams ?: return
+                p.height = value.toInt().coerceAtLeast(0)
+                view.layoutParams = p
+            }
+        }
+        bubbleCollapseAnim = MotionTokens.createFloatAnimation(
+            target = area,
+            property = heightProp,
+            finalValue = endH.toFloat(),
+            stiffness = if (expand) MotionTokens.SPATIAL_STIFFNESS else MotionTokens.SNAPPY_STIFFNESS,
+            dampingRatio = if (expand) 0.72f else MotionTokens.SNAPPY_DAMPING
+        ).apply {
+            addEndListener { _, canceled, _, _ ->
+                if (!canceled && lastBubbleRunningState == expand) {
+                    val finalLp = area.layoutParams
+                    if (finalLp != null) {
+                        finalLp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                        area.layoutParams = finalLp
+                    }
+                    if (!expand) {
+                        area.visibility = View.GONE
+                    } else {
+                        area.alpha = 1f
+                    }
+                }
+            }
+            start()
+        }
     }
 
     private fun updateActiveSessionUi() {
@@ -2687,9 +2906,9 @@ class MainActivity : AppCompatActivity() {
             }
 
             val paceColor = when {
-                fraction >= 0.90f || remainingMins <= 15 -> ContextCompat.getColor(this, R.color.danger)
-                fraction >= 0.75f -> ContextCompat.getColor(this, R.color.dial_orange)
-                else -> ContextCompat.getColor(this, R.color.primary)
+                fraction >= 0.90f || remainingMins <= 15 -> activePalette.danger
+                fraction >= 0.75f -> activePalette.dialOrange
+                else -> activePalette.primary
             }
             binding.vExamPaceFill.setBackgroundColor(paceColor)
             binding.tvSessionTimeLeft.setTextColor(paceColor)
@@ -2779,10 +2998,7 @@ class MainActivity : AppCompatActivity() {
                     if (fullItems.isEmpty()) {
                         Toast.makeText(this, "No items in this session", Toast.LENGTH_SHORT).show()
                     } else {
-                        VaultDialogs.showSaveToVaultPickerForItems(
-                            context = this,
-                            vaultRepo = vaultRepo,
-                            doubtRepo = repository,
+                        openSaveToVaultWithUndo(
                             items = fullItems,
                             pickerTitle = session.title
                         )
@@ -3537,6 +3753,11 @@ class MainActivity : AppCompatActivity() {
         binding.btnBulkDelete.alpha = alpha
 
         binding.fabVaultAdd.visibility = if (isSelectionMode) View.GONE else View.VISIBLE
+        if (!isSelectionMode) {
+            resetFabVisibility(extend = false)
+        }
+        binding.railRecentJump.refreshAvailability(!isSelectionMode)
+        binding.railVaultJump.refreshAvailability(!isSelectionMode)
 
         val density = resources.displayMetrics.density
         if (isSelectionMode) {
@@ -3684,17 +3905,17 @@ class MainActivity : AppCompatActivity() {
                     .setTitle("No Other Sessions Yet")
                     .setMessage("There are no other sessions to move these items into. Would you like to save them to your Subject Vault instead?")
                     .setPositiveButton("Save All to Vault") { _, _ ->
-                        VaultDialogs.showSaveToVaultPickerForItems(
-                            context = this,
-                            vaultRepo = vaultRepo,
-                            doubtRepo = repository,
+                        openSaveToVaultWithUndo(
                             items = items,
                             pickerTitle = if (items.size == 1) "Move item" else "${items.size} items",
                             onFiled = { _, _ -> onMoved?.invoke() }
                         )
                     }
                     .setNegativeButton("Cancel", null)
-                    .show()
+                    .create().also { d ->
+                        d.setOnShowListener { AppThemeManager.styleAlertDialog(d, activePalette) }
+                        d.show()
+                    }
             } else {
                 Toast.makeText(this, "No other sessions to move into", Toast.LENGTH_SHORT).show()
             }
@@ -3703,10 +3924,25 @@ class MainActivity : AppCompatActivity() {
 
         val title = if (items.size == 1) "Move to Session" else "Move ${items.size} items to Session"
         val labels = targets.map { it.displayLabel }.toTypedArray()
-        MaterialAlertDialogBuilder(this)
+        val moveDialog = MaterialAlertDialogBuilder(this)
             .setTitle(title)
             .setItems(labels) { _, which ->
                 val target = targets[which]
+                val snapshots = if (sourceSessionKey != null) {
+                    repository.getDoubtsBySession(sourceDateIso.orEmpty(), sourceSessionId)
+                } else {
+                    items
+                }.map { d ->
+                    DoubtRepository.SessionSnapshot(
+                        id = d.id,
+                        dateIso = repository.getEffectiveDateIso(d),
+                        sessionId = d.sessionId,
+                        sessionLabel = d.sessionLabel,
+                        sessionStartMillis = d.sessionStartMillis,
+                        sessionEndMillis = d.sessionEndMillis,
+                        isDirectVaultNote = d.isDirectVaultNote
+                    )
+                }
                 val movedCount = if (sourceSessionKey != null) {
                     repository.moveSessionToSession(
                         sourceDateIso = sourceDateIso.orEmpty(),
@@ -3736,17 +3972,530 @@ class MainActivity : AppCompatActivity() {
                             append("Moved $movedCount items to ${target.displayLabel}")
                         }
                         if (hasDirectVault) {
-                            append(" • Now also visible in Recent")
+                            append(" • Visible in Recent")
                         }
                     }
-                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                    showUndoPill(msg) {
+                        repository.restoreSessionSnapshots(snapshots)
+                    }
                     onMoved?.invoke()
                 } else {
                     Toast.makeText(this, "Already in this session", Toast.LENGTH_SHORT).show()
                 }
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .create()
+        moveDialog.setOnShowListener { AppThemeManager.styleAlertDialog(moveDialog, activePalette) }
+        moveDialog.show()
+    }
+
+    private fun applyThemePaletteToScreen() {
+        val p = activePalette
+        val density = resources.displayMetrics.density
+
+        binding.layoutMainRoot.setBackgroundColor(p.surface)
+        binding.tvAppTitle.setTextColor(p.textPrimary)
+        binding.btnSearchToggle.imageTintList = ColorStateList.valueOf(p.textSecondary)
+        binding.btnExportAll.imageTintList = ColorStateList.valueOf(p.textSecondary)
+        binding.btnSettings.imageTintList = ColorStateList.valueOf(p.textPrimary)
+
+        binding.layoutSearchExpanded.background = AppThemeManager.pillDrawable(p.inputBg)
+        binding.ivSearchBarIcon.imageTintList = ColorStateList.valueOf(p.primary)
+        binding.etSearch.setTextColor(p.textPrimary)
+        binding.etSearch.setHintTextColor(p.textTertiary)
+        binding.btnSearchClear.imageTintList = ColorStateList.valueOf(p.textSecondary)
+
+        AppThemeManager.applyCardChrome(binding.cardBubbleControl, p, radiusDp = 16f)
+        binding.tvBubbleTitleCompact.setTextColor(p.textPrimary)
+        binding.tvBubbleStatus.setTextColor(p.textTertiary)
+        binding.vBubbleDivider.setBackgroundColor(p.divider)
+        AppThemeManager.applySwitchTint(binding.switchBubble, p)
+        binding.ivMainTimerIcon.imageTintList = ColorStateList.valueOf(p.dialOrange)
+        binding.tvMainActiveSession.setTextColor(p.textPrimary)
+        binding.btnMainResetSession.imageTintList = ColorStateList.valueOf(p.danger)
+        binding.btnEnableCapture.backgroundTintList = ColorStateList.valueOf(p.primaryContainer)
+        binding.btnEnableCapture.setTextColor(p.onPrimaryContainer)
+        binding.btnEnableCapture.iconTint = ColorStateList.valueOf(p.primary)
+        binding.vExamPaceTrack.background = AppThemeManager.pillDrawable(p.surfaceLow)
+
+        binding.layoutSegmentedSwitch.background = AppThemeManager.pillDrawable(p.surfaceLow)
+        binding.vSegmentIndicator.background = AppThemeManager.pillDrawable(p.card)
+        binding.vSegmentIndicator.elevation = if (p.isDark) 0f else 1.5f * density
+        binding.tabRecent.setTextColor(if (currentTab == MainTab.RECENT) p.primary else p.textSecondary)
+        binding.tabVault.setTextColor(if (currentTab == MainTab.VAULT) p.primary else p.textSecondary)
+
+        val defaultChipBg = AppThemeManager.chipBgStateList(p.primaryContainer, p.chipBg)
+        val defaultChipText = AppThemeManager.chipTextStateList(p.onPrimaryContainer, p.textSecondary)
+        listOf(
+            binding.chipFilterAll,
+            binding.chipFilterSkipped,
+            binding.chipFilterDoubts,
+            binding.chipFilterSolved,
+            binding.chipVaultAll,
+            binding.chipVaultSkipped,
+            binding.chipVaultDoubts,
+            binding.chipVaultSolved
+        ).forEach { chip ->
+            chip.chipBackgroundColor = defaultChipBg
+            chip.setTextColor(defaultChipText)
+            chip.checkedIconTint = ColorStateList.valueOf(p.onPrimaryContainer)
+            chip.chipStrokeWidth = 0f
+        }
+
+        binding.layoutSmartStrip.background = AppThemeManager.roundedDrawable(p.sessionStripBg, 14f * density)
+        binding.tvSmartStripText.setTextColor(p.textPrimary)
+        binding.btnSmartStripDismiss.imageTintList = ColorStateList.valueOf(p.textSecondary)
+
+        binding.layoutVaultOverview.background = AppThemeManager.roundedDrawable(p.card, 14f * density)
+        binding.tvVaultOverviewStats.setTextColor(p.textPrimary)
+        binding.btnVaultOverviewRevise.setTextColor(p.success)
+        binding.btnVaultOverviewRevise.iconTint = ColorStateList.valueOf(p.success)
+
+        binding.layoutSelectionBar.background = AppThemeManager.roundedDrawable(p.card, 18f * density)
+        binding.tvSelectionCount.setTextColor(p.textPrimary)
+        binding.btnSelectionAll.setTextColor(p.primary)
+        binding.btnSelectionCancel.imageTintList = ColorStateList.valueOf(p.textSecondary)
+        binding.btnBulkMove.setTextColor(p.textPrimary)
+        binding.btnBulkMove.iconTint = ColorStateList.valueOf(p.textPrimary)
+        binding.btnBulkVault.setTextColor(p.vaultAccent)
+        binding.btnBulkVault.iconTint = ColorStateList.valueOf(p.vaultAccent)
+        binding.btnBulkCopy.setTextColor(p.textPrimary)
+        binding.btnBulkCopy.iconTint = ColorStateList.valueOf(p.textPrimary)
+        binding.btnBulkUnvault.setTextColor(p.orText)
+        binding.btnBulkUnvault.iconTint = ColorStateList.valueOf(p.orText)
+        binding.btnBulkTag.setTextColor(p.textPrimary)
+        binding.btnBulkTag.iconTint = ColorStateList.valueOf(p.textPrimary)
+        binding.btnBulkSolved.setTextColor(p.success)
+        binding.btnBulkSolved.iconTint = ColorStateList.valueOf(p.success)
+        binding.btnBulkShare.setTextColor(p.primary)
+        binding.btnBulkShare.iconTint = ColorStateList.valueOf(p.primary)
+        binding.btnBulkDelete.setTextColor(p.danger)
+        binding.btnBulkDelete.iconTint = ColorStateList.valueOf(p.danger)
+
+        val undoBg = if (p.isDark) p.surfaceHigh else Color.parseColor("#1F242D")
+        val undoAccent = if (p.isDark) p.primary else ColorUtils.blendARGB(p.primary, Color.WHITE, 0.45f)
+        binding.layoutUndoBar.background = AppThemeManager.roundedDrawable(undoBg, 16f * density)
+        binding.tvUndoMessage.setTextColor(Color.parseColor("#F3F5F8"))
+        binding.btnUndoAction.setTextColor(undoAccent)
+        binding.vUndoTimerFill.setBackgroundColor(undoAccent)
+
+        binding.fabVaultAdd.backgroundTintList = ColorStateList.valueOf(p.primary)
+        binding.fabVaultAdd.setTextColor(p.onPrimary)
+        binding.fabVaultAdd.iconTint = ColorStateList.valueOf(p.onPrimary)
+
+        listOf(
+            binding.btnSpeedDialNewFolder,
+            binding.btnSpeedDialAddNote,
+            binding.btnSpeedDialImportImages
+        ).forEach { row ->
+            (row.getChildAt(0) as? TextView)?.apply {
+                background = AppThemeManager.pillDrawable(p.card)
+                setTextColor(p.textPrimary)
+            }
+        }
+        (binding.btnSpeedDialNewFolder.getChildAt(1) as? View)?.backgroundTintList = ColorStateList.valueOf(p.vaultContainer)
+        ((binding.btnSpeedDialNewFolder.getChildAt(1) as? ViewGroup)?.getChildAt(0) as? android.widget.ImageView)?.imageTintList =
+            ColorStateList.valueOf(p.vaultAccent)
+        (binding.btnSpeedDialAddNote.getChildAt(1) as? View)?.backgroundTintList = ColorStateList.valueOf(p.noteBg)
+        ((binding.btnSpeedDialAddNote.getChildAt(1) as? ViewGroup)?.getChildAt(0) as? android.widget.ImageView)?.imageTintList =
+            ColorStateList.valueOf(p.noteText)
+        (binding.btnSpeedDialImportImages.getChildAt(1) as? View)?.backgroundTintList = ColorStateList.valueOf(p.primaryContainer)
+        ((binding.btnSpeedDialImportImages.getChildAt(1) as? ViewGroup)?.getChildAt(0) as? android.widget.ImageView)?.imageTintList =
+            ColorStateList.valueOf(p.primary)
+
+        binding.bgRecentEmptyIcon.background = AppThemeManager.pillDrawable(p.primaryContainer)
+        binding.ivRecentEmptyIcon.imageTintList = ColorStateList.valueOf(p.primary)
+        binding.tvEmptyTitle.setTextColor(p.textPrimary)
+        binding.tvEmptySubtitle.setTextColor(p.textSecondary)
+
+        binding.bgVaultEmptyIcon.background = AppThemeManager.pillDrawable(p.vaultContainer)
+        binding.ivVaultEmptyIcon.imageTintList = ColorStateList.valueOf(p.vaultAccent)
+        binding.tvVaultEmptyTitle.setTextColor(p.textPrimary)
+        binding.tvVaultEmptySubtitle.setTextColor(p.textSecondary)
+
+        binding.railRecentJump.applyColors(p.textTertiary, p.primary)
+        binding.tvRecentJumpBubble.background = AppThemeManager.pillDrawable(p.primary)
+        binding.tvRecentJumpBubble.setTextColor(p.onPrimary)
+        binding.railVaultJump.applyColors(p.textTertiary, p.primary)
+        binding.tvVaultJumpBubble.background = AppThemeManager.pillDrawable(p.primary)
+        binding.tvVaultJumpBubble.setTextColor(p.onPrimary)
+
+        AppThemeManager.applyCardChrome(binding.cardPeekPreview, p, radiusDp = 16f)
+        binding.cardPeekPreview.cardElevation = 14f * density
+        binding.tvPeekTitle.setTextColor(p.textPrimary)
+        binding.tvPeekMeta.setTextColor(p.textTertiary)
+        binding.cardPeekImage.setCardBackgroundColor(p.inputBg)
+        binding.tvPeekDoubtLabel.setTextColor(p.primary)
+        binding.tvPeekDoubtText.setTextColor(p.textPrimary)
+        binding.tvPeekSolutionLabel.setTextColor(p.success)
+        binding.tvPeekSolutionText.setTextColor(p.textSecondary)
+        binding.tvPeekSelectTarget.background = AppThemeManager.pillDrawable(Color.argb(180, 26, 33, 48))
+        binding.tvPeekSelectTarget.setTextColor(Color.parseColor("#E2E8F0"))
+
+        listOf(
+            binding.fabVaultAdd,
+            binding.btnVaultRevise,
+            binding.btnVaultOverviewRevise,
+            binding.btnEnableCapture,
+            binding.layoutActiveSessionChip
+        ).forEach { MotionTokens.attachPressFeedback(it, pressedScale = 0.97f, haptic = true) }
+    }
+
+    private fun applyVaultSubjectTint(tint: AppThemeManager.SubjectTint?) {
+        val p = activePalette
+        val density = resources.displayMetrics.density
+        activeVaultSubjectTintColor = tint?.color
+        vaultItemsAdapter.setSubjectTintOverride(tint?.color)
+
+        val chipCheckedBg = if (tint != null) {
+            ColorUtils.blendARGB(p.card, tint.color, if (p.isDark) 0.28f else 0.16f)
+        } else {
+            p.primaryContainer
+        }
+        val chipCheckedText = tint?.onContainer ?: p.onPrimaryContainer
+        val chipBgList = AppThemeManager.chipBgStateList(chipCheckedBg, p.chipBg)
+        val chipTextList = AppThemeManager.chipTextStateList(chipCheckedText, p.textSecondary)
+        listOf(
+            binding.chipVaultAll,
+            binding.chipVaultSkipped,
+            binding.chipVaultDoubts,
+            binding.chipVaultSolved
+        ).forEach { chip ->
+            chip.chipBackgroundColor = chipBgList
+            chip.setTextColor(chipTextList)
+            chip.checkedIconTint = ColorStateList.valueOf(chipCheckedText)
+        }
+
+        if (tint != null) {
+            binding.layoutVaultHeader.background = AppThemeManager.roundedDrawable(tint.containerBg, 16f * density)
+            binding.tvVaultHeaderTitle.setTextColor(p.textPrimary)
+            binding.tvVaultHeaderSubtitle.setTextColor(tint.onContainer)
+            binding.btnVaultBack.imageTintList = ColorStateList.valueOf(tint.onContainer)
+            binding.btnVaultMore.imageTintList = ColorStateList.valueOf(tint.onContainer)
+            binding.btnVaultRevise.background = AppThemeManager.pillDrawable(tint.color)
+            binding.btnVaultRevise.imageTintList = ColorStateList.valueOf(tint.onSolid)
+            binding.railVaultJump.applyColors(p.textTertiary, tint.color)
+            binding.tvVaultJumpBubble.background = AppThemeManager.pillDrawable(tint.color)
+            binding.tvVaultJumpBubble.setTextColor(tint.onSolid)
+        } else {
+            binding.layoutVaultHeader.background = null
+            binding.railVaultJump.applyColors(p.textTertiary, p.primary)
+            binding.tvVaultJumpBubble.background = AppThemeManager.pillDrawable(p.primary)
+            binding.tvVaultJumpBubble.setTextColor(p.onPrimary)
+        }
+    }
+
+    private fun openSaveToVaultWithUndo(
+        items: List<DoubtItem>,
+        pickerTitle: String? = null,
+        onFiled: ((VaultSubject, VaultChapter?) -> Unit)? = null
+    ) {
+        if (items.isEmpty()) return
+        val snapshots = items.associate { item ->
+            item.id to DoubtRepository.VaultSnapshot(
+                vaultSubjectId = item.vaultSubjectId,
+                vaultChapterId = item.vaultChapterId,
+                isVaulted = item.isVaulted,
+                isDirectVaultNote = item.isDirectVaultNote
+            )
+        }
+        VaultDialogs.showSaveToVaultPickerForItems(
+            context = this,
+            vaultRepo = vaultRepo,
+            doubtRepo = repository,
+            items = items,
+            pickerTitle = pickerTitle,
+            onFiled = { subject, chapter ->
+                val path = vaultRepo.formatBreadcrumbPath(subject.id, chapter?.id).ifBlank { subject.name }
+                val msg = if (items.size == 1) "Saved to $path" else "Saved ${items.size} items to $path"
+                showUndoPill(msg) {
+                    repository.restoreVaultStates(snapshots)
+                }
+                onFiled?.invoke(subject, chapter)
+            }
+        )
+    }
+
+    private fun setupJumpRail(
+        rail: GhostJumpRailView,
+        bubble: TextView,
+        recyclerView: androidx.recyclerview.widget.RecyclerView,
+        provider: () -> List<GhostJumpRailView.TargetItem>
+    ) {
+        rail.onBubbleUpdate = { visible, centerYInRail, label ->
+            if (visible) {
+                bubble.text = label
+                if (bubble.visibility != View.VISIBLE) {
+                    bubble.visibility = View.VISIBLE
+                    bubble.alpha = 0f
+                    bubble.scaleX = 0.85f
+                    bubble.scaleY = 0.85f
+                }
+                val bubbleH = bubble.height.takeIf { it > 0 } ?: (28f * resources.displayMetrics.density).toInt()
+                val railTop = rail.top.toFloat()
+                val parentH = ((rail.parent as? View)?.height ?: 0).toFloat()
+                val maxY = (parentH - bubbleH - 12f * resources.displayMetrics.density).coerceAtLeast(0f)
+                bubble.translationY = (railTop + centerYInRail - bubbleH / 2f).coerceIn(4f, maxY)
+                if (!MotionTokens.isReducedMotion(this)) {
+                    MotionTokens.springFade(bubble, 1f)
+                    MotionTokens.springTo(bubble, DynamicAnimation.SCALE_X, 1f, MotionTokens.SNAPPY_STIFFNESS, MotionTokens.SNAPPY_DAMPING)
+                    MotionTokens.springTo(bubble, DynamicAnimation.SCALE_Y, 1f, MotionTokens.SNAPPY_STIFFNESS, MotionTokens.SNAPPY_DAMPING)
+                } else {
+                    bubble.alpha = 1f
+                    bubble.scaleX = 1f
+                    bubble.scaleY = 1f
+                }
+            } else {
+                if (MotionTokens.isReducedMotion(this)) {
+                    bubble.visibility = View.GONE
+                } else {
+                    MotionTokens.springFade(bubble, 0f) {
+                        if (bubble.alpha <= 0.05f) bubble.visibility = View.GONE
+                    }
+                    MotionTokens.springTo(bubble, DynamicAnimation.SCALE_X, 0.86f, MotionTokens.SNAPPY_STIFFNESS, MotionTokens.SNAPPY_DAMPING)
+                    MotionTokens.springTo(bubble, DynamicAnimation.SCALE_Y, 0.86f, MotionTokens.SNAPPY_STIFFNESS, MotionTokens.SNAPPY_DAMPING)
+                }
+            }
+        }
+        rail.attach(recyclerView, provider)
+    }
+
+    private fun buildJumpTargets(
+        rows: List<DoubtAdapter.Row>,
+        positionOffset: Int
+    ): List<GhostJumpRailView.TargetItem> {
+        val hashRegex = Regex("#\\d+")
+        var idx = 0
+        val out = mutableListOf<GhostJumpRailView.TargetItem>()
+        rows.forEachIndexed { localPos, row ->
+            if (row is DoubtAdapter.Row.DoubtRow) {
+                idx++
+                val item = row.doubt
+                val rawLabel = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
+                val hashMatch = hashRegex.find(rawLabel)?.value
+                val badge = when {
+                    !hashMatch.isNullOrBlank() -> hashMatch
+                    item.shortCode.isNotBlank() -> item.shortCode
+                    else -> String.format(java.util.Locale.US, "#%02d", idx)
+                }
+                out.add(GhostJumpRailView.TargetItem(positionOffset + localPos, badge))
+            }
+        }
+        return out
+    }
+
+    private fun buildVaultJumpTargets(): List<GhostJumpRailView.TargetItem> {
+        val folderOffset = if (binding.rvVault.adapter === vaultConcatAdapter) vaultFolderAdapter.itemCount else 0
+        val itemTargets = buildJumpTargets(vaultItemsAdapter.currentList, positionOffset = folderOffset)
+        if (itemTargets.size >= GhostJumpRailView.MIN_ITEMS_FOR_RAIL) return itemTargets
+        val folderRows = vaultFolderAdapter.currentList
+        if (folderRows.size >= GhostJumpRailView.MIN_ITEMS_FOR_RAIL) {
+            return folderRows.mapIndexed { pos, row ->
+                val name = when (row) {
+                    is VaultAdapter.VaultRow.SubjectRow -> row.subject.name
+                    is VaultAdapter.VaultRow.ChapterRow -> row.chapter.name
+                }
+                GhostJumpRailView.TargetItem(pos, name.take(10))
+            }
+        }
+        return itemTargets
+    }
+
+    private fun showPeekPreview(item: DoubtItem, sectionKey: String?) {
+        if (isPeekActive || isFinishing || isDestroyed) return
+        collapseSpeedDial(animate = false)
+        isPeekActive = true
+        peekItem = item
+        peekSectionKey = sectionKey
+        isFingerOverPeekSelect = false
+
+        val displayTitle = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
+        binding.tvPeekTitle.text = displayTitle
+        val metaParts = mutableListOf<String>()
+        if (item.shortCode.isNotBlank()) metaParts.add(item.shortCode)
+        metaParts.add(
+            when (item.category) {
+                DoubtItem.CATEGORY_SKIPPED_OR -> "OR"
+                DoubtItem.CATEGORY_DOUBT -> "DOUBT"
+                else -> "NOTE"
+            }
+        )
+        if (item.subject.isNotBlank()) metaParts.add(item.subject)
+        if (item.isEffectivelySolved) metaParts.add("Solved")
+        binding.tvPeekMeta.text = metaParts.joinToString(" • ")
+
+        val doubtBody = item.content.trim()
+        if (doubtBody.isNotEmpty()) {
+            binding.tvPeekDoubtLabel.visibility = View.VISIBLE
+            binding.tvPeekDoubtText.visibility = View.VISIBLE
+            binding.tvPeekDoubtText.text = SolutionTextFormatter.format(doubtBody, darkSurface = activePalette.isDark)
+        } else {
+            binding.tvPeekDoubtLabel.visibility = View.GONE
+            binding.tvPeekDoubtText.visibility = View.GONE
+        }
+
+        val solBody = item.solutionText.trim()
+        if (solBody.isNotEmpty()) {
+            binding.tvPeekSolutionLabel.visibility = View.VISIBLE
+            binding.tvPeekSolutionText.visibility = View.VISIBLE
+            binding.tvPeekSolutionText.text = SolutionTextFormatter.format(solBody, darkSurface = activePalette.isDark)
+        } else {
+            binding.tvPeekSolutionLabel.visibility = View.GONE
+            binding.tvPeekSolutionText.visibility = View.GONE
+        }
+
+        clearPeekBitmap()
+        val imgPath = item.imagePath?.takeIf { it.isNotBlank() }
+        if (imgPath != null && File(imgPath).exists()) {
+            binding.cardPeekImage.visibility = View.VISIBLE
+            binding.ivPeekImage.tag = imgPath
+            binding.ivPeekImage.setImageDrawable(null)
+            if (!dialogThumbExecutor.isShutdown) {
+                try {
+                    dialogThumbExecutor.execute {
+                        val bm = decodePeekBitmap(imgPath) ?: return@execute
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed || !isPeekActive || binding.ivPeekImage.tag != imgPath) {
+                                if (!bm.isRecycled) bm.recycle()
+                            } else {
+                                clearPeekBitmap()
+                                peekBitmap = bm
+                                binding.ivPeekImage.setImageBitmap(bm)
+                            }
+                        }
+                    }
+                } catch (_: RejectedExecutionException) {
+                }
+            }
+        } else {
+            binding.cardPeekImage.visibility = View.GONE
+        }
+
+        updatePeekSelectPillVisual(highlighted = false)
+
+        binding.layoutPeekOverlay.visibility = View.VISIBLE
+        binding.layoutPeekOverlay.performHapticFeedback(
+            HapticFeedbackConstants.CLOCK_TICK,
+            HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
+        )
+        if (MotionTokens.isReducedMotion(this)) {
+            binding.layoutPeekOverlay.alpha = 1f
+            binding.cardPeekPreview.scaleX = 1f
+            binding.cardPeekPreview.scaleY = 1f
+        } else {
+            binding.layoutPeekOverlay.alpha = 0f
+            binding.cardPeekPreview.scaleX = 0.88f
+            binding.cardPeekPreview.scaleY = 0.88f
+            MotionTokens.springFade(binding.layoutPeekOverlay, 1f)
+            MotionTokens.springTo(binding.cardPeekPreview, DynamicAnimation.SCALE_X, 1f, MotionTokens.SPATIAL_STIFFNESS, 0.72f)
+            MotionTokens.springTo(binding.cardPeekPreview, DynamicAnimation.SCALE_Y, 1f, MotionTokens.SPATIAL_STIFFNESS, 0.72f)
+        }
+    }
+
+    private fun updatePeekSelectPillVisual(highlighted: Boolean) {
+        if (highlighted) {
+            val accent = activeVaultSubjectTintColor ?: activePalette.primary
+            binding.tvPeekSelectTarget.text = "Release to Select"
+            binding.tvPeekSelectTarget.background = AppThemeManager.pillDrawable(accent)
+            binding.tvPeekSelectTarget.setTextColor(AppThemeManager.contrastInkFor(accent))
+        } else {
+            binding.tvPeekSelectTarget.text = "Release to close  •  Drag down to Select"
+            binding.tvPeekSelectTarget.background = AppThemeManager.pillDrawable(Color.argb(185, 26, 33, 48))
+            binding.tvPeekSelectTarget.setTextColor(Color.parseColor("#E2E8F0"))
+        }
+    }
+
+    private fun dismissPeekPreview(enterSelect: Boolean) {
+        if (!isPeekActive) return
+        val target = peekItem
+        val section = peekSectionKey
+        isPeekActive = false
+        peekItem = null
+        peekSectionKey = null
+        isFingerOverPeekSelect = false
+
+        val overlay = binding.layoutPeekOverlay
+        if (MotionTokens.isReducedMotion(this)) {
+            overlay.visibility = View.GONE
+            overlay.alpha = 0f
+            clearPeekBitmap()
+        } else {
+            MotionTokens.springFade(overlay, 0f) {
+                if (!isPeekActive) {
+                    overlay.visibility = View.GONE
+                    clearPeekBitmap()
+                }
+            }
+            MotionTokens.springTo(binding.cardPeekPreview, DynamicAnimation.SCALE_X, 0.90f, MotionTokens.SNAPPY_STIFFNESS, MotionTokens.SNAPPY_DAMPING)
+            MotionTokens.springTo(binding.cardPeekPreview, DynamicAnimation.SCALE_Y, 0.90f, MotionTokens.SNAPPY_STIFFNESS, MotionTokens.SNAPPY_DAMPING)
+        }
+
+        if (enterSelect && target != null) {
+            enterSelectionMode(initialIds = setOf(target.id), scopeSessionKey = section)
+        }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (isPeekActive) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    binding.tvPeekSelectTarget.getGlobalVisibleRect(peekSelectRect)
+                    val pad = (22f * resources.displayMetrics.density).toInt()
+                    peekSelectRect.inset(-pad, -pad)
+                    val over = peekSelectRect.contains(ev.rawX.toInt(), ev.rawY.toInt())
+                    if (over != isFingerOverPeekSelect) {
+                        isFingerOverPeekSelect = over
+                        updatePeekSelectPillVisual(highlighted = over)
+                        binding.tvPeekSelectTarget.performHapticFeedback(
+                            HapticFeedbackConstants.CLOCK_TICK,
+                            HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
+                        )
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val shouldSelect = ev.actionMasked == MotionEvent.ACTION_UP && isFingerOverPeekSelect
+                    dismissPeekPreview(enterSelect = shouldSelect)
+                    val cancelEv = MotionEvent.obtain(ev)
+                    cancelEv.action = MotionEvent.ACTION_CANCEL
+                    super.dispatchTouchEvent(cancelEv)
+                    cancelEv.recycle()
+                    return true
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun decodePeekBitmap(path: String): Bitmap? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > 960) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            BitmapFactory.decodeFile(path, opts)
+        } catch (_: OutOfMemoryError) {
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun clearPeekBitmap() {
+        binding.ivPeekImage.tag = null
+        binding.ivPeekImage.setImageDrawable(null)
+        val old = peekBitmap
+        peekBitmap = null
+        if (old != null && !old.isRecycled) {
+            old.recycle()
+        }
     }
 
     private fun startOverlayFlow() {

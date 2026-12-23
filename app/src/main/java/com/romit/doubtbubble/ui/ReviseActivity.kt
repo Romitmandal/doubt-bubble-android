@@ -41,6 +41,8 @@ class ReviseActivity : AppCompatActivity() {
     private lateinit var binding: ActivityReviseBinding
     private lateinit var repository: DoubtRepository
     private lateinit var vaultRepo: VaultRepository
+    private lateinit var activePalette: AppThemeManager.Palette
+    private var activeSubjectTint: AppThemeManager.SubjectTint? = null
 
     private val imageExecutor = Executors.newSingleThreadExecutor()
     private var currentBitmap: Bitmap? = null
@@ -79,6 +81,8 @@ class ReviseActivity : AppCompatActivity() {
 
         repository = DoubtRepository.getInstance(this)
         vaultRepo = VaultRepository.getInstance(this)
+        activePalette = AppThemeManager.palette(this)
+        AppThemeManager.applyWindowChrome(this, activePalette)
 
         val title = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "Revise" }
         val chapterId = intent.getStringExtra(EXTRA_CHAPTER_ID)
@@ -86,9 +90,16 @@ class ReviseActivity : AppCompatActivity() {
         val unsolvedOnly = intent.getBooleanExtra(EXTRA_UNSOLVED_ONLY, false)
         val reviseAllVaulted = intent.getBooleanExtra(EXTRA_REVISE_ALL_VAULTED, false)
 
+        val resolvedSubject = subjectId?.let { vaultRepo.getSubjectById(it) }
+            ?: chapterId?.let { vaultRepo.getChapterById(it)?.subjectId }?.let { vaultRepo.getSubjectById(it) }
+        activeSubjectTint = resolvedSubject?.let {
+            AppThemeManager.resolveSubjectTint(it.name, it.colorHex, activePalette)
+        }
+        applyThemePalette()
+
         binding.tvReviseTitle.text = title
         binding.tvReviseSubtitle.text = if (unsolvedOnly || reviseAllVaulted) "Unsolved Active Recall" else "Active Recall"
-        binding.tvReviseCounter.setTextColor(ContextCompat.getColor(this, R.color.primary))
+        binding.tvReviseCounter.setTextColor(activeSubjectTint?.color ?: activePalette.primary)
         binding.tvReviseCounter.setTextSizeSp(13.5f)
 
         val rawLoaded = when {
@@ -229,6 +240,10 @@ class ReviseActivity : AppCompatActivity() {
     private fun setupControls() {
         binding.btnReviseClose.setOnClickListener { finish() }
         binding.btnReviseDone.setOnClickListener { finish() }
+        MotionTokens.attachPressFeedback(binding.btnReviseStuck, 0.96f, haptic = true)
+        MotionTokens.attachPressFeedback(binding.btnReviseGotIt, 0.96f, haptic = true)
+        MotionTokens.attachPressFeedback(binding.btnReviseAgain, 0.96f, haptic = true)
+        MotionTokens.attachPressFeedback(binding.btnReviseDone, 0.96f, haptic = true)
         binding.btnReviseAgain.setOnClickListener {
             // Reload fresh items so notes/solved states stay current
             val refreshed = initialItems.mapNotNull { repository.getDoubtById(it.id) }
@@ -483,26 +498,29 @@ class ReviseActivity : AppCompatActivity() {
         if (current.sessionLabel.isNotBlank()) originParts.add(current.sessionLabel)
         binding.tvReviseOrigin.text = originParts.joinToString(" • ").ifBlank { current.dateIso }
 
+        val p = activePalette
         when (current.category) {
             DoubtItem.CATEGORY_SKIPPED_OR -> {
                 binding.tvReviseCategoryBadge.text = "OR"
-                binding.tvReviseCategoryBadge.setBackgroundResource(R.drawable.bg_category_or)
-                binding.tvReviseCategoryBadge.setTextColor(ContextCompat.getColor(this, R.color.category_or_text))
+                binding.tvReviseCategoryBadge.background = AppThemeManager.pillDrawable(p.orBg)
+                binding.tvReviseCategoryBadge.setTextColor(p.orText)
             }
             DoubtItem.CATEGORY_DOUBT -> {
                 binding.tvReviseCategoryBadge.text = "DOUBT"
-                binding.tvReviseCategoryBadge.setBackgroundResource(R.drawable.bg_category_doubt)
-                binding.tvReviseCategoryBadge.setTextColor(ContextCompat.getColor(this, R.color.category_doubt_text))
+                binding.tvReviseCategoryBadge.background = AppThemeManager.pillDrawable(p.doubtBg)
+                binding.tvReviseCategoryBadge.setTextColor(p.doubtText)
             }
             else -> {
                 binding.tvReviseCategoryBadge.text = getString(R.string.category_note)
-                binding.tvReviseCategoryBadge.setBackgroundResource(R.drawable.bg_category_note)
-                binding.tvReviseCategoryBadge.setTextColor(ContextCompat.getColor(this, R.color.category_note_text))
+                binding.tvReviseCategoryBadge.background = AppThemeManager.pillDrawable(p.noteBg)
+                binding.tvReviseCategoryBadge.setTextColor(p.noteText)
             }
         }
 
         if (current.tags.isNotEmpty()) {
             binding.tvReviseTags.visibility = View.VISIBLE
+            binding.tvReviseTags.background = AppThemeManager.pillDrawable(p.chipBg)
+            binding.tvReviseTags.setTextColor(p.textSecondary)
             binding.tvReviseTags.text = current.tags.joinToString(" • ")
         } else {
             binding.tvReviseTags.visibility = View.GONE
@@ -517,25 +535,17 @@ class ReviseActivity : AppCompatActivity() {
         binding.tvReviseAnswerContent.text = if (note.isBlank()) {
             "(No attached note — try solving mentally and swipe Got It once done.)"
         } else {
-            SolutionTextFormatter.format(note, darkSurface = SolutionTextFormatter.isDarkSurface(this))
+            SolutionTextFormatter.format(note, darkSurface = p.isDark)
         }
 
         val hasSolution = current.solutionText.isNotBlank()
-        binding.btnReviseSolutionPill.setBackgroundResource(
-            if (hasSolution) R.drawable.bg_revise_solution_pill_filled else R.drawable.bg_revise_solution_pill
+        binding.btnReviseSolutionPill.background = AppThemeManager.pillDrawable(
+            if (hasSolution) p.noteBg else p.surfaceLow
         )
         binding.tvReviseSolutionPillState.text = if (hasSolution) "Saved" else "Add"
-        binding.tvReviseSolutionPillState.setTextColor(
-            ContextCompat.getColor(
-                this,
-                if (hasSolution) R.color.category_note_text else R.color.text_tertiary
-            )
-        )
+        binding.tvReviseSolutionPillState.setTextColor(if (hasSolution) p.noteText else p.textTertiary)
         binding.ivReviseSolutionPillIcon.imageTintList = ColorStateList.valueOf(
-            ContextCompat.getColor(
-                this,
-                if (hasSolution) R.color.category_note_text else R.color.text_secondary
-            )
+            if (hasSolution) p.noteText else p.textSecondary
         )
 
         // If drawer is currently open in view mode, refresh its text live
@@ -551,10 +561,7 @@ class ReviseActivity : AppCompatActivity() {
         binding.reviseCard.swipeEnabled = true
 
         val isSolution = mode == DrawerMode.SOLUTION
-        val accentColor = ContextCompat.getColor(
-            this,
-            if (isSolution) R.color.category_note_text else R.color.primary
-        )
+        val accentColor = if (isSolution) activePalette.noteText else (activeSubjectTint?.color ?: activePalette.primary)
         binding.ivReviseDrawerIcon.setImageResource(
             if (isSolution) R.drawable.ic_bulb else R.drawable.ic_note_text
         )
@@ -637,11 +644,9 @@ class ReviseActivity : AppCompatActivity() {
         binding.btnReviseDrawerHide.visibility = View.GONE
         binding.layoutReviseDrawerEdit.visibility = View.VISIBLE
 
-        val accentColor = ContextCompat.getColor(
-            this,
-            if (isSolution) R.color.category_note_text else R.color.primary
-        )
+        val accentColor = if (isSolution) activePalette.noteText else (activeSubjectTint?.color ?: activePalette.primary)
         binding.btnReviseDrawerSave.backgroundTintList = ColorStateList.valueOf(accentColor)
+        binding.btnReviseDrawerSave.setTextColor(AppThemeManager.contrastInkFor(accentColor))
         binding.etReviseDrawerInput.hint = if (isSolution) {
             "Write a formula, trick, shortcut, or solution..."
         } else {
@@ -663,12 +668,16 @@ class ReviseActivity : AppCompatActivity() {
         val currentText = binding.etReviseDrawerInput.text?.toString().orEmpty()
         if (currentText != drawerOriginalText) {
             val label = if (activeDrawerMode == DrawerMode.SOLUTION) "solution" else "doubt note"
+            val p = activePalette
             MaterialAlertDialogBuilder(this)
                 .setTitle("Discard changes?")
                 .setMessage("Your unsaved edits to this $label will be lost.")
                 .setPositiveButton("Discard") { _, _ -> exitDrawerEditMode() }
                 .setNegativeButton("Keep Editing", null)
-                .show()
+                .create().also { d ->
+                    d.setOnShowListener { AppThemeManager.styleAlertDialog(d, p) }
+                    d.show()
+                }
         } else {
             exitDrawerEditMode()
         }
@@ -742,6 +751,62 @@ class ReviseActivity : AppCompatActivity() {
             imm.hideSoftInputFromWindow(binding.etReviseDrawerInput.windowToken, 0)
         } catch (_: Exception) {
         }
+    }
+
+    private fun applyThemePalette() {
+        val p = activePalette
+        val accent = activeSubjectTint?.color ?: p.primary
+        val onAccent = activeSubjectTint?.onSolid ?: p.onPrimary
+        val density = resources.displayMetrics.density
+
+        binding.layoutReviseRoot.setBackgroundColor(p.surface)
+        binding.btnReviseClose.imageTintList = ColorStateList.valueOf(p.textPrimary)
+        binding.tvReviseTitle.setTextColor(p.textPrimary)
+        binding.tvReviseSubtitle.setTextColor(p.textTertiary)
+        binding.layoutReviseProgressTrack.background = AppThemeManager.pillDrawable(p.surfaceLow)
+        binding.vReviseProgressFill.background = AppThemeManager.pillDrawable(accent)
+
+        binding.reviseCard.background = AppThemeManager.roundedDrawable(p.card, 16f * density)
+        binding.reviseCard.elevation = p.cardElevationDp * density
+        binding.tvReviseQuestionTitle.setTextColor(p.textPrimary)
+        binding.tvReviseOrigin.setTextColor(p.textTertiary)
+        binding.cardReviseThumb.setCardBackgroundColor(p.inputBg)
+        binding.tvReviseNoImagePrompt.setTextColor(p.textSecondary)
+        binding.layoutReviseNoteBox.background = AppThemeManager.roundedDrawable(p.surfaceLow, 12f * density)
+        binding.tvReviseNoteStatus.setTextColor(accent)
+        binding.btnReviseExpandNote.setTextColor(accent)
+        binding.btnReviseExpandNote.iconTint = ColorStateList.valueOf(accent)
+        binding.btnReviseHideNote.setTextColor(p.textSecondary)
+        binding.tvReviseAnswerContent.setTextColor(p.textPrimary)
+        binding.tvReviseSolutionPillLabel.setTextColor(p.textPrimary)
+
+        binding.layoutReviseDrawer.background = AppThemeManager.roundedDrawable(p.card, 16f * density)
+        binding.vReviseDrawerDivider.setBackgroundColor(p.divider)
+        binding.tvReviseDrawerBody.setTextColor(p.textPrimary)
+        binding.layoutReviseDrawerEmpty.background = AppThemeManager.roundedDrawable(p.surfaceLow, 14f * density)
+        binding.tvReviseDrawerEmptyTitle.setTextColor(p.textPrimary)
+        binding.etReviseDrawerInput.background = AppThemeManager.roundedDrawable(p.inputBg, 12f * density)
+        binding.etReviseDrawerInput.setTextColor(p.textPrimary)
+        binding.etReviseDrawerInput.setHintTextColor(p.textTertiary)
+        binding.btnReviseDrawerCancel.setTextColor(p.textSecondary)
+        binding.btnReviseDrawerHide.setTextColor(p.textSecondary)
+        binding.btnReviseDrawerCollapse.imageTintList = ColorStateList.valueOf(p.textSecondary)
+
+        binding.btnReviseStuck.backgroundTintList = ColorStateList.valueOf(p.orBg)
+        binding.btnReviseStuck.setTextColor(p.orText)
+        binding.btnReviseGotIt.backgroundTintList = ColorStateList.valueOf(p.success)
+        val onSuccess = AppThemeManager.contrastInkFor(p.success)
+        binding.btnReviseGotIt.setTextColor(onSuccess)
+        binding.btnReviseGotIt.iconTint = ColorStateList.valueOf(onSuccess)
+
+        binding.bgReviseCompleteBadge.background = AppThemeManager.pillDrawable(p.successContainer)
+        binding.ivReviseCompleteIcon.imageTintList = ColorStateList.valueOf(p.success)
+        binding.tvReviseSummaryTitle.setTextColor(p.textPrimary)
+        binding.tvReviseSummarySubtitle.setTextColor(p.textSecondary)
+        binding.btnReviseAgain.setTextColor(accent)
+        binding.btnReviseAgain.strokeColor = ColorStateList.valueOf(p.stroke)
+        binding.btnReviseDone.backgroundTintList = ColorStateList.valueOf(accent)
+        binding.btnReviseDone.setTextColor(onAccent)
     }
 
     private fun cancelPeekTimer() {

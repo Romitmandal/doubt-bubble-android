@@ -91,7 +91,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:lineSpacingExtra="4dp"
-                android:text="• Swipe right — Toggle Solved / Unsolved\n• Swipe left — Save to Vault (Recent) or Move (Chapter)\n• Long-press — Enter multi-select bulk actions"
+                android:text="• Swipe right — Toggle Solved / Unsolved\n• Swipe left — Save to Vault (Recent) or Move (Chapter)\n• Long-press — Peek preview (drag down to multi-select)"
                 android:textColor="@color/text_primary"
                 android:textSize="13sp" />
         </LinearLayout>

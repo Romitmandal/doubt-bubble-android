@@ -92,6 +92,16 @@ class DoubtRepository private constructor(context: Context) {
         val isDirectVaultNote: Boolean
     )
 
+    data class SessionSnapshot(
+        val id: String,
+        val dateIso: String,
+        val sessionId: String?,
+        val sessionLabel: String,
+        val sessionStartMillis: Long?,
+        val sessionEndMillis: Long?,
+        val isDirectVaultNote: Boolean
+    )
+
     private val appContext = context.applicationContext
     private val storageFile = File(appContext.filesDir, "doubts.json")
     private val capturesDir = File(appContext.filesDir, CAPTURES_DIR_NAME)
@@ -2005,6 +2015,33 @@ class DoubtRepository private constructor(context: Context) {
         return count
     }
 
+    fun restoreSessionSnapshots(snapshots: List<SessionSnapshot>): Int {
+        if (snapshots.isEmpty()) return 0
+        val byId = snapshots.associateBy { it.id }
+        var count = 0
+        synchronized(lock) {
+            for (i in doubts.indices) {
+                val cur = doubts[i]
+                val snap = byId[cur.id] ?: continue
+                val next = cur.copy(
+                    dateIso = snap.dateIso,
+                    sessionId = snap.sessionId,
+                    sessionLabel = snap.sessionLabel,
+                    sessionStartMillis = snap.sessionStartMillis,
+                    sessionEndMillis = snap.sessionEndMillis,
+                    isDirectVaultNote = snap.isDirectVaultNote
+                )
+                if (next != cur) {
+                    doubts[i] = next
+                    count++
+                }
+            }
+            if (count > 0) saveToDiskLocked()
+        }
+        if (count > 0) notifyListeners()
+        return count
+    }
+
     fun restoreItemSnapshots(snapshots: List<DoubtItem>): Int {
         if (snapshots.isEmpty()) return 0
         val byId = snapshots.associateBy { it.id }
@@ -2130,8 +2167,9 @@ class DoubtRepository private constructor(context: Context) {
             val iterator = doubts.iterator()
             while (iterator.hasNext()) {
                 val item = iterator.next()
-                // Vaulted items are permanently immune to auto-delete/expiry purging.
-                if (item.isVaulted) continue
+                // Vaulted and already-trashed items are immune to auto-delete/expiry purging
+                // (trashed items obey trashAutoDeleteMode instead).
+                if (item.isVaulted || item.trashed) continue
                 val isExpired = try {
                     LocalDate.parse(item.dateIso).isBefore(cutoffDate)
                 } catch (_: Exception) {

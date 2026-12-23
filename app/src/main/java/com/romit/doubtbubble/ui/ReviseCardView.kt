@@ -39,7 +39,7 @@ class ReviseCardView @JvmOverloads constructor(
 
     private val density = resources.displayMetrics.density
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private val cornerRadius = 20f * density
+    private val cornerRadius = 16f * density
 
     private val clipPath = Path()
     private val boundsRect = RectF()

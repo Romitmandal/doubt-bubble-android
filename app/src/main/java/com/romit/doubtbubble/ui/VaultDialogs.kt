@@ -379,20 +379,21 @@ object VaultDialogs {
 
         val activeTags = mutableListOf<String>()
         val availableTags = doubtRepo.getAllAvailableTags()
+        val p = AppThemeManager.palette(context)
         val suggestionChips = mutableListOf<Pair<String, Chip>>()
 
         val syncSuggestionHighlight = {
             for ((tagName, chip) in suggestionChips) {
                 val isActive = activeTags.any { it.equals(tagName, ignoreCase = true) }
                 if (isActive) {
-                    chip.setChipBackgroundColorResource(R.color.primary_container)
-                    chip.setTextColor(ContextCompat.getColor(context, R.color.on_primary_container))
+                    chip.chipBackgroundColor = android.content.res.ColorStateList.valueOf(p.primaryContainer)
+                    chip.setTextColor(p.onPrimaryContainer)
                     chip.setChipIconResource(R.drawable.ic_check)
                     chip.isChipIconVisible = true
-                    chip.chipIconTint = ContextCompat.getColorStateList(context, R.color.on_primary_container)
+                    chip.chipIconTint = android.content.res.ColorStateList.valueOf(p.onPrimaryContainer)
                 } else {
-                    chip.setChipBackgroundColorResource(R.color.chip_bg)
-                    chip.setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+                    chip.chipBackgroundColor = android.content.res.ColorStateList.valueOf(p.chipBg)
+                    chip.setTextColor(p.textPrimary)
                     chip.isChipIconVisible = false
                 }
             }
@@ -405,9 +406,9 @@ object VaultDialogs {
                 val chip = Chip(context).apply {
                     text = tag
                     isCloseIconVisible = true
-                    setChipBackgroundColorResource(R.color.primary_container)
-                    setTextColor(ContextCompat.getColor(context, R.color.on_primary_container))
-                    closeIconTint = ContextCompat.getColorStateList(context, R.color.on_primary_container)
+                    chipBackgroundColor = android.content.res.ColorStateList.valueOf(p.primaryContainer)
+                    setTextColor(p.onPrimaryContainer)
+                    closeIconTint = android.content.res.ColorStateList.valueOf(p.onPrimaryContainer)
                     setOnCloseIconClickListener {
                         activeTags.removeAll { it.equals(tag, ignoreCase = true) }
                         renderActiveTags()
@@ -628,18 +629,27 @@ object VaultDialogs {
         onDismissed: (() -> Unit)?,
         onPicked: (VaultSubject, VaultChapter?) -> Unit
     ) {
+        val p = AppThemeManager.palette(context)
         val dialog = BottomSheetDialog(context)
         val binding = DialogSaveToVaultBinding.inflate(LayoutInflater.from(context))
         dialog.setContentView(binding.root)
+        dialog.setOnShowListener {
+            AppThemeManager.styleBottomSheet(dialog, p)
+        }
+        binding.tvPickerSubtitle.setTextColor(p.textSecondary)
+        binding.btnPickerNewSubject.setTextColor(p.primary)
+        binding.btnPickerNewSubject.iconTint = android.content.res.ColorStateList.valueOf(p.primary)
+        binding.tvPickerEmpty.setTextColor(p.textSecondary)
         if (onDismissed != null) {
             dialog.setOnDismissListener { onDismissed() }
         }
 
         // Update title cleanly if the layout has a title TextView or rely on subtitle
         binding.tvPickerSubtitle.text = subtitle
+        val headerCol = binding.tvPickerSubtitle.parent as? LinearLayout
+        val titleView = headerCol?.getChildAt(0) as? android.widget.TextView
+        titleView?.setTextColor(p.textPrimary)
         if (title != "Save to Vault") {
-            val headerCol = binding.tvPickerSubtitle.parent as? LinearLayout
-            val titleView = headerCol?.getChildAt(0) as? android.widget.TextView
             titleView?.text = title
         }
 
@@ -728,28 +738,30 @@ object VaultDialogs {
 
                 when (val row = rows[position]) {
                     is PickerRow.LastUsedHeader -> {
-                        val color = parseColorSafe(row.subject.colorHex, Color.parseColor("#A78BFA"))
+                        val tint = AppThemeManager.resolveSubjectTint(row.subject.name, row.subject.colorHex, p)
                         b.root.setPadding((10 * density).toInt(), (4 * density).toInt(), (10 * density).toInt(), (4 * density).toInt())
-                        b.root.setBackgroundResource(R.drawable.bg_vault_badge)
+                        b.root.background = AppThemeManager.roundedDrawable(tint.containerBg, 10f * density)
                         b.vPickerColorDot.visibility = View.VISIBLE
-                        b.vPickerColorDot.backgroundTintList = android.content.res.ColorStateList.valueOf(color)
+                        b.vPickerColorDot.backgroundTintList = android.content.res.ColorStateList.valueOf(tint.color)
                         b.tvPickerRowTitle.text = row.breadcrumb
                         b.tvPickerRowTitle.setTypeface(null, Typeface.BOLD)
-                        b.tvPickerRowTitle.setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+                        b.tvPickerRowTitle.setTextColor(p.textPrimary)
+                        b.tvPickerRowBadge.setTextColor(tint.onContainer)
                         b.tvPickerRowBadge.visibility = View.VISIBLE
                         b.btnPickerRowAction.visibility = View.GONE
                         b.root.setOnClickListener { pickTarget(row.subject, row.chapter) }
                     }
                     is PickerRow.SubjectHeader -> {
-                        val color = parseColorSafe(row.subject.colorHex, Color.parseColor("#76A9FA"))
+                        val tint = AppThemeManager.resolveSubjectTint(row.subject.name, row.subject.colorHex, p)
                         b.root.setPadding((10 * density).toInt(), (8 * density).toInt(), (4 * density).toInt(), (2 * density).toInt())
                         b.root.setBackgroundResource(outValue.resourceId)
                         b.vPickerColorDot.visibility = View.VISIBLE
-                        b.vPickerColorDot.backgroundTintList = android.content.res.ColorStateList.valueOf(color)
+                        b.vPickerColorDot.backgroundTintList = android.content.res.ColorStateList.valueOf(tint.color)
                         b.tvPickerRowTitle.text = row.subject.name
                         b.tvPickerRowTitle.setTypeface(null, Typeface.BOLD)
-                        b.tvPickerRowTitle.setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+                        b.tvPickerRowTitle.setTextColor(p.textPrimary)
                         b.tvPickerRowBadge.visibility = View.GONE
+                        b.btnPickerRowAction.setTextColor(tint.color)
                         b.btnPickerRowAction.visibility = View.VISIBLE
                         b.btnPickerRowAction.text = "+ Folder"
                         b.btnPickerRowAction.setOnClickListener {
@@ -760,24 +772,20 @@ object VaultDialogs {
                         b.root.setOnClickListener { pickTarget(row.subject, null) }
                     }
                     is PickerRow.ChapterChoice -> {
-                        val color = parseColorSafe(row.subject.colorHex, Color.parseColor("#A78BFA"))
+                        val tint = AppThemeManager.resolveSubjectTint(row.subject.name, row.subject.colorHex, p)
                         val indentDp = 24 + minOf(row.depth, 5) * 16
                         b.root.setPadding((indentDp * density).toInt(), (2 * density).toInt(), (4 * density).toInt(), (2 * density).toInt())
                         b.root.setBackgroundResource(outValue.resourceId)
                         b.vPickerColorDot.visibility = if (row.isLastUsed) View.VISIBLE else View.GONE
                         if (row.isLastUsed) {
-                            b.vPickerColorDot.backgroundTintList = android.content.res.ColorStateList.valueOf(color)
+                            b.vPickerColorDot.backgroundTintList = android.content.res.ColorStateList.valueOf(tint.color)
                         }
                         val depthPrefix = if (row.depth > 5) "↳(L${row.depth + 1}) " else "↳ "
                         b.tvPickerRowTitle.text = "$depthPrefix${row.chapter.name}"
                         b.tvPickerRowTitle.setTypeface(null, if (row.isLastUsed) Typeface.BOLD else Typeface.NORMAL)
-                        b.tvPickerRowTitle.setTextColor(
-                            ContextCompat.getColor(
-                                context,
-                                if (row.isLastUsed) R.color.vault_accent else R.color.text_primary
-                            )
-                        )
+                        b.tvPickerRowTitle.setTextColor(if (row.isLastUsed) tint.color else p.textPrimary)
                         b.tvPickerRowBadge.visibility = View.GONE
+                        b.btnPickerRowAction.setTextColor(tint.color)
                         b.btnPickerRowAction.visibility = View.VISIBLE
                         b.btnPickerRowAction.text = "+ Sub"
                         b.btnPickerRowAction.setOnClickListener {

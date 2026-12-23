@@ -1,24 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Primary Accent: Luminous Cobalt -->
-    <color name="primary">#6BA4FF</color>
-    <color name="on_primary">#0A1628</color>
-    <color name="primary_container">#182A48</color>
-    <color name="on_primary_container">#D4E5FF</color>
+    <!-- Primary Accent: Default Indigo (Midnight Slate) -->
+    <color name="primary">#6B9EFF</color>
+    <color name="on_primary">#0B162C</color>
+    <color name="primary_container">#1C2D4D</color>
+    <color name="on_primary_container">#D6E4FF</color>
 
-    <!-- Surface Hierarchy (Quiet Obsidian Slate — Intentional Dark Mode) -->
-    <color name="surface">#0B0E14</color>
-    <color name="surface_container_low">#12161F</color>
-    <color name="card_surface">#161B26</color>
-    <color name="surface_container_high">#1E2533</color>
-    <color name="card_stroke">#252E3F</color>
-    <color name="divider_subtle">#1E2533</color>
-    <color name="input_bg">#10141C</color>
+    <!-- Surface Hierarchy (Midnight Slate — Soft Deep Charcoal-Navy) -->
+    <color name="surface">#0F141E</color>
+    <color name="surface_container_low">#141A26</color>
+    <color name="card_surface">#1A2130</color>
+    <color name="surface_container_high">#232C3F</color>
+    <color name="card_stroke">#283347</color>
+    <color name="divider_subtle">#232C3E</color>
+    <color name="input_bg">#131823</color>
 
     <!-- Typography Hierarchy (WCAG AA/AAA) -->
-    <color name="text_primary">#F0F3F8</color>
-    <color name="text_secondary">#A3B0C2</color>
-    <color name="text_tertiary">#7D8A9E</color>
+    <color name="text_primary">#EEF2F8</color>
+    <color name="text_secondary">#A6B3C6</color>
+    <color name="text_tertiary">#7F8EA4</color>
 
     <!-- Semantic States -->
     <color name="danger">#F67F7F</color>
@@ -106,6 +106,6 @@
     <color name="settings_bg_green">#102B20</color>
 
     <!-- System Chrome -->
-    <color name="system_bar_bg">#0B0E14</color>
+    <color name="system_bar_bg">#0F141E</color>
     <color name="speed_dial_scrim">#88000000</color>
 </resources>

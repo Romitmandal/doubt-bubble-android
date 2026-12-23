@@ -31,15 +31,16 @@ class ProgressRingView @JvmOverloads constructor(
     private val arcBounds = RectF()
     private val argbEvaluator = ArgbEvaluator()
 
-    private val textPrimaryColor: Int = ContextCompat.getColor(context, R.color.text_primary)
-    private val successColor: Int = ContextCompat.getColor(context, R.color.success)
-    private var accentColor: Int = ContextCompat.getColor(context, R.color.primary)
+    private val initialPalette = AppThemeManager.palette(context)
+    private var textPrimaryColor: Int = initialPalette.textPrimary
+    private var successColor: Int = initialPalette.success
+    private var accentColor: Int = initialPalette.primary
 
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = strokePx
         strokeCap = Paint.Cap.ROUND
-        color = ContextCompat.getColor(context, R.color.divider_subtle)
+        color = initialPalette.divider
     }
 
     private val progressPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

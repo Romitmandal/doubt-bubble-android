@@ -162,27 +162,28 @@ class SymbolsStripView @JvmOverloads constructor(
     }
 
     private fun applyPalette() {
+        val palette = AppThemeManager.palette(context)
         val barBg = if (darkGlassStyle) {
             Color.parseColor("#CC0A0F1A")
         } else {
-            ContextCompat.getColor(context, R.color.surface_container_low)
+            palette.surfaceLow
         }
         val barStroke = if (darkGlassStyle) {
             Color.parseColor("#2ED0DAE8")
         } else {
-            ContextCompat.getColor(context, R.color.card_stroke)
+            Color.TRANSPARENT
         }
         background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(12).toFloat()
             setColor(barBg)
-            setStroke(dp(1), barStroke)
+            if (darkGlassStyle) setStroke(dp(1), barStroke)
         }
 
         val trackBg = if (darkGlassStyle) {
             Color.parseColor("#33FFFFFF")
         } else {
-            ContextCompat.getColor(context, R.color.chip_bg)
+            palette.chipBg
         }
         tabContainer.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
@@ -192,26 +193,28 @@ class SymbolsStripView @JvmOverloads constructor(
 
         dividerView.setBackgroundColor(
             if (darkGlassStyle) Color.parseColor("#2EFFFFFF")
-            else ContextCompat.getColor(context, R.color.divider_subtle)
+            else palette.divider
         )
         applyTabStyles()
     }
 
     private fun applyTabStyles() {
+        val palette = AppThemeManager.palette(context)
+        val darkAccent = AppThemeManager.accentPrimary(palette.accent, isDark = true)
         val activeBg = if (darkGlassStyle) {
-            Color.parseColor("#2E6BA4FF")
+            androidx.core.graphics.ColorUtils.setAlphaComponent(darkAccent, 56)
         } else {
-            ContextCompat.getColor(context, R.color.primary_container)
+            palette.primaryContainer
         }
         val activeText = if (darkGlassStyle) {
-            Color.parseColor("#A8CCFF")
+            androidx.core.graphics.ColorUtils.blendARGB(darkAccent, Color.WHITE, 0.45f)
         } else {
-            ContextCompat.getColor(context, R.color.on_primary_container)
+            palette.onPrimaryContainer
         }
         val inactiveText = if (darkGlassStyle) {
             ContextCompat.getColor(context, R.color.viewer_text_secondary)
         } else {
-            ContextCompat.getColor(context, R.color.text_secondary)
+            palette.textSecondary
         }
 
         val pairs = listOf(
@@ -241,27 +244,31 @@ class SymbolsStripView @JvmOverloads constructor(
     }
 
     private fun renderFormatControls() {
+        val palette = AppThemeManager.palette(context)
         val chipBgColor = if (darkGlassStyle) {
             Color.parseColor("#1FE8EEF7")
         } else {
-            ContextCompat.getColor(context, R.color.card_surface)
+            palette.card
         }
         val chipStrokeColor = if (darkGlassStyle) {
             Color.parseColor("#33D0DAE8")
         } else {
-            ContextCompat.getColor(context, R.color.card_stroke)
+            palette.stroke
         }
         val chipTextColor = if (darkGlassStyle) {
             ContextCompat.getColor(context, R.color.viewer_text_primary)
         } else {
-            ContextCompat.getColor(context, R.color.text_primary)
+            palette.textPrimary
         }
         val rippleColor = if (darkGlassStyle) {
-            Color.parseColor("#406BA4FF")
+            androidx.core.graphics.ColorUtils.setAlphaComponent(
+                AppThemeManager.accentPrimary(palette.accent, isDark = true),
+                68
+            )
         } else {
-            ContextCompat.getColor(context, R.color.ripple_subtle)
+            palette.rippleSubtle
         }
-        val isDarkPalette = darkGlassStyle || SolutionTextFormatter.isDarkSurface(context)
+        val isDarkPalette = darkGlassStyle || palette.isDark
 
         // Bold (B)
         chipsRow.addView(
@@ -403,25 +410,29 @@ class SymbolsStripView @JvmOverloads constructor(
     }
 
     private fun renderSymbols(symbols: List<String>) {
+        val palette = AppThemeManager.palette(context)
         val chipBgColor = if (darkGlassStyle) {
             Color.parseColor("#1FE8EEF7")
         } else {
-            ContextCompat.getColor(context, R.color.card_surface)
+            palette.card
         }
         val chipStrokeColor = if (darkGlassStyle) {
             Color.parseColor("#33D0DAE8")
         } else {
-            ContextCompat.getColor(context, R.color.card_stroke)
+            palette.stroke
         }
         val chipTextColor = if (darkGlassStyle) {
             ContextCompat.getColor(context, R.color.viewer_text_primary)
         } else {
-            ContextCompat.getColor(context, R.color.text_primary)
+            palette.textPrimary
         }
         val rippleColor = if (darkGlassStyle) {
-            Color.parseColor("#406BA4FF")
+            androidx.core.graphics.ColorUtils.setAlphaComponent(
+                AppThemeManager.accentPrimary(palette.accent, isDark = true),
+                68
+            )
         } else {
-            ContextCompat.getColor(context, R.color.ripple_subtle)
+            palette.rippleSubtle
         }
 
         for (symbol in symbols) {

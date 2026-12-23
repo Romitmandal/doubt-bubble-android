@@ -47,8 +47,14 @@ class TrashAdapter(
         thumbCache.evictAll()
     }
 
+    private fun thumbnailCacheKey(path: String): String {
+        val file = File(path)
+        return if (file.exists()) "$path:${file.lastModified()}:${file.length()}" else path
+    }
+
     private fun loadThumbnailAsync(path: String, target: ImageView) {
-        val cached = thumbCache.get(path)
+        val cacheKey = thumbnailCacheKey(path)
+        val cached = thumbCache.get(cacheKey)
         if (cached != null && !cached.isRecycled) {
             target.setImageBitmap(cached)
             return
@@ -63,7 +69,7 @@ class TrashAdapter(
                         if (!bitmap.isRecycled) bitmap.recycle()
                         return@execute
                     }
-                    thumbCache.put(path, bitmap)
+                    thumbCache.put(cacheKey, bitmap)
                     thumbHandler.post {
                         if (target.tag == path && !bitmap.isRecycled) {
                             target.setImageBitmap(bitmap)
@@ -102,6 +108,21 @@ class TrashAdapter(
 
         fun bind(item: DoubtItem) {
             val ctx = binding.root.context
+            val palette = AppThemeManager.palette(ctx)
+            AppThemeManager.applyCardChrome(binding.root, palette)
+            binding.tvTrashTitle.setTextColor(palette.textPrimary)
+            binding.tvTrashPreview.setTextColor(palette.textSecondary)
+            binding.tvTrashShortCode.background = AppThemeManager.pillDrawable(palette.surfaceLow)
+            binding.tvTrashShortCode.setTextColor(palette.textTertiary)
+            binding.vTrashDivider.setBackgroundColor(palette.divider)
+            binding.btnTrashRestore.backgroundTintList = android.content.res.ColorStateList.valueOf(palette.primaryContainer)
+            binding.btnTrashRestore.setTextColor(palette.onPrimaryContainer)
+            binding.btnTrashRestore.iconTint = android.content.res.ColorStateList.valueOf(palette.onPrimaryContainer)
+            binding.btnTrashDeleteForever.setTextColor(palette.danger)
+            binding.btnTrashDeleteForever.iconTint = android.content.res.ColorStateList.valueOf(palette.danger)
+            binding.cardTrashThumb.strokeWidth = 0
+            binding.cardTrashThumb.setCardBackgroundColor(palette.inputBg)
+
             binding.tvTrashTitle.text = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
 
             if (item.shortCode.isNotBlank()) {
@@ -114,18 +135,18 @@ class TrashAdapter(
             when (item.category) {
                 DoubtItem.CATEGORY_SKIPPED_OR -> {
                     binding.tvTrashCategory.text = "OR"
-                    binding.tvTrashCategory.setBackgroundResource(R.drawable.bg_category_or)
-                    binding.tvTrashCategory.setTextColor(ContextCompat.getColor(ctx, R.color.category_or_text))
+                    binding.tvTrashCategory.background = AppThemeManager.pillDrawable(palette.orBg)
+                    binding.tvTrashCategory.setTextColor(palette.orText)
                 }
                 DoubtItem.CATEGORY_DOUBT -> {
                     binding.tvTrashCategory.text = "DOUBT"
-                    binding.tvTrashCategory.setBackgroundResource(R.drawable.bg_category_doubt)
-                    binding.tvTrashCategory.setTextColor(ContextCompat.getColor(ctx, R.color.category_doubt_text))
+                    binding.tvTrashCategory.background = AppThemeManager.pillDrawable(palette.doubtBg)
+                    binding.tvTrashCategory.setTextColor(palette.doubtText)
                 }
                 else -> {
                     binding.tvTrashCategory.text = ctx.getString(R.string.category_note)
-                    binding.tvTrashCategory.setBackgroundResource(R.drawable.bg_category_note)
-                    binding.tvTrashCategory.setTextColor(ContextCompat.getColor(ctx, R.color.category_note_text))
+                    binding.tvTrashCategory.background = AppThemeManager.pillDrawable(palette.noteBg)
+                    binding.tvTrashCategory.setTextColor(palette.noteText)
                 }
             }
 
@@ -133,14 +154,11 @@ class TrashAdapter(
             val retentionText = formatRemainingLabel(item.trashedAt, retentionDays)
             binding.tvTrashRetention.text = retentionText
             binding.tvTrashRetention.setTextColor(
-                ContextCompat.getColor(
-                    ctx,
-                    when {
-                        retentionDays <= 0 -> R.color.text_tertiary
-                        retentionText == "Deletes today" || retentionText == "1 day left" -> R.color.danger
-                        else -> R.color.category_or_text
-                    }
-                )
+                when {
+                    retentionDays <= 0 -> palette.textTertiary
+                    retentionText == "Deletes soon" || retentionText == "1 day left" -> palette.danger
+                    else -> palette.orText
+                }
             )
 
             val preview = item.content.trim().ifBlank { item.ocrText.trim() }

@@ -13,12 +13,12 @@
     <dimen name="radius_sm">8dp</dimen>
     <dimen name="radius_thumb">12dp</dimen>
     <dimen name="radius_md">14dp</dimen>
-    <dimen name="radius_lg">18dp</dimen>
-    <dimen name="radius_xl">22dp</dimen>
-    <dimen name="radius_dialog">26dp</dimen>
+    <dimen name="radius_lg">16dp</dimen>
+    <dimen name="radius_xl">16dp</dimen>
+    <dimen name="radius_dialog">22dp</dimen>
 
     <!-- Stroke & Touch Target Tokens -->
     <dimen name="stroke_hairline">1dp</dimen>
     <dimen name="touch_target_min">48dp</dimen>
-    <dimen name="card_thumb_height">164dp</dimen>
+    <dimen name="card_thumb_height">168dp</dimen>
 </resources>

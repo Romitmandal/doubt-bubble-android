@@ -203,6 +203,18 @@ object ImageViewerDialog {
 
         val closeWithAnimationRef = arrayOf<(() -> Unit)?>(null)
         val swipeDownListener = object : ZoomableImageView.SwipeDownListener {
+            override fun onSwipeStart() {
+                MotionTokens.cancelViewSprings(
+                    binding.rvViewerPager,
+                    DynamicAnimation.TRANSLATION_Y,
+                    DynamicAnimation.SCALE_X,
+                    DynamicAnimation.SCALE_Y
+                )
+                MotionTokens.cancelViewSprings(binding.vViewerScrim, DynamicAnimation.ALPHA)
+                MotionTokens.cancelViewSprings(binding.viewerChromeTop, DynamicAnimation.ALPHA)
+                MotionTokens.cancelViewSprings(binding.viewerChromeBottom, DynamicAnimation.ALPHA)
+            }
+
             override fun onSwipeDrag(deltaY: Float) {
                 if (isClosing || activePanelMode != null || isDockExpanded || isCropMode) return
                 val progress = (deltaY / (360f * density)).coerceIn(0f, 1f)
@@ -268,6 +280,7 @@ object ImageViewerDialog {
                         mainHandler.post {
                             val hostAlive = context !is Activity || (!context.isFinishing && !context.isDestroyed)
                             if (!dialog.isShowing || !hostAlive || isClosing) {
+                                if (!decoded.isRecycled) decoded.recycle()
                                 return@post
                             }
                             bitmapCache.put(cacheKey, decoded)
@@ -342,6 +355,13 @@ object ImageViewerDialog {
             }
         })
 
+        val viewerPalette = AppThemeManager.palette(context)
+        val viewerAccent = AppThemeManager.accentPrimary(viewerPalette.accent, isDark = true)
+        binding.btnViewerCropSave.backgroundTintList = ColorStateList.valueOf(viewerAccent)
+        val cropSaveInk = AppThemeManager.contrastInkFor(viewerAccent)
+        binding.btnViewerCropSave.setTextColor(cropSaveInk)
+        binding.btnViewerCropSave.iconTint = ColorStateList.valueOf(cropSaveInk)
+        binding.ivViewerDockHubIcon.imageTintList = ColorStateList.valueOf(viewerAccent)
         binding.tvViewerEditCropLabel.text = if (onEditClick != null) "Edit / Crop" else "Crop"
         binding.symbolsStripViewer.setDarkGlassStyle(true)
         binding.symbolsStripViewer.attachTarget(binding.etViewerPanelText)
@@ -689,7 +709,7 @@ object ImageViewerDialog {
             val accentColor = if (isSolution) {
                 Color.parseColor("#5CE0A0")
             } else {
-                ContextCompat.getColor(context, R.color.primary)
+                viewerAccent
             }
 
             binding.ivViewerPanelIcon.setImageResource(
@@ -701,6 +721,7 @@ object ImageViewerDialog {
             binding.btnViewerPanelEdit.setTextColor(accentColor)
             binding.btnViewerPanelEdit.iconTint = ColorStateList.valueOf(accentColor)
             binding.btnViewerPanelSave.backgroundTintList = ColorStateList.valueOf(accentColor)
+            binding.btnViewerPanelSave.setTextColor(AppThemeManager.contrastInkFor(accentColor))
 
             val initialText = if (isSolution) currentItem.solutionText else currentItem.content
             if (initialText.isBlank()) {
@@ -1199,6 +1220,7 @@ object ImageViewerDialog {
                 inJustDecodeBounds = true
             }
             BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+            if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
             var sampleSize = 1
             while (
                 boundsOpts.outWidth / sampleSize > maxDim ||

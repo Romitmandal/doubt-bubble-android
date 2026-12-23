@@ -15,6 +15,40 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 class SessionPrefs private constructor(context: Context) {
 
+    enum class BaseTheme(
+        val key: String,
+        val displayName: String,
+        val isDark: Boolean,
+        val nightMode: Int
+    ) {
+        MIDNIGHT_SLATE("midnight_slate", "Midnight Slate", true, AppCompatDelegate.MODE_NIGHT_YES),
+        OBSIDIAN("obsidian", "Obsidian", true, AppCompatDelegate.MODE_NIGHT_YES),
+        WARM_DARK("warm_dark", "Warm Dark", true, AppCompatDelegate.MODE_NIGHT_YES),
+        PAPER_LIGHT("paper_light", "Paper Light", false, AppCompatDelegate.MODE_NIGHT_NO);
+
+        companion object {
+            fun fromKey(key: String?): BaseTheme? =
+                entries.firstOrNull { it.key == key }
+        }
+    }
+
+    enum class AccentColor(
+        val key: String,
+        val displayName: String
+    ) {
+        INDIGO("indigo", "Indigo"),
+        EMERALD("emerald", "Emerald"),
+        AMBER("amber", "Amber"),
+        ROSE("rose", "Rose"),
+        CYAN("cyan", "Cyan"),
+        VIOLET("violet", "Violet");
+
+        companion object {
+            fun fromKey(key: String?): AccentColor =
+                entries.firstOrNull { it.key == key } ?: INDIGO
+        }
+    }
+
     enum class ThemeMode(val key: String, val nightMode: Int) {
         SYSTEM("system", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM),
         LIGHT("light", AppCompatDelegate.MODE_NIGHT_NO),
@@ -97,33 +131,64 @@ class SessionPrefs private constructor(context: Context) {
 
     // --- Settings ---
 
-    var themeMode: ThemeMode
-        get() = ThemeMode.fromKey(prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.key))
+    var baseTheme: BaseTheme
+        get() {
+            val saved = BaseTheme.fromKey(prefs.getString(KEY_BASE_THEME, null))
+            if (saved != null) return saved
+            // Seamless migration from legacy v3.0 ThemeMode
+            val legacy = ThemeMode.fromKey(prefs.getString(KEY_THEME_MODE, ThemeMode.DARK.key))
+            return when (legacy) {
+                ThemeMode.LIGHT -> BaseTheme.PAPER_LIGHT
+                ThemeMode.DARK, ThemeMode.SYSTEM -> BaseTheme.MIDNIGHT_SLATE
+            }
+        }
         set(value) {
-            prefs.edit().putString(KEY_THEME_MODE, value.key).apply()
-            applyNightMode(value)
+            val mappedMode = if (value.isDark) ThemeMode.DARK else ThemeMode.LIGHT
+            prefs.edit()
+                .putString(KEY_BASE_THEME, value.key)
+                .putString(KEY_THEME_MODE, mappedMode.key)
+                .apply()
+            applyNightMode()
             notifyListeners()
         }
 
+    var accentColor: AccentColor
+        get() = AccentColor.fromKey(prefs.getString(KEY_ACCENT_COLOR, AccentColor.INDIGO.key))
+        set(value) {
+            prefs.edit().putString(KEY_ACCENT_COLOR, value.key).apply()
+            notifyListeners()
+        }
+
+    val themeSignature: String
+        get() = "${baseTheme.key}:${accentColor.key}"
+
+    var themeMode: ThemeMode
+        get() = if (baseTheme.isDark) ThemeMode.DARK else ThemeMode.LIGHT
+        set(value) {
+            baseTheme = when (value) {
+                ThemeMode.LIGHT -> BaseTheme.PAPER_LIGHT
+                ThemeMode.DARK, ThemeMode.SYSTEM -> BaseTheme.MIDNIGHT_SLATE
+            }
+        }
+
     fun applyNightMode(mode: ThemeMode = themeMode) {
-        if (AppCompatDelegate.getDefaultNightMode() != mode.nightMode) {
-            AppCompatDelegate.setDefaultNightMode(mode.nightMode)
+        val desired = if (baseTheme.isDark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+        if (AppCompatDelegate.getDefaultNightMode() != desired) {
+            AppCompatDelegate.setDefaultNightMode(desired)
         }
     }
 
     /**
      * Wraps a non-Activity Context (such as OverlayService) so it always resolves
-     * day/night color resources using the user's chosen [themeMode].
+     * day/night color resources using the user's chosen [baseTheme].
      */
     fun createThemedContext(base: Context): Context {
-        val mode = themeMode
-        val baseConfig = base.resources.configuration
-        val desiredNight = when (mode) {
-            ThemeMode.LIGHT -> Configuration.UI_MODE_NIGHT_NO
-            ThemeMode.DARK -> Configuration.UI_MODE_NIGHT_YES
-            ThemeMode.SYSTEM -> baseConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        val desiredNight = if (baseTheme.isDark) {
+            Configuration.UI_MODE_NIGHT_YES
+        } else {
+            Configuration.UI_MODE_NIGHT_NO
         }
-        val config = Configuration(baseConfig).apply {
+        val config = Configuration(base.resources.configuration).apply {
             uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or desiredNight
         }
         return base.createConfigurationContext(config)
@@ -389,6 +454,8 @@ class SessionPrefs private constructor(context: Context) {
         const val CUSTOM_SECTION_ID_PREFIX = "custom:"
 
         private const val KEY_THEME_MODE = "setting_theme_mode"
+        private const val KEY_BASE_THEME = "setting_base_theme"
+        private const val KEY_ACCENT_COLOR = "setting_accent_color"
         private const val KEY_ASK_AUTO = "setting_ask_session_auto"
         private const val KEY_QUICK_DURATION = "setting_quick_duration"
         private const val KEY_ASK_CLEAR_AFTER_COPY = "setting_ask_clear_after_copy"

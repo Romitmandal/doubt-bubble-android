@@ -2,6 +2,7 @@ package com.romit.doubtbubble.ui
 
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.os.Bundle
 import android.view.View
 import android.widget.TextView
@@ -22,6 +23,7 @@ class TrashActivity : AppCompatActivity() {
     private lateinit var repository: DoubtRepository
     private lateinit var sessionPrefs: SessionPrefs
     private lateinit var adapter: TrashAdapter
+    private lateinit var activePalette: AppThemeManager.Palette
 
     private val repoListener: () -> Unit = {
         if (!isFinishing && !isDestroyed) {
@@ -36,6 +38,21 @@ class TrashActivity : AppCompatActivity() {
 
         repository = DoubtRepository.getInstance(this)
         sessionPrefs = SessionPrefs.getInstance(this)
+        activePalette = AppThemeManager.palette(this)
+        AppThemeManager.applyWindowChrome(this, activePalette)
+
+        binding.layoutTrashRoot.setBackgroundColor(activePalette.surface)
+        binding.tvTrashTopTitle.setTextColor(activePalette.textPrimary)
+        binding.btnTrashBack.imageTintList = ColorStateList.valueOf(activePalette.textPrimary)
+        binding.btnTrashRestoreAll.setTextColor(activePalette.primary)
+        binding.btnTrashEmpty.setTextColor(activePalette.danger)
+        AppThemeManager.applyCardChrome(binding.cardTrashAutoClean, activePalette)
+        binding.tvTrashAutoCleanTitle.setTextColor(activePalette.textPrimary)
+        binding.tvTrashRetentionSummary.setTextColor(activePalette.textSecondary)
+        binding.layoutTrashSegmentTrack.background = AppThemeManager.pillDrawable(activePalette.surfaceLow)
+        AppThemeManager.applyOverline(binding.tvTrashCountHeader, activePalette)
+        binding.tvTrashEmptyTitle.setTextColor(activePalette.textPrimary)
+        binding.tvTrashEmptySubtitle.setTextColor(activePalette.textSecondary)
 
         binding.btnTrashBack.setOnClickListener { finish() }
 
@@ -194,19 +211,7 @@ class TrashActivity : AppCompatActivity() {
     }
 
     private fun applySegmentSelection(vararg options: Pair<TextView, Boolean>) {
-        val activeTextColor = ContextCompat.getColor(this, R.color.text_primary)
-        val inactiveTextColor = ContextCompat.getColor(this, R.color.text_secondary)
-        for ((view, selected) in options) {
-            if (selected) {
-                view.setBackgroundResource(R.drawable.bg_segmented_thumb)
-                view.setTextColor(activeTextColor)
-                view.elevation = 1.5f * resources.displayMetrics.density
-            } else {
-                view.background = null
-                view.setTextColor(inactiveTextColor)
-                view.elevation = 0f
-            }
-        }
+        AppThemeManager.applySegmentSelection(activePalette, resources.displayMetrics.density, *options)
     }
 
     companion object {

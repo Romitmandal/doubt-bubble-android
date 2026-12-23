@@ -79,7 +79,7 @@ class VaultAdapter(
     ) : RecyclerView.ViewHolder(binding.root) {
 
         init {
-            MotionTokens.attachPressFeedback(binding.root, 0.975f)
+            MotionTokens.attachPressFeedback(binding.root, pressedScale = 0.97f, haptic = true)
         }
 
         fun bind(row: VaultRow.SubjectRow) {
@@ -88,19 +88,22 @@ class VaultAdapter(
             binding.root.scaleY = 1f
             binding.root.translationY = 0f
             binding.root.alpha = 1f
+            val ctx = binding.root.context
+            val palette = AppThemeManager.palette(ctx)
             val subject = row.subject
-            val accentColor = parseColorSafe(
-                subject.colorHex,
-                ContextCompat.getColor(binding.root.context, R.color.primary)
-            )
-            binding.vSubjectAccentBar.backgroundTintList = ColorStateList.valueOf(accentColor)
+            val tint = AppThemeManager.resolveSubjectTint(subject.name, subject.colorHex, palette)
+            AppThemeManager.applyCardChrome(binding.root, palette)
+            binding.tvSubjectName.setTextColor(palette.textPrimary)
+            binding.tvSubjectMeta.setTextColor(palette.textTertiary)
+            binding.btnSubjectMore.imageTintList = ColorStateList.valueOf(palette.textTertiary)
+            binding.vSubjectAccentBar.backgroundTintList = ColorStateList.valueOf(tint.color)
             binding.tvSubjectName.text = subject.name
             val chLabel = if (row.chapterCount == 1) "1 folder" else "${row.chapterCount} folders"
             val itemLabel = if (row.totalCount == 1) "1 item" else "${row.totalCount} items"
             binding.tvSubjectMeta.text = "$chLabel • $itemLabel"
 
             binding.ringSubjectProgress.onCompleted100 = onRingCompleted100
-            binding.ringSubjectProgress.setAccentColor(accentColor)
+            binding.ringSubjectProgress.setAccentColor(tint.color)
             val subKey = "sub:${subject.id}"
             val prevSub = lastSeenFolderStats[subKey]
             val subJustCompleted = prevSub != null && prevSub.second > 0 &&
@@ -147,7 +150,7 @@ class VaultAdapter(
     ) : RecyclerView.ViewHolder(binding.root) {
 
         init {
-            MotionTokens.attachPressFeedback(binding.root, 0.975f)
+            MotionTokens.attachPressFeedback(binding.root, pressedScale = 0.97f, haptic = true)
         }
 
         fun bind(row: VaultRow.ChapterRow) {
@@ -156,14 +159,20 @@ class VaultAdapter(
             binding.root.scaleY = 1f
             binding.root.translationY = 0f
             binding.root.alpha = 1f
+            val ctx = binding.root.context
+            val palette = AppThemeManager.palette(ctx)
             val chapter = row.chapter
-            val accentColor = parseColorSafe(
-                row.accentColorHex,
-                ContextCompat.getColor(binding.root.context, R.color.vault_accent)
+            val tint = AppThemeManager.resolveSubjectTint(null, row.accentColorHex, palette)
+            AppThemeManager.applyCardChrome(binding.root, palette)
+            binding.tvChapterName.setTextColor(palette.textPrimary)
+            binding.tvChapterMeta.setTextColor(palette.textTertiary)
+            binding.btnChapterMore.imageTintList = ColorStateList.valueOf(palette.textTertiary)
+            AppThemeManager.applyIconTile(
+                tile = binding.layoutChapterIconTile,
+                icon = binding.ivChapterIcon,
+                bgColor = tint.containerBg,
+                iconTint = tint.color
             )
-            binding.ivChapterIcon.setColorFilter(accentColor)
-            binding.layoutChapterIconTile.backgroundTintList =
-                ColorStateList.valueOf(ColorUtils.setAlphaComponent(accentColor, 38))
             binding.tvChapterName.text = chapter.name
 
             val parts = mutableListOf<String>()
@@ -178,7 +187,7 @@ class VaultAdapter(
             binding.tvChapterMeta.text = parts.joinToString(" • ")
 
             binding.ringChapterProgress.onCompleted100 = onRingCompleted100
-            binding.ringChapterProgress.setAccentColor(accentColor)
+            binding.ringChapterProgress.setAccentColor(tint.color)
             val chKey = "ch:${chapter.id}"
             val prevCh = lastSeenFolderStats[chKey]
             val chJustCompleted = prevCh != null && prevCh.second > 0 &&

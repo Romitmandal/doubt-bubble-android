@@ -52,8 +52,12 @@ object SolutionTextFormatter {
     )
 
     fun isDarkSurface(context: Context): Boolean {
-        val nightMode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        return nightMode == Configuration.UI_MODE_NIGHT_YES
+        return try {
+            AppThemeManager.palette(context).isDark
+        } catch (_: Exception) {
+            val nightMode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+            nightMode == Configuration.UI_MODE_NIGHT_YES
+        }
     }
 
     fun paletteFor(darkSurface: Boolean): Palette = if (darkSurface) DARK_PALETTE else LIGHT_PALETTE
@@ -94,9 +98,22 @@ object SolutionTextFormatter {
 
         if (end > start) {
             val selected = editable.subSequence(start, end).toString()
-            val alreadyWrappedInside = selected.length >= prefix.length + suffix.length &&
+            val candidateInner = if (selected.length >= prefix.length + suffix.length &&
                 selected.startsWith(prefix, ignoreCase = true) &&
                 selected.endsWith(suffix, ignoreCase = true)
+            ) {
+                selected.substring(prefix.length, selected.length - suffix.length)
+            } else {
+                null
+            }
+            // Guard against falsely unwrapping multi-span selections like "**a** **b**".
+            val alreadyWrappedInside = candidateInner != null &&
+                (if (prefix.equals(suffix, ignoreCase = true)) {
+                    !candidateInner.contains(prefix, ignoreCase = true)
+                } else {
+                    !candidateInner.contains(suffix, ignoreCase = true) ||
+                        candidateInner.indexOf(prefix, ignoreCase = true) in 0 until candidateInner.indexOf(suffix, ignoreCase = true)
+                })
             val alreadyWrappedOutside = start >= prefix.length &&
                 end + suffix.length <= editable.length &&
                 editable.subSequence(start - prefix.length, start).toString()

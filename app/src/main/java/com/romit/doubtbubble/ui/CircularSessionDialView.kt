@@ -1,5 +1,6 @@
 package com.romit.doubtbubble.ui
 
+import android.animation.ArgbEvaluator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
@@ -7,7 +8,6 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.os.SystemClock
 import android.util.AttributeSet
@@ -15,6 +15,7 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import androidx.core.graphics.ColorUtils
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -68,6 +69,15 @@ class CircularSessionDialView @JvmOverloads constructor(
 
     private var dialTickSound: DialTickSound? = null
     private var lastStepChangeTimeMs: Long = 0L
+    private val argbEvaluator = ArgbEvaluator()
+    private val durationTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    private val outerHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
 
     private val outerArcRect = RectF()
     private val moonPath = Path()
@@ -171,12 +181,13 @@ class CircularSessionDialView @JvmOverloads constructor(
         setBackgroundColor(Color.TRANSPARENT)
         isClickable = true
         isFocusable = true
+        isHapticFeedbackEnabled = true
         setInitialSession(null, null)
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        ensureTickSound()
+        ensureTickSound().warmUp()
     }
 
     override fun onDetachedFromWindow() {
@@ -257,32 +268,24 @@ class CircularSessionDialView @JvmOverloads constructor(
         outerArcRect.set(cx - outerR, cy - outerR, cx + outerR, cy + outerR)
 
         outerTrackPaint.strokeWidth = outerStroke
-        outerGlowPaint.strokeWidth = outerStroke * 1.42f
+        outerHaloPaint.strokeWidth = outerStroke * 1.85f
+        outerGlowPaint.strokeWidth = outerStroke * 1.38f
         outerProgressPaint.strokeWidth = outerStroke
-        outerProgressPaint.shader = SweepGradient(
-            cx,
-            cy,
-            intArrayOf(
-                Color.parseColor("#EA580C"),
-                Color.parseColor("#F97316"),
-                Color.parseColor("#FB923C"),
-                Color.parseColor("#EA580C")
-            ),
-            null
-        )
+        outerProgressPaint.shader = null
 
         ringHairlinePaint.strokeWidth = dp(1f)
         hourRingPaint.strokeWidth = hourRingStroke
         hourActiveBorderPaint.strokeWidth = dp(1.5f)
-        centerBorderPaint.strokeWidth = dp(1.4f)
+        centerBorderPaint.strokeWidth = dp(1.6f)
         sunRayPaint.strokeWidth = dp(1.4f)
 
         hourTextPaint.textSize = maxR * 0.088f
-        stepLabelPaint.textSize = centerR * 0.16f
-        subTimePaint.textSize = centerR * 0.145f
-        mainTimePaint.textSize = centerR * 0.35f
-        hintTextPaint.textSize = centerR * 0.125f
-        amPmTextPaint.textSize = centerR * 0.18f
+        stepLabelPaint.textSize = centerR * 0.14f
+        subTimePaint.textSize = centerR * 0.128f
+        mainTimePaint.textSize = centerR * 0.34f
+        durationTextPaint.textSize = centerR * 0.125f
+        hintTextPaint.textSize = centerR * 0.118f
+        amPmTextPaint.textSize = centerR * 0.17f
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -292,13 +295,20 @@ class CircularSessionDialView @JvmOverloads constructor(
         val activeHour12 = if (currentStep == Step.START) startHour12 else endHour12
         val activeMinute = if (currentStep == Step.START) startMinute else endMinute
         val activeIsPm = if (currentStep == Step.START) startIsPm else endIsPm
+        val durationMins = computeDurationMinutes()
+        val liveAccent = resolveDurationGlowColor(durationMins)
 
-        drawOuterMinuteRing(canvas, activeMinute)
-        drawInnerHourRing(canvas, activeHour12)
-        drawCenterCircle(canvas, activeHour12, activeMinute, activeIsPm)
+        drawOuterMinuteRing(canvas, activeMinute, liveAccent)
+        drawInnerHourRing(canvas, activeHour12, liveAccent)
+        drawCenterCircle(canvas, activeHour12, activeMinute, activeIsPm, durationMins, liveAccent)
     }
 
-    private fun drawOuterMinuteRing(canvas: Canvas, minute: Int) {
+    private fun drawOuterMinuteRing(canvas: Canvas, minute: Int, liveAccent: Int) {
+        outerGlowPaint.color = ColorUtils.setAlphaComponent(liveAccent, 90)
+        outerHaloPaint.color = ColorUtils.setAlphaComponent(liveAccent, 38)
+        outerProgressPaint.color = liveAccent
+        thumbInnerPaint.color = liveAccent
+
         canvas.drawCircle(cx, cy, outerR, outerTrackPaint)
         canvas.drawCircle(cx, cy, outerR + outerStroke / 2f, ringHairlinePaint)
         canvas.drawCircle(cx, cy, outerR - outerStroke / 2f, ringHairlinePaint)
@@ -315,6 +325,7 @@ class CircularSessionDialView @JvmOverloads constructor(
         if (sweepDeg > 0f) {
             canvas.save()
             canvas.rotate(-90f, cx, cy)
+            canvas.drawArc(outerArcRect, 0f, sweepDeg, false, outerHaloPaint)
             canvas.drawArc(outerArcRect, 0f, sweepDeg, false, outerGlowPaint)
             canvas.drawArc(outerArcRect, 0f, sweepDeg, false, outerProgressPaint)
             canvas.restore()
@@ -330,7 +341,10 @@ class CircularSessionDialView @JvmOverloads constructor(
         canvas.drawCircle(thumbX, thumbY, thumbRadius * 0.48f, thumbInnerPaint)
     }
 
-    private fun drawInnerHourRing(canvas: Canvas, selectedHour12: Int) {
+    private fun drawInnerHourRing(canvas: Canvas, selectedHour12: Int, liveAccent: Int) {
+        hourActiveBgPaint.color = ColorUtils.setAlphaComponent(liveAccent, 64)
+        hourActiveBorderPaint.color = liveAccent
+
         canvas.drawCircle(cx, cy, hourRingR, hourRingPaint)
         canvas.drawCircle(cx, cy, hourRingR + hourRingStroke / 2f, ringHairlinePaint)
 
@@ -360,44 +374,91 @@ class CircularSessionDialView @JvmOverloads constructor(
         canvas: Canvas,
         hour12: Int,
         minute: Int,
-        isPm: Boolean
+        isPm: Boolean,
+        durationMins: Int,
+        liveAccent: Int
     ) {
         canvas.drawCircle(cx, cy, centerR, centerFillPaint)
-        centerBorderPaint.color = if (currentStep == Step.START) {
-            Color.parseColor("#6638BDF8")
-        } else {
-            Color.parseColor("#B3F97316")
-        }
+        centerBorderPaint.color = ColorUtils.setAlphaComponent(liveAccent, 185)
         canvas.drawCircle(cx, cy, centerR, centerBorderPaint)
 
-        stepLabelPaint.color = if (currentStep == Step.START) {
-            Color.parseColor("#38BDF8")
-        } else {
-            Color.parseColor("#FB923C")
-        }
+        stepLabelPaint.color = liveAccent
         val stepText = if (currentStep == Step.START) "START" else "END"
-        canvas.drawText(stepText, cx, cy - centerR * 0.48f, stepLabelPaint)
+        canvas.drawText(stepText, cx, cy - centerR * 0.54f, stepLabelPaint)
 
-        if (currentStep == Step.END) {
-            val startStr = String.format(
-                "%02d:%02d %s",
-                startHour12,
-                startMinute,
-                if (startIsPm) "PM" else "AM"
-            )
-            canvas.drawText("From $startStr", cx, cy - centerR * 0.30f, subTimePaint)
+        // Exact live range preview (e.g. "8:00 pm → 8:45 pm") while dragging either step
+        val rangeText = "${formatCompactTime(startHour12, startMinute, startIsPm)} → ${formatCompactTime(endHour12, endMinute, endIsPm)}"
+        val maxPreviewWidth = centerR * 1.66f
+        val baseSubSize = centerR * 0.128f
+        subTimePaint.textSize = baseSubSize
+        val measuredRange = subTimePaint.measureText(rangeText)
+        if (measuredRange > maxPreviewWidth && measuredRange > 0f) {
+            subTimePaint.textSize = (baseSubSize * (maxPreviewWidth / measuredRange)).coerceAtLeast(dp(8.5f))
         }
+        subTimePaint.color = Color.parseColor("#CBD5E1")
+        canvas.drawText(rangeText, cx, cy - centerR * 0.34f, subTimePaint)
 
         val timeText = String.format("%02d:%02d", hour12, minute)
         val mFm = mainTimePaint.fontMetrics
         val mOffset = -(mFm.ascent + mFm.descent) / 2f
-        val timeCenterY = if (currentStep == Step.END) cy + centerR * 0.02f else cy - centerR * 0.04f
-        canvas.drawText(timeText, cx, timeCenterY + mOffset, mainTimePaint)
+        canvas.drawText(timeText, cx, cy - centerR * 0.04f + mOffset, mainTimePaint)
 
-        val hint = if (currentStep == Step.START) "Tap → End" else "Tap → Lock"
-        canvas.drawText(hint, cx, cy + centerR * 0.25f, hintTextPaint)
+        durationTextPaint.color = liveAccent
+        val durationLabel = formatDuration(durationMins)
+        val hint = if (currentStep == Step.START) "$durationLabel • Tap → End" else "$durationLabel • Tap → Lock"
+        val baseHintSize = centerR * 0.118f
+        durationTextPaint.textSize = baseHintSize
+        val measuredHint = durationTextPaint.measureText(hint)
+        if (measuredHint > maxPreviewWidth && measuredHint > 0f) {
+            durationTextPaint.textSize = (baseHintSize * (maxPreviewWidth / measuredHint)).coerceAtLeast(dp(8.5f))
+        }
+        canvas.drawText(hint, cx, cy + centerR * 0.25f, durationTextPaint)
 
         drawAmPmToggle(canvas, isPm)
+    }
+
+    private fun computeDurationMinutes(): Int {
+        val startTotal = to24Hour(startHour12, startIsPm) * 60 + startMinute
+        val endTotal = to24Hour(endHour12, endIsPm) * 60 + endMinute
+        val diff = if (endTotal > startTotal) endTotal - startTotal else (endTotal + 1440) - startTotal
+        return diff.coerceIn(1, 1440)
+    }
+
+    private fun resolveDurationGlowColor(durationMins: Int): Int {
+        val cyan = Color.parseColor("#38BDF8")     // ≤ 30 min (short focused sprint)
+        val blueTeal = Color.parseColor("#60A5FA") // ~45–60 min
+        val amber = Color.parseColor("#F5B041")    // ~90–120 min
+        val warmOrange = Color.parseColor("#F97316") // ≥ 180 min
+        return when {
+            durationMins <= 30 -> cyan
+            durationMins <= 60 -> {
+                val t = (durationMins - 30f) / 30f
+                argbEvaluator.evaluate(t, cyan, blueTeal) as Int
+            }
+            durationMins <= 120 -> {
+                val t = (durationMins - 60f) / 60f
+                argbEvaluator.evaluate(t, blueTeal, amber) as Int
+            }
+            else -> {
+                val t = ((durationMins - 120f) / 90f).coerceIn(0f, 1f)
+                argbEvaluator.evaluate(t, amber, warmOrange) as Int
+            }
+        }
+    }
+
+    private fun formatCompactTime(h12: Int, minute: Int, isPm: Boolean): String {
+        val suffix = if (isPm) "pm" else "am"
+        return String.format("%d:%02d %s", h12, minute, suffix)
+    }
+
+    private fun formatDuration(minutes: Int): String {
+        val h = minutes / 60
+        val m = minutes % 60
+        return when {
+            h > 0 && m > 0 -> "${h}h ${m}m"
+            h > 0 -> "${h}h"
+            else -> "${m}m"
+        }
     }
 
     private fun drawAmPmToggle(canvas: Canvas, isPm: Boolean) {
@@ -639,7 +700,7 @@ class CircularSessionDialView @JvmOverloads constructor(
         val deltaTimeMs = rawDelta.coerceIn(20L, 300L)
         val speed = ((250f - deltaTimeMs) / (250f - 35f)).coerceIn(0f, 1f)
 
-        val volume = 0.35f + speed * (1.0f - 0.35f)
+        val volume = 0.50f + speed * (1.0f - 0.50f)
         val pitchRate = 0.85f + speed * (1.25f - 0.85f)
 
         val sound = ensureTickSound()
@@ -651,7 +712,10 @@ class CircularSessionDialView @JvmOverloads constructor(
     }
 
     private fun triggerTickHaptic() {
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        performHapticFeedback(
+            HapticFeedbackConstants.CLOCK_TICK,
+            HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
+        )
     }
 
     private fun from24Hour(hour24: Int): Pair<Int, Boolean> {

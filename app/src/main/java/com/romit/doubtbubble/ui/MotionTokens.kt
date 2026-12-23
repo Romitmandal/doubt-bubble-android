@@ -3,6 +3,7 @@ package com.romit.doubtbubble.ui
 import android.annotation.SuppressLint
 import android.content.Context
 import android.provider.Settings
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import androidx.dynamicanimation.animation.DynamicAnimation
@@ -153,10 +154,20 @@ object MotionTokens {
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    fun attachPressFeedback(view: View, pressedScale: Float = 0.97f) {
+    fun attachPressFeedback(
+        view: View,
+        pressedScale: Float = 0.97f,
+        haptic: Boolean = true
+    ) {
         view.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    if (haptic) {
+                        v.performHapticFeedback(
+                            HapticFeedbackConstants.CLOCK_TICK,
+                            HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
+                        )
+                    }
                     springTo(v, DynamicAnimation.SCALE_X, pressedScale, SNAPPY_STIFFNESS, SNAPPY_DAMPING)
                     springTo(v, DynamicAnimation.SCALE_Y, pressedScale, SNAPPY_STIFFNESS, SNAPPY_DAMPING)
                 }
@@ -226,7 +237,7 @@ object MotionTokens {
             })
         }
         val density = recyclerView.resources.displayMetrics.density
-        val startOffsetY = 18f * density
+        val startOffsetY = 14f * density
         recyclerView.post {
             if (!recyclerView.isAttachedToWindow || !recyclerView.isShown) return@post
             val count = minOf(recyclerView.childCount, 8)
@@ -238,7 +249,7 @@ object MotionTokens {
                 cancelViewSprings(child, DynamicAnimation.TRANSLATION_Y, DynamicAnimation.ALPHA)
                 child.translationY = startOffsetY
                 child.alpha = 0f
-                val delayMs = i * 35L
+                val delayMs = i * 25L
                 val task = Runnable {
                     if (!child.isAttachedToWindow || !recyclerView.isShown) {
                         child.translationY = 0f

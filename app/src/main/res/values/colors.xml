@@ -1,24 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Primary Accent: Refined Academic Cobalt -->
-    <color name="primary">#1F5FD6</color>
+    <!-- Primary Accent: Default Indigo (Paper Light) -->
+    <color name="primary">#2D6CDF</color>
     <color name="on_primary">#FFFFFF</color>
     <color name="primary_container">#E6EEFD</color>
-    <color name="on_primary_container">#143F94</color>
+    <color name="on_primary_container">#17408C</color>
 
-    <!-- Surface Hierarchy (Crisp Warm Paper — Intentional Light Mode) -->
-    <color name="surface">#F6F7FA</color>
-    <color name="surface_container_low">#EEF0F5</color>
+    <!-- Surface Hierarchy (Paper Light — Warm Off-White Notebook Surface) -->
+    <color name="surface">#F6F5F1</color>
+    <color name="surface_container_low">#ECEAE3</color>
     <color name="card_surface">#FFFFFF</color>
-    <color name="surface_container_high">#E5E9F0</color>
-    <color name="card_stroke">#E2E7EF</color>
-    <color name="divider_subtle">#EAEEF4</color>
-    <color name="input_bg">#F1F4F8</color>
+    <color name="surface_container_high">#E3E0D7</color>
+    <color name="card_stroke">#DDD9CE</color>
+    <color name="divider_subtle">#E6E3DA</color>
+    <color name="input_bg">#EFEDE7</color>
 
     <!-- Typography Hierarchy (WCAG AA/AAA) -->
-    <color name="text_primary">#101828</color>
-    <color name="text_secondary">#475467</color>
-    <color name="text_tertiary">#667085</color>
+    <color name="text_primary">#1C1B18</color>
+    <color name="text_secondary">#555148</color>
+    <color name="text_tertiary">#787368</color>
 
     <!-- Semantic States -->
     <color name="danger">#C62828</color>
@@ -41,9 +41,9 @@
     <color name="category_note_text">#0F635D</color>
 
     <!-- Shared Interactive Tokens -->
-    <color name="chip_bg">#ECEFF4</color>
-    <color name="chip_selected_bg">#1F5FD6</color>
-    <color name="ripple_subtle">#14101828</color>
+    <color name="chip_bg">#EAE8E1</color>
+    <color name="chip_selected_bg">#2D6CDF</color>
+    <color name="ripple_subtle">#141C1B18</color>
     <color name="close_target_bg">#CC1E293B</color>
     <color name="close_target_active">#E6DC2626</color>
     <color name="drag_pill">#CBD5E1</color>
@@ -106,6 +106,6 @@
     <color name="settings_bg_green">#E2F5EB</color>
 
     <!-- System Chrome -->
-    <color name="system_bar_bg">#F6F7FA</color>
+    <color name="system_bar_bg">#F6F5F1</color>
     <color name="speed_dial_scrim">#4A0B0E14</color>
 </resources>

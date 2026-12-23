@@ -51,6 +51,25 @@ object DoubtEditorDialogs {
             activeTags = activeTags
         )
 
+        val palette = AppThemeManager.palette(activity)
+        val chipBg = AppThemeManager.chipBgStateList(palette.primaryContainer, palette.chipBg)
+        val chipText = AppThemeManager.chipTextStateList(palette.onPrimaryContainer, palette.textSecondary)
+        for (i in 0 until dialogBinding.chipGroupEditCategory.childCount) {
+            (dialogBinding.chipGroupEditCategory.getChildAt(i) as? Chip)?.apply {
+                chipBackgroundColor = chipBg
+                setTextColor(chipText)
+                checkedIconTint = android.content.res.ColorStateList.valueOf(palette.onPrimaryContainer)
+            }
+        }
+        for (i in 0 until dialogBinding.chipGroupEditSubject.childCount) {
+            (dialogBinding.chipGroupEditSubject.getChildAt(i) as? Chip)?.apply {
+                chipBackgroundColor = chipBg
+                setTextColor(chipText)
+                checkedIconTint = android.content.res.ColorStateList.valueOf(palette.onPrimaryContainer)
+            }
+        }
+        AppThemeManager.applySwitchTint(dialogBinding.switchEditResolved, palette)
+
         val dialog = MaterialAlertDialogBuilder(activity)
             .setTitle("Add Note • ${session.title}")
             .setView(dialogBinding.root)
@@ -116,6 +135,7 @@ object DoubtEditorDialogs {
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         )
         dialog.setOnShowListener {
+            AppThemeManager.styleAlertDialog(dialog, palette)
             dialogBinding.etEditContent.requestFocus()
             dialogBinding.etEditContent.post {
                 val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
@@ -177,14 +197,31 @@ object DoubtEditorDialogs {
             .distinctBy { it.lowercase() }
             .sortedBy { it.lowercase() }
         val tagsToRemove = mutableSetOf<String>()
+        val palette = AppThemeManager.palette(activity)
+        val chipBg = AppThemeManager.chipBgStateList(palette.primaryContainer, palette.chipBg)
+        val chipText = AppThemeManager.chipTextStateList(palette.onPrimaryContainer, palette.textSecondary)
+        for (i in 0 until dialogBinding.chipGroupBulkCategory.childCount) {
+            (dialogBinding.chipGroupBulkCategory.getChildAt(i) as? Chip)?.apply {
+                chipBackgroundColor = chipBg
+                setTextColor(chipText)
+                checkedIconTint = android.content.res.ColorStateList.valueOf(palette.onPrimaryContainer)
+            }
+        }
+        for (i in 0 until dialogBinding.chipGroupBulkSubject.childCount) {
+            (dialogBinding.chipGroupBulkSubject.getChildAt(i) as? Chip)?.apply {
+                chipBackgroundColor = chipBg
+                setTextColor(chipText)
+                checkedIconTint = android.content.res.ColorStateList.valueOf(palette.onPrimaryContainer)
+            }
+        }
         if (existingTags.isNotEmpty()) {
             dialogBinding.layoutBulkRemoveTags.visibility = View.VISIBLE
             for (tag in existingTags) {
                 val chip = Chip(activity).apply {
                     text = tag
                     isCheckable = true
-                    setChipBackgroundColorResource(R.color.chip_filter_bg)
-                    setTextColor(ContextCompat.getColorStateList(activity, R.color.chip_filter_text))
+                    chipBackgroundColor = AppThemeManager.chipBgStateList(palette.dangerContainer, palette.chipBg)
+                    setTextColor(AppThemeManager.chipTextStateList(palette.danger, palette.textPrimary))
                     setOnCheckedChangeListener { _, checked ->
                         if (checked) tagsToRemove.add(tag) else tagsToRemove.remove(tag)
                     }
@@ -193,7 +230,7 @@ object DoubtEditorDialogs {
             }
         }
 
-        MaterialAlertDialogBuilder(activity)
+        val bulkDialog = MaterialAlertDialogBuilder(activity)
             .setTitle(if (singleItem != null) "Category & Tags" else "Tag / Category All")
             .setView(dialogBinding.root)
             .setPositiveButton("Apply") { _, _ ->
@@ -260,7 +297,9 @@ object DoubtEditorDialogs {
                 onApplied?.invoke()
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .create()
+        bulkDialog.setOnShowListener { AppThemeManager.styleAlertDialog(bulkDialog, palette) }
+        bulkDialog.show()
     }
 
     fun showEditDialog(
@@ -366,6 +405,25 @@ object DoubtEditorDialogs {
             "View / Edit"
         }
 
+        val palette = AppThemeManager.palette(activity)
+        val chipBg = AppThemeManager.chipBgStateList(palette.primaryContainer, palette.chipBg)
+        val chipText = AppThemeManager.chipTextStateList(palette.onPrimaryContainer, palette.textSecondary)
+        for (i in 0 until dialogBinding.chipGroupEditCategory.childCount) {
+            (dialogBinding.chipGroupEditCategory.getChildAt(i) as? Chip)?.apply {
+                chipBackgroundColor = chipBg
+                setTextColor(chipText)
+                checkedIconTint = android.content.res.ColorStateList.valueOf(palette.onPrimaryContainer)
+            }
+        }
+        for (i in 0 until dialogBinding.chipGroupEditSubject.childCount) {
+            (dialogBinding.chipGroupEditSubject.getChildAt(i) as? Chip)?.apply {
+                chipBackgroundColor = chipBg
+                setTextColor(chipText)
+                checkedIconTint = android.content.res.ColorStateList.valueOf(palette.onPrimaryContainer)
+            }
+        }
+        AppThemeManager.applySwitchTint(dialogBinding.switchEditResolved, palette)
+
         val dialog = MaterialAlertDialogBuilder(activity)
             .setTitle(dialogTitle)
             .setView(dialogBinding.root)
@@ -446,6 +504,7 @@ object DoubtEditorDialogs {
                     WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
             )
             dialog.setOnShowListener {
+                AppThemeManager.styleAlertDialog(dialog, palette)
                 dialogBinding.etEditContent.requestFocus()
                 dialogBinding.etEditContent.setSelection(dialogBinding.etEditContent.text?.length ?: 0)
                 dialogBinding.etEditContent.post {
@@ -455,6 +514,8 @@ object DoubtEditorDialogs {
                     }
                 }
             }
+        } else {
+            dialog.setOnShowListener { AppThemeManager.styleAlertDialog(dialog, palette) }
         }
 
         dialog.show()
@@ -600,19 +661,20 @@ object DoubtEditorDialogs {
         btnAddTag: View,
         activeTags: MutableList<String>
     ) {
+        val p = AppThemeManager.palette(context)
         val presetChips = mutableListOf<Pair<String, Chip>>()
         val syncPresetHighlight = {
             for ((preset, chip) in presetChips) {
                 val isActive = activeTags.any { it.equals(preset, ignoreCase = true) }
                 if (isActive) {
-                    chip.setChipBackgroundColorResource(R.color.primary_container)
-                    chip.setTextColor(ContextCompat.getColor(context, R.color.on_primary_container))
+                    chip.chipBackgroundColor = android.content.res.ColorStateList.valueOf(p.primaryContainer)
+                    chip.setTextColor(p.onPrimaryContainer)
                     chip.setChipIconResource(R.drawable.ic_check)
                     chip.isChipIconVisible = true
-                    chip.chipIconTint = ContextCompat.getColorStateList(context, R.color.on_primary_container)
+                    chip.chipIconTint = android.content.res.ColorStateList.valueOf(p.onPrimaryContainer)
                 } else {
-                    chip.setChipBackgroundColorResource(R.color.chip_bg)
-                    chip.setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+                    chip.chipBackgroundColor = android.content.res.ColorStateList.valueOf(p.chipBg)
+                    chip.setTextColor(p.textPrimary)
                     chip.isChipIconVisible = false
                 }
             }
@@ -625,9 +687,9 @@ object DoubtEditorDialogs {
                 val chip = Chip(context).apply {
                     text = tag
                     isCloseIconVisible = true
-                    setChipBackgroundColorResource(R.color.primary_container)
-                    setTextColor(ContextCompat.getColor(context, R.color.on_primary_container))
-                    closeIconTint = ContextCompat.getColorStateList(context, R.color.on_primary_container)
+                    chipBackgroundColor = android.content.res.ColorStateList.valueOf(p.primaryContainer)
+                    setTextColor(p.onPrimaryContainer)
+                    closeIconTint = android.content.res.ColorStateList.valueOf(p.onPrimaryContainer)
                     setOnCloseIconClickListener {
                         activeTags.removeAll { it.equals(tag, ignoreCase = true) }
                         renderActive()

@@ -1,5 +1,6 @@
 package com.romit.doubtbubble.ui
 
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Paint
@@ -46,7 +47,7 @@ class DoubtAdapter(
     private val onCopyToFolderClick: (DoubtItem) -> Unit = {},
     private val onRemoveFromVaultClick: (DoubtItem) -> Unit = {},
     private val onChangeMetaClick: (DoubtItem) -> Unit = {},
-    private val onItemLongClick: (DoubtItem, String?) -> Unit = { _, _ -> },
+    private val onItemLongClick: (DoubtItem, String?, View) -> Unit = { _, _, _ -> },
     private val onToggleSelect: (DoubtItem) -> Unit = {},
     private val showVaultBadge: Boolean = true,
     private val resolveVaultSubjectName: (String?) -> String? = { null },
@@ -83,6 +84,14 @@ class DoubtAdapter(
     private val openActionMenuKeys = mutableSetOf<String>()
     private var selectionMode = false
     private var selectedIds: Set<String> = emptySet()
+    private var subjectTintOverride: Int? = null
+
+    fun setSubjectTintOverride(color: Int?) {
+        if (subjectTintOverride != color) {
+            subjectTintOverride = color
+            notifyDataSetChanged()
+        }
+    }
 
     private val thumbHandler = Handler(Looper.getMainLooper())
     private val thumbExecutor = Executors.newFixedThreadPool(2)
@@ -304,6 +313,10 @@ class DoubtAdapter(
             MotionTokens.cancelAllSprings(binding.root)
             binding.root.translationY = 0f
             binding.root.alpha = 1f
+            val palette = AppThemeManager.palette(binding.root.context)
+            binding.tvDayTitle.setTextColor(palette.textSecondary)
+            binding.tvDayCount.setTextColor(palette.textTertiary)
+            binding.vDayDivider.setBackgroundColor(palette.divider)
             binding.tvDayTitle.text = "Day ${row.dayNumber} • ${row.displayDate}"
             val countLabel = if (row.totalDoubtCount == 1) "1 item" else "${row.totalDoubtCount} items"
             binding.tvDayCount.text = if (row.resolvedCount > 0) {
@@ -320,14 +333,21 @@ class DoubtAdapter(
 
         private var boundSectionKey: String? = null
 
+        init {
+            MotionTokens.attachPressFeedback(binding.cardSessionHeader, pressedScale = 0.97f, haptic = true)
+        }
+
         fun bind(row: Row.SessionHeader) {
             MotionTokens.cancelAllSprings(binding.root)
             MotionTokens.cancelAllSprings(binding.layoutSessionActionsExpanded)
             MotionTokens.cancelAllSprings(binding.layoutSessionInfo)
             MotionTokens.cancelAllSprings(binding.btnSessionActionToggle)
+            binding.root.scaleX = 1f
+            binding.root.scaleY = 1f
             binding.root.translationY = 0f
             binding.root.alpha = 1f
             val ctx = binding.root.context
+            val palette = AppThemeManager.palette(ctx)
             val session = row.session
             boundSectionKey = session.sectionKey
             val count = session.doubts.size
@@ -337,15 +357,25 @@ class DoubtAdapter(
             val resolved = session.doubts.count { it.isEffectivelySolved }
             val countLabel = if (count == 1) "1 item" else "$count items"
 
-            val (iconRes, iconTintRes, tileBgRes) = when {
-                session.isGeneral -> Triple(R.drawable.ic_folder, R.color.text_secondary, R.color.surface_container_high)
-                session.isQuickFallback -> Triple(R.drawable.ic_bolt, R.color.dial_orange, R.color.session_strip_bg)
-                session.isCustom -> Triple(R.drawable.ic_tag, R.color.vault_accent, R.color.vault_container)
-                else -> Triple(R.drawable.ic_timer, R.color.primary, R.color.primary_container)
+            binding.cardSessionHeader.setCardBackgroundColor(palette.surfaceLow)
+            binding.cardSessionHeader.strokeWidth = 0
+            binding.cardSessionHeader.rippleColor = ColorStateList.valueOf(palette.rippleSubtle)
+            binding.tvSessionTitle.setTextColor(palette.textPrimary)
+            binding.tvSessionMeta.setTextColor(palette.textTertiary)
+            binding.ivSessionChevron.imageTintList = ColorStateList.valueOf(palette.textTertiary)
+            binding.layoutSessionActionsExpanded.background = AppThemeManager.pillDrawable(palette.card)
+            binding.btnShareAllSession.imageTintList = ColorStateList.valueOf(palette.primary)
+            binding.btnCopySession.imageTintList = ColorStateList.valueOf(palette.primary)
+            binding.btnSessionMore.imageTintList = ColorStateList.valueOf(palette.textSecondary)
+
+            val (iconRes, iconTint, tileBg) = when {
+                session.isGeneral -> Triple(R.drawable.ic_folder, palette.textSecondary, palette.surfaceHigh)
+                session.isQuickFallback -> Triple(R.drawable.ic_bolt, palette.dialOrange, palette.sessionStripBg)
+                session.isCustom -> Triple(R.drawable.ic_tag, palette.vaultAccent, palette.vaultContainer)
+                else -> Triple(R.drawable.ic_timer, palette.primary, palette.primaryContainer)
             }
             binding.ivSessionIcon.setImageResource(iconRes)
-            binding.ivSessionIcon.imageTintList = ContextCompat.getColorStateList(ctx, iconTintRes)
-            binding.layoutSessionIconTile.backgroundTintList = ContextCompat.getColorStateList(ctx, tileBgRes)
+            AppThemeManager.applyIconTile(binding.layoutSessionIconTile, binding.ivSessionIcon, tileBg, iconTint)
             binding.tvSessionTitle.text = session.title
 
             val summaryParts = mutableListOf<String>()
@@ -421,10 +451,10 @@ class DoubtAdapter(
             MotionTokens.cancelAllSprings(info)
             MotionTokens.cancelAllSprings(toggle)
 
+            val palette = AppThemeManager.palette(ctx)
             toggle.setImageResource(if (open) R.drawable.ic_close else R.drawable.ic_more_horiz)
-            toggle.imageTintList = ContextCompat.getColorStateList(
-                ctx,
-                if (open) R.color.primary else R.color.text_secondary
+            toggle.imageTintList = ColorStateList.valueOf(
+                if (open) palette.primary else palette.textSecondary
             )
             toggle.contentDescription = if (open) "Close session actions" else "Session actions"
 
@@ -485,7 +515,7 @@ class DoubtAdapter(
     ) : RecyclerView.ViewHolder(binding.root) {
 
         init {
-            MotionTokens.attachPressFeedback(binding.root, 0.975f)
+            MotionTokens.attachPressFeedback(binding.root, pressedScale = 0.97f, haptic = true)
         }
 
         fun bind(
@@ -501,110 +531,90 @@ class DoubtAdapter(
             binding.root.translationY = 0f
             binding.root.alpha = 1f
             val ctx = binding.root.context
+            val palette = AppThemeManager.palette(ctx)
+            val accent = subjectTintOverride ?: palette.primary
             val density = ctx.resources.displayMetrics.density
             val displayLabel = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
             val isSolved = item.isEffectivelySolved
 
             binding.tvDoubtTitle.text = displayLabel
+            binding.tvDoubtTitle.setTextColor(palette.textPrimary)
+            binding.tvCardMetaLine.setTextColor(palette.textTertiary)
+            binding.tvDoubtNotePreview.setTextColor(palette.textSecondary)
+            binding.tvDoubtContent.setTextColor(palette.textSecondary)
+            binding.tvCustomTagsLine.setTextColor(palette.textTertiary)
+            binding.tvResolvedBadge.background = AppThemeManager.pillDrawable(palette.successContainer)
+            binding.tvResolvedBadge.setTextColor(palette.success)
+            binding.cbSolved.buttonTintList = ColorStateList.valueOf(palette.success)
+            binding.btnShare.imageTintList = ColorStateList.valueOf(accent)
+            binding.btnMore.imageTintList = ColorStateList.valueOf(palette.textSecondary)
+            binding.cardThumbnail.setCardBackgroundColor(palette.inputBg)
+            binding.cardThumbnail.strokeWidth = 0
 
-            if (item.shortCode.isNotBlank()) {
-                binding.tvShortCodeBadge.visibility = View.VISIBLE
-                binding.tvShortCodeBadge.text = item.shortCode
-            } else {
-                binding.tvShortCodeBadge.visibility = View.GONE
+            val formattedTime = try {
+                Instant.ofEpochMilli(item.createdAtMillis)
+                    .atZone(ZoneId.systemDefault())
+                    .toLocalTime()
+                    .format(timeFormatter)
+                    .lowercase(Locale.getDefault())
+            } catch (_: Exception) {
+                ""
             }
 
-            when (item.category) {
-                DoubtItem.CATEGORY_SKIPPED_OR -> {
-                    binding.tvCategoryBadge.visibility = View.VISIBLE
-                    binding.tvCategoryBadge.text = "OR"
-                    binding.tvCategoryBadge.setBackgroundResource(R.drawable.bg_category_or)
-                    binding.tvCategoryBadge.setTextColor(
-                        ContextCompat.getColor(ctx, R.color.category_or_text)
-                    )
-                }
-                DoubtItem.CATEGORY_DOUBT -> {
-                    binding.tvCategoryBadge.visibility = View.VISIBLE
-                    binding.tvCategoryBadge.text = "DOUBT"
-                    binding.tvCategoryBadge.setBackgroundResource(R.drawable.bg_category_doubt)
-                    binding.tvCategoryBadge.setTextColor(
-                        ContextCompat.getColor(ctx, R.color.category_doubt_text)
-                    )
-                }
-                else -> {
-                    binding.tvCategoryBadge.visibility = View.VISIBLE
-                    binding.tvCategoryBadge.text = ctx.getString(R.string.category_note)
-                    binding.tvCategoryBadge.setBackgroundResource(R.drawable.bg_category_note)
-                    binding.tvCategoryBadge.setTextColor(
-                        ContextCompat.getColor(ctx, R.color.category_note_text)
-                    )
-                }
+            // Single clean muted meta-line (e.g. "DB-23 • DOUBT • 05:39 pm")
+            val categoryText = when (item.category) {
+                DoubtItem.CATEGORY_SKIPPED_OR -> "OR"
+                DoubtItem.CATEGORY_DOUBT -> "DOUBT"
+                else -> ctx.getString(R.string.category_note)
             }
-
             val displaySubject = if (item.isVaulted) {
                 resolveVaultSubjectName(item.vaultSubjectId)?.takeIf { it.isNotBlank() }
                     ?: item.subject
             } else {
                 item.subject
             }
-            if (displaySubject.isNotBlank()) {
-                binding.tvSubjectBadge.visibility = View.VISIBLE
-                binding.tvSubjectBadge.text = displaySubject
-            } else {
-                binding.tvSubjectBadge.visibility = View.GONE
-            }
-
+            val metaParts = mutableListOf<String>()
+            if (item.shortCode.isNotBlank()) metaParts.add(item.shortCode)
+            metaParts.add(categoryText)
+            if (displaySubject.isNotBlank() && showVaultBadge) metaParts.add(displaySubject)
             if (showVaultBadge && item.isVaulted) {
-                binding.tvVaultBadge.visibility = View.VISIBLE
-                binding.tvVaultBadge.text = if (isVaultOrphaned(item)) "Vault (Unfiled)" else "Vault"
+                metaParts.add(if (isVaultOrphaned(item)) "Unfiled Vault" else "Vault")
+            }
+            if (formattedTime.isNotBlank()) metaParts.add(formattedTime)
+            binding.tvCardMetaLine.text = metaParts.joinToString(" • ")
+
+            // Custom tags displayed quietly on footer line only when present
+            if (item.tags.isNotEmpty()) {
+                binding.tvCustomTagsLine.visibility = View.VISIBLE
+                binding.tvCustomTagsLine.text = item.tags.joinToString("  •  ") { "#$it" }
             } else {
-                binding.tvVaultBadge.visibility = View.GONE
+                binding.tvCustomTagsLine.visibility = View.GONE
+                binding.tvCustomTagsLine.text = ""
             }
 
-            // Custom tags (up to 2 compact chips + overflow "+N")
-            val tags = item.tags
-            if (tags.isNotEmpty()) {
-                binding.tvTag1.visibility = View.VISIBLE
-                binding.tvTag1.text = tags[0]
-            } else {
-                binding.tvTag1.visibility = View.GONE
-            }
-            if (tags.size >= 2) {
-                binding.tvTag2.visibility = View.VISIBLE
-                binding.tvTag2.text = tags[1]
-            } else {
-                binding.tvTag2.visibility = View.GONE
-            }
-            if (tags.size > 2) {
-                binding.tvTagMore.visibility = View.VISIBLE
-                binding.tvTagMore.text = "+${tags.size - 2}"
-            } else {
-                binding.tvTagMore.visibility = View.GONE
-            }
-
-            // Selection highlight chrome
+            // Borderless cards relying on subtle surface elevation; crisp border only when selected
             if (inSelectionMode) {
                 binding.cbSolved.visibility = View.GONE
                 binding.cbSolved.setOnCheckedChangeListener(null)
                 binding.layoutSelectCheck.visibility = View.VISIBLE
                 if (isSelected) {
-                    binding.ivSelectCheck.setBackgroundResource(R.drawable.bg_select_checked)
-                    binding.ivSelectCheck.imageTintList =
-                        ContextCompat.getColorStateList(ctx, R.color.on_primary)
-                    binding.cardDoubtRoot.strokeColor = ContextCompat.getColor(ctx, R.color.primary)
-                    binding.cardDoubtRoot.strokeWidth = (2f * density).toInt()
-                    binding.cardDoubtRoot.setCardBackgroundColor(
-                        ContextCompat.getColor(ctx, R.color.primary_container)
+                    binding.ivSelectCheck.background = AppThemeManager.pillDrawable(accent)
+                    binding.ivSelectCheck.imageTintList = ColorStateList.valueOf(AppThemeManager.contrastInkFor(accent))
+                    AppThemeManager.applyCardChrome(
+                        card = binding.cardDoubtRoot,
+                        palette = palette,
+                        strokeWidthPx = (2f * density).toInt(),
+                        strokeColor = accent
                     )
+                    binding.cardDoubtRoot.setCardBackgroundColor(palette.primaryContainer)
                 } else {
-                    binding.ivSelectCheck.setBackgroundResource(R.drawable.bg_select_unchecked)
-                    binding.ivSelectCheck.imageTintList =
-                        ContextCompat.getColorStateList(ctx, android.R.color.transparent)
-                    binding.cardDoubtRoot.strokeColor = ContextCompat.getColor(ctx, R.color.card_stroke)
-                    binding.cardDoubtRoot.strokeWidth = density.toInt().coerceAtLeast(1)
-                    binding.cardDoubtRoot.setCardBackgroundColor(
-                        ContextCompat.getColor(ctx, R.color.card_surface)
+                    binding.ivSelectCheck.background = AppThemeManager.pillDrawable(
+                        android.graphics.Color.TRANSPARENT,
+                        strokeColor = palette.textTertiary,
+                        strokeWidthPx = (1.5f * density).toInt().coerceAtLeast(1)
                     )
+                    binding.ivSelectCheck.imageTintList = ColorStateList.valueOf(android.graphics.Color.TRANSPARENT)
+                    AppThemeManager.applyCardChrome(binding.cardDoubtRoot, palette)
                 }
             } else {
                 binding.layoutSelectCheck.visibility = View.GONE
@@ -614,11 +624,7 @@ class DoubtAdapter(
                 binding.cbSolved.setOnCheckedChangeListener { buttonView, checked ->
                     onSetSolved(item, checked, buttonView)
                 }
-                binding.cardDoubtRoot.strokeColor = ContextCompat.getColor(ctx, R.color.card_stroke)
-                binding.cardDoubtRoot.strokeWidth = density.toInt().coerceAtLeast(1)
-                binding.cardDoubtRoot.setCardBackgroundColor(
-                    ContextCompat.getColor(ctx, R.color.card_surface)
-                )
+                AppThemeManager.applyCardChrome(binding.cardDoubtRoot, palette)
             }
 
             if (isSolved) {
@@ -641,31 +647,33 @@ class DoubtAdapter(
                 binding.cardThumbnail.setOnClickListener { thumb ->
                     if (inSelectionMode) onToggleSelect(item) else onThumbnailClick(item, thumb)
                 }
+                binding.cardThumbnail.setOnLongClickListener { v ->
+                    v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    if (inSelectionMode) {
+                        onToggleSelect(item)
+                    } else {
+                        onItemLongClick(item, sectionKey, v)
+                    }
+                    true
+                }
 
                 val notePreview = item.content.trim()
                 if (notePreview.isNotBlank()) {
                     binding.tvDoubtNotePreview.visibility = View.VISIBLE
                     binding.tvDoubtNotePreview.text = notePreview
-                    binding.btnEditDoubtNote.text = "Edit Doubt"
                 } else {
                     binding.tvDoubtNotePreview.visibility = View.GONE
                     binding.tvDoubtNotePreview.text = ""
-                    binding.btnEditDoubtNote.text = "Add Doubt"
-                }
-                binding.btnEditDoubtNote.visibility = if (inSelectionMode) View.GONE else View.VISIBLE
-                binding.btnEditDoubtNote.setOnClickListener {
-                    if (!inSelectionMode) onDoubtNoteClick(item)
                 }
                 binding.tvDoubtContent.visibility = View.GONE
             } else {
                 binding.cardThumbnail.visibility = View.GONE
                 binding.cardThumbnail.setOnClickListener(null)
+                binding.cardThumbnail.setOnLongClickListener(null)
                 binding.ivThumbnail.tag = null
                 binding.ivThumbnail.setImageDrawable(null)
                 binding.tvDoubtNotePreview.visibility = View.GONE
                 binding.tvDoubtNotePreview.text = ""
-                binding.btnEditDoubtNote.visibility = View.GONE
-                binding.btnEditDoubtNote.setOnClickListener(null)
                 if (item.content.isNotBlank()) {
                     binding.tvDoubtContent.visibility = View.VISIBLE
                     binding.tvDoubtContent.text = item.content
@@ -675,16 +683,6 @@ class DoubtAdapter(
                 }
             }
 
-            val formattedTime = try {
-                Instant.ofEpochMilli(item.createdAtMillis)
-                    .atZone(ZoneId.systemDefault())
-                    .toLocalTime()
-                    .format(timeFormatter)
-            } catch (_: Exception) {
-                ""
-            }
-            binding.tvTimestamp.text = formattedTime
-
             binding.root.setOnClickListener {
                 if (inSelectionMode) onToggleSelect(item) else onItemClick(item)
             }
@@ -693,7 +691,7 @@ class DoubtAdapter(
                 if (inSelectionMode) {
                     onToggleSelect(item)
                 } else {
-                    onItemLongClick(item, sectionKey)
+                    onItemLongClick(item, sectionKey, v)
                 }
                 true
             }

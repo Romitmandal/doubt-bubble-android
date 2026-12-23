@@ -8,6 +8,7 @@ import android.os.SystemClock
 import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.PI
@@ -22,8 +23,12 @@ class DialTickSound(context: Context) {
     private val audioManager: AudioManager? =
         appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val loadedSampleIds = ConcurrentHashMap.newKeySet<Int>()
 
+    @Volatile
     private var soundPool: SoundPool? = null
+
+    @Volatile
     private var lastPlayUptimeMs: Long = 0L
 
     @Volatile
@@ -33,20 +38,17 @@ class DialTickSound(context: Context) {
     private var tockSoundId: Int = 0
 
     @Volatile
-    private var tickLoaded: Boolean = false
-
-    @Volatile
-    private var tockLoaded: Boolean = false
-
-    @Volatile
     private var released: Boolean = false
 
+    @Volatile
+    private var initInFlight: Boolean = false
+
     init {
-        try {
-            executor.execute { initSoundPoolOnWorker() }
-        } catch (t: Throwable) {
-            Log.e(TAG, "Failed to schedule SoundPool initialization", t)
-        }
+        scheduleInitIfNeeded()
+    }
+
+    fun warmUp() {
+        scheduleInitIfNeeded()
     }
 
     fun playTick(volume: Float, pitchRate: Float) {
@@ -57,55 +59,70 @@ class DialTickSound(context: Context) {
         playInternal(isHour = true, volume = volume, pitchRate = pitchRate)
     }
 
-    private fun playInternal(isHour: Boolean, volume: Float, pitchRate: Float) {
-        if (released) return
-
-        val ringerMode = try {
-            audioManager?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
-        } catch (t: Throwable) {
-            Log.e(TAG, "Unable to read ringerMode", t)
-            AudioManager.RINGER_MODE_NORMAL
-        }
-        if (ringerMode != AudioManager.RINGER_MODE_NORMAL) return
-
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastPlayUptimeMs < MIN_PLAY_GAP_MS) return
-        lastPlayUptimeMs = now
-
-        val safeVolume = volume.coerceIn(0.35f, 1.0f)
-        val safeRate = pitchRate.coerceIn(0.85f, 1.25f)
-
+    private fun scheduleInitIfNeeded() {
+        if (released || soundPool != null || initInFlight) return
+        initInFlight = true
         try {
             executor.execute {
-                if (released) return@execute
-                val pool = soundPool ?: run {
-                    initSoundPoolOnWorker()
-                    soundPool
-                } ?: return@execute
-
-                val soundId = if (isHour) tockSoundId else tickSoundId
-                val isLoaded = if (isHour) tockLoaded else tickLoaded
-                if (soundId == 0 || !isLoaded) return@execute
-
                 try {
-                    val streamId = pool.play(soundId, safeVolume, safeVolume, 1, 0, safeRate)
-                    if (streamId == 0) {
-                        Log.e(TAG, "SoundPool.play returned 0 (soundId=$soundId, isHour=$isHour)")
-                    }
-                } catch (t: Throwable) {
-                    Log.e(TAG, "SoundPool.play failed", t)
+                    initSoundPoolOnWorker()
+                } finally {
+                    initInFlight = false
                 }
             }
         } catch (t: Throwable) {
-            Log.e(TAG, "Failed to enqueue dial sound playback", t)
+            initInFlight = false
+            Log.e(TAG, "Failed to schedule SoundPool initialization", t)
+        }
+    }
+
+    private fun playInternal(isHour: Boolean, volume: Float, pitchRate: Float) {
+        if (released) return
+
+        // Follow media stream volume (USAGE_MEDIA) so ticks work reliably even when
+        // the device is kept on Vibrate mode while headphones or media volume are active.
+        val mediaVolume = try {
+            audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 1
+        } catch (_: Throwable) {
+            1
+        }
+        if (mediaVolume <= 0) return
+
+        val pool = soundPool
+        if (pool == null) {
+            scheduleInitIfNeeded()
+            return
+        }
+
+        val soundId = if (isHour) tockSoundId else tickSoundId
+        if (soundId == 0 || !loadedSampleIds.contains(soundId)) {
+            return
+        }
+
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastPlayUptimeMs < MIN_PLAY_GAP_MS) return
+
+        val safeVolume = volume.coerceIn(0.50f, 1.0f)
+        val safeRate = pitchRate.coerceIn(0.85f, 1.25f)
+
+        try {
+            // SoundPool.play() is non-blocking and thread-safe in native code;
+            // calling directly avoids worker-thread queue lag during fast rotation.
+            val streamId = pool.play(soundId, safeVolume, safeVolume, 1, 0, safeRate)
+            if (streamId != 0) {
+                lastPlayUptimeMs = now
+            } else {
+                Log.w(TAG, "SoundPool.play returned 0 (soundId=$soundId, isHour=$isHour)")
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "SoundPool.play failed", t)
         }
     }
 
     fun release() {
         if (released) return
         released = true
-        tickLoaded = false
-        tockLoaded = false
+        loadedSampleIds.clear()
         tickSoundId = 0
         tockSoundId = 0
 
@@ -138,48 +155,56 @@ class DialTickSound(context: Context) {
                 .build()
 
             val pool = SoundPool.Builder()
-                .setMaxStreams(4)
+                .setMaxStreams(6)
                 .setAudioAttributes(attributes)
                 .build()
 
+            // Track loaded IDs in a ConcurrentHashMap set so onLoadComplete can never race
+            // with tickSoundId / tockSoundId field assignment.
             pool.setOnLoadCompleteListener { _, sampleId, status ->
                 if (status != 0) {
                     Log.e(TAG, "SoundPool load error sampleId=$sampleId status=$status")
                     return@setOnLoadCompleteListener
                 }
-                when (sampleId) {
-                    tickSoundId -> tickLoaded = true
-                    tockSoundId -> tockLoaded = true
+                if (!released) {
+                    loadedSampleIds.add(sampleId)
                 }
             }
 
             val tickFile = File(appContext.cacheDir, TICK_WAV_NAME)
             val tickPcm = generateMechanicalClick(
-                durationMs = 19,
-                primaryFreqHz = 2100.0,
-                secondaryFreqHz = 3600.0,
-                decayRate = 185.0,
-                noiseMix = 0.25,
-                peakScale = 0.88
+                durationMs = 24,
+                primaryFreqHz = 2150.0,
+                secondaryFreqHz = 3650.0,
+                decayRate = 165.0,
+                noiseMix = 0.28,
+                peakScale = 0.94
             )
             ensureWavFile(tickFile, tickPcm)
 
             val tockFile = File(appContext.cacheDir, TOCK_WAV_NAME)
             val tockPcm = generateMechanicalClick(
-                durationMs = 25,
-                primaryFreqHz = 920.0,
+                durationMs = 30,
+                primaryFreqHz = 900.0,
                 secondaryFreqHz = 1480.0,
-                decayRate = 140.0,
-                noiseMix = 0.22,
-                peakScale = 0.94
+                decayRate = 128.0,
+                noiseMix = 0.24,
+                peakScale = 0.96
             )
             ensureWavFile(tockFile, tockPcm)
 
+            if (released) {
+                pool.release()
+                return
+            }
+
             soundPool = pool
-            tickSoundId = pool.load(tickFile.absolutePath, 1)
-            tockSoundId = pool.load(tockFile.absolutePath, 1)
-            if (tickSoundId == 0 || tockSoundId == 0) {
-                Log.e(TAG, "SoundPool.load returned 0 (tick=$tickSoundId, tock=$tockSoundId)")
+            val loadedTick = pool.load(tickFile.absolutePath, 1)
+            val loadedTock = pool.load(tockFile.absolutePath, 1)
+            tickSoundId = loadedTick
+            tockSoundId = loadedTock
+            if (loadedTick == 0 || loadedTock == 0) {
+                Log.e(TAG, "SoundPool.load returned 0 (tick=$loadedTick, tock=$loadedTock)")
             }
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to initialize DialTickSound SoundPool", t)
@@ -190,6 +215,7 @@ class DialTickSound(context: Context) {
         val expectedBytes = (44 + pcm.size * 2).toLong()
         if (target.exists() && target.length() == expectedBytes) return
 
+        target.parentFile?.let { if (!it.exists()) it.mkdirs() }
         val tmp = File(target.parentFile, "${target.name}.tmp")
         writeWavFile(tmp, pcm)
         if (!tmp.renameTo(target)) {
@@ -284,7 +310,7 @@ class DialTickSound(context: Context) {
 
             rng = rng * 1664525 + 1013904223
             val white = ((rng ushr 16) and 0xFFFF) / 32768.0 - 1.0
-            val noiseEnv = exp(-decayRate * 2.2 * t)
+            val noiseEnv = exp(-decayRate * 2.1 * t)
 
             val tone = 0.72 * sin(2.0 * PI * primaryFreqHz * t) +
                 0.28 * sin(2.0 * PI * secondaryFreqHz * t)
@@ -299,8 +325,8 @@ class DialTickSound(context: Context) {
     companion object {
         private const val TAG = "DialTickSound"
         private const val SAMPLE_RATE = 44100
-        private const val MIN_PLAY_GAP_MS = 25L
-        private const val TICK_WAV_NAME = "dial_tick_v2.wav"
-        private const val TOCK_WAV_NAME = "dial_tock_v2.wav"
+        private const val MIN_PLAY_GAP_MS = 22L
+        private const val TICK_WAV_NAME = "dial_tick_v3.wav"
+        private const val TOCK_WAV_NAME = "dial_tock_v3.wav"
     }
 }

@@ -12,8 +12,18 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.view.children
+import com.google.android.material.card.MaterialCardView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -43,6 +53,7 @@ class SettingsActivity : AppCompatActivity() {
     private val backupExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var suppressMcpSwitchCallback = false
     private var pendingStartMcpAfterNotif = false
+    private lateinit var activePalette: AppThemeManager.Palette
 
     private val mcpBridgeRunningListener: (Boolean) -> Unit = { running ->
         if (!isFinishing && !isDestroyed) {
@@ -92,9 +103,12 @@ class SettingsActivity : AppCompatActivity() {
         sessionPrefs = SessionPrefs.getInstance(this)
         repository = DoubtRepository.getInstance(this)
         vaultRepo = VaultRepository.getInstance(this)
+        activePalette = AppThemeManager.palette(this)
+        AppThemeManager.applyWindowChrome(this, activePalette)
 
         binding.btnSettingsBack.setOnClickListener { finish() }
 
+        applyThemePaletteToScreen()
         bindThemeSection()
         bindSessionSection()
         bindBehaviourSection()
@@ -127,30 +141,221 @@ class SettingsActivity : AppCompatActivity() {
         backupExecutor.shutdownNow()
     }
 
-    private fun bindThemeSection() {
-        val updateSelection = { mode: SessionPrefs.ThemeMode ->
-            applySegmentSelection(
-                binding.optThemeSystem to (mode == SessionPrefs.ThemeMode.SYSTEM),
-                binding.optThemeLight to (mode == SessionPrefs.ThemeMode.LIGHT),
-                binding.optThemeDark to (mode == SessionPrefs.ThemeMode.DARK)
-            )
-            binding.tvThemeSummary.text = when (mode) {
-                SessionPrefs.ThemeMode.SYSTEM -> "Follows your device theme"
-                SessionPrefs.ThemeMode.LIGHT -> "Always use crisp Light mode"
-                SessionPrefs.ThemeMode.DARK -> "Always use quiet Dark mode"
-            }
-        }
-        updateSelection(sessionPrefs.themeMode)
+    private fun applyThemePaletteToScreen() {
+        val p = activePalette
+        binding.layoutSettingsRoot.setBackgroundColor(p.surface)
+        binding.tvSettingsTopTitle.setTextColor(p.textPrimary)
+        binding.btnSettingsBack.imageTintList = ColorStateList.valueOf(p.textPrimary)
 
-        val pickTheme = { mode: SessionPrefs.ThemeMode ->
-            if (sessionPrefs.themeMode != mode) {
-                updateSelection(mode)
-                sessionPrefs.themeMode = mode
+        listOf(
+            binding.tvOverlineAppearance,
+            binding.tvOverlineSession,
+            binding.tvOverlineBehaviour,
+            binding.tvOverlineStorage,
+            binding.tvOverlineMcp,
+            binding.tvOverlineDevice
+        ).forEach { AppThemeManager.applyOverline(it, p) }
+
+        listOf(
+            binding.cardSettingsAppearance,
+            binding.cardSettingsSession,
+            binding.cardSettingsBehaviour,
+            binding.cardSettingsStorage,
+            binding.cardSettingsMcp,
+            binding.cardSettingsDevice
+        ).forEach { AppThemeManager.applyCardChrome(it, p) }
+
+        binding.tvAppearanceTitle.setTextColor(p.textPrimary)
+        binding.tvThemeSummary.setTextColor(p.textSecondary)
+        binding.tvBaseThemeLabel.setTextColor(p.textSecondary)
+        binding.tvAccentLabel.setTextColor(p.textSecondary)
+        binding.tvAccentSelectedName.setTextColor(p.primary)
+        binding.vAppearanceDivider.setBackgroundColor(p.divider)
+        AppThemeManager.applyIconTile(binding.bgAppearanceIcon, binding.ivAppearanceIcon, p.primaryContainer, p.primary)
+
+        AppThemeManager.applySwitchTint(binding.switchAutoSessionPrompt, p)
+        AppThemeManager.applySwitchTint(binding.switchAskClearAfterCopy, p)
+        AppThemeManager.applySwitchTint(binding.switchMcpBridge, p)
+
+        // Update segmented tracks, dividers, and text colors across all cards
+        val density = resources.displayMetrics.density
+        listOf(
+            binding.optDurationAsk,
+            binding.optDeleteOff,
+        ).forEach { option ->
+            (option.parent as? LinearLayout)?.background = AppThemeManager.pillDrawable(p.surfaceLow)
+        }
+        binding.btnMcpCopyToken.backgroundTintList = ColorStateList.valueOf(p.primaryContainer)
+        binding.btnMcpCopyToken.setTextColor(p.onPrimaryContainer)
+        binding.btnMcpCopyToken.iconTint = ColorStateList.valueOf(p.onPrimaryContainer)
+        binding.btnMcpRegenerateToken.setTextColor(p.textPrimary)
+        binding.btnMcpRegenerateToken.iconTint = ColorStateList.valueOf(p.textSecondary)
+        binding.btnMcpRegenerateToken.strokeColor = ColorStateList.valueOf(p.stroke)
+
+        // Gently sync primary/secondary text and hairline dividers inside grouped settings cards
+        fun syncGroupText(view: View) {
+            when (view) {
+                is LinearLayout -> {
+                    view.children.forEach { syncGroupText(it) }
+                }
+                is TextView -> {
+                    if (view === binding.tvAccentSelectedName || view === binding.tvMcpStatusPill ||
+                        view === binding.tvBatteryStatusPill || view === binding.btnSettingsCleanOrphans ||
+                        view === binding.btnSettingsScanOcr || view === binding.btnMcpCopyToken ||
+                        view === binding.btnMcpRegenerateToken ||
+                        view === binding.tvThemeMidnightTitle || view === binding.tvThemeMidnightSub ||
+                        view === binding.tvThemeObsidianTitle || view === binding.tvThemeObsidianSub ||
+                        view === binding.tvThemeWarmDarkTitle || view === binding.tvThemeWarmDarkSub ||
+                        view === binding.tvThemePaperLightTitle || view === binding.tvThemePaperLightSub
+                    ) return
+                    val sizeSp = view.textSize / resources.displayMetrics.scaledDensity
+                    if (view.typeface?.isBold == true && sizeSp >= 13f) {
+                        view.setTextColor(p.textPrimary)
+                    } else if (view.typeface?.isBold != true && sizeSp <= 13f) {
+                        view.setTextColor(p.textSecondary)
+                    }
+                }
+                else -> {
+                    if (view.javaClass == View::class.java && view !== binding.vAppearanceDivider &&
+                        view.layoutParams?.height == (1f * density).toInt().coerceAtLeast(1)
+                    ) {
+                        view.setBackgroundColor(p.divider)
+                    }
+                }
             }
         }
-        binding.optThemeSystem.setOnClickListener { pickTheme(SessionPrefs.ThemeMode.SYSTEM) }
-        binding.optThemeLight.setOnClickListener { pickTheme(SessionPrefs.ThemeMode.LIGHT) }
-        binding.optThemeDark.setOnClickListener { pickTheme(SessionPrefs.ThemeMode.DARK) }
+        listOf(
+            binding.cardSettingsSession,
+            binding.cardSettingsBehaviour,
+            binding.cardSettingsStorage,
+            binding.cardSettingsMcp,
+            binding.cardSettingsDevice
+        ).forEach { card ->
+            card.children.forEach { syncGroupText(it) }
+        }
+
+        // Keep tactile press feedback on action pills
+        listOf(
+            binding.btnSettingsScanOcr,
+            binding.btnSettingsCleanOrphans,
+            binding.btnMcpCopyToken,
+            binding.btnMcpRegenerateToken
+        ).forEach { MotionTokens.attachPressFeedback(it, pressedScale = 0.96f, haptic = true) }
+    }
+
+    private fun bindThemeSection() {
+        val density = resources.displayMetrics.density
+        val currentBase = sessionPrefs.baseTheme
+        val currentAccent = sessionPrefs.accentColor
+        binding.tvThemeSummary.text = "${currentBase.displayName} • ${currentAccent.displayName}"
+        binding.tvAccentSelectedName.text = currentAccent.displayName
+
+        data class BaseCardEntry(
+            val theme: SessionPrefs.BaseTheme,
+            val card: MaterialCardView,
+            val swatch: View,
+            val title: TextView,
+            val sub: TextView
+        )
+
+        val entries = listOf(
+            BaseCardEntry(
+                SessionPrefs.BaseTheme.MIDNIGHT_SLATE,
+                binding.cardThemeMidnight,
+                binding.swatchPreviewMidnight,
+                binding.tvThemeMidnightTitle,
+                binding.tvThemeMidnightSub
+            ),
+            BaseCardEntry(
+                SessionPrefs.BaseTheme.OBSIDIAN,
+                binding.cardThemeObsidian,
+                binding.swatchPreviewObsidian,
+                binding.tvThemeObsidianTitle,
+                binding.tvThemeObsidianSub
+            ),
+            BaseCardEntry(
+                SessionPrefs.BaseTheme.WARM_DARK,
+                binding.cardThemeWarmDark,
+                binding.swatchPreviewWarmDark,
+                binding.tvThemeWarmDarkTitle,
+                binding.tvThemeWarmDarkSub
+            ),
+            BaseCardEntry(
+                SessionPrefs.BaseTheme.PAPER_LIGHT,
+                binding.cardThemePaperLight,
+                binding.swatchPreviewPaperLight,
+                binding.tvThemePaperLightTitle,
+                binding.tvThemePaperLightSub
+            )
+        )
+
+        val switchThemeWithRecreate = {
+            recreate()
+            @Suppress("DEPRECATION")
+            overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+        }
+
+        for (entry in entries) {
+            val preview = AppThemeManager.resolvePalette(entry.theme, currentAccent)
+            val isSelected = entry.theme == currentBase
+            entry.card.setCardBackgroundColor(preview.surface)
+            entry.card.strokeWidth = if (isSelected) (2f * density).toInt() else (1f * density).toInt()
+            entry.card.strokeColor = if (isSelected) activePalette.primary else activePalette.divider
+            entry.swatch.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(preview.card)
+                setStroke((2f * density).toInt(), preview.primary)
+            }
+            entry.title.setTextColor(preview.textPrimary)
+            entry.sub.setTextColor(preview.textSecondary)
+            MotionTokens.attachPressFeedback(entry.card, pressedScale = 0.96f, haptic = true)
+            entry.card.setOnClickListener {
+                if (sessionPrefs.baseTheme != entry.theme) {
+                    sessionPrefs.baseTheme = entry.theme
+                    switchThemeWithRecreate()
+                }
+            }
+        }
+
+        // Step 2: 6 Smart Accent Swatches
+        val row = binding.rowAccentSwatches
+        row.removeAllViews()
+        for (accent in SessionPrefs.AccentColor.entries) {
+            val isSelected = accent == currentAccent
+            val swatchColor = AppThemeManager.accentPrimary(accent, activePalette.isDark)
+            val ringWrapper = FrameLayout(this).apply {
+                val lp = LinearLayout.LayoutParams(0, (48f * density).toInt(), 1f)
+                layoutParams = lp
+                isClickable = true
+                isFocusable = true
+                contentDescription = "${accent.displayName} accent"
+            }
+            val dot = View(this).apply {
+                val size = (28f * density).toInt()
+                layoutParams = FrameLayout.LayoutParams(size, size, Gravity.CENTER)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(swatchColor)
+                    if (isSelected) {
+                        setStroke((3f * density).toInt(), activePalette.textPrimary)
+                    }
+                }
+                scaleX = if (isSelected) 1.12f else 1f
+                scaleY = if (isSelected) 1.12f else 1f
+            }
+            ringWrapper.addView(dot)
+            ringWrapper.setOnClickListener { v ->
+                v.performHapticFeedback(
+                    HapticFeedbackConstants.CLOCK_TICK,
+                    HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
+                )
+                if (sessionPrefs.accentColor != accent) {
+                    sessionPrefs.accentColor = accent
+                    switchThemeWithRecreate()
+                }
+            }
+            row.addView(ringWrapper)
+        }
     }
 
     private fun bindSessionSection() {
@@ -354,14 +559,9 @@ class SettingsActivity : AppCompatActivity() {
         binding.btnSettingsScanOcr.isEnabled = hasMissing
         binding.btnSettingsScanOcr.alpha = if (hasMissing) 1f else 0.45f
         binding.btnSettingsScanOcr.text = if (hasMissing) "Scan" else "Done"
-        val btnTextColor = ContextCompat.getColor(
-            this,
-            if (hasMissing) R.color.on_primary_container else R.color.text_secondary
-        )
-        val btnBgColor = ContextCompat.getColorStateList(
-            this,
-            if (hasMissing) R.color.primary_container else R.color.surface_container_high
-        )
+        val p = activePalette
+        val btnTextColor = if (hasMissing) p.onPrimaryContainer else p.textSecondary
+        val btnBgColor = ColorStateList.valueOf(if (hasMissing) p.primaryContainer else p.surfaceHigh)
         binding.btnSettingsScanOcr.setTextColor(btnTextColor)
         binding.btnSettingsScanOcr.backgroundTintList = btnBgColor
     }
@@ -448,20 +648,19 @@ class SettingsActivity : AppCompatActivity() {
         val token = McpBridgePrefs.getOrCreateToken(this)
         binding.tvMcpTokenPreview.text = McpBridgePrefs.maskToken(token)
 
+        val p = activePalette
         if (running) {
             binding.tvMcpBridgeStatus.text = "Running on ${McpHttpServer.DEFAULT_HOST}:${McpHttpServer.DEFAULT_PORT}"
             binding.tvMcpStatusPill.text = "Running"
-            binding.tvMcpStatusPill.setBackgroundResource(R.drawable.bg_status_pill_ok)
-            binding.tvMcpStatusPill.setTextColor(ContextCompat.getColor(this, R.color.success))
-            binding.bgMcpIcon.backgroundTintList = ContextCompat.getColorStateList(this, R.color.settings_bg_green)
-            binding.ivMcpIcon.imageTintList = ContextCompat.getColorStateList(this, R.color.settings_tint_green)
+            binding.tvMcpStatusPill.background = AppThemeManager.pillDrawable(p.successContainer)
+            binding.tvMcpStatusPill.setTextColor(p.success)
+            AppThemeManager.applyIconTile(binding.bgMcpIcon, binding.ivMcpIcon, p.successContainer, p.success)
         } else {
             binding.tvMcpBridgeStatus.text = "Stopped"
             binding.tvMcpStatusPill.text = "Stopped"
-            binding.tvMcpStatusPill.setBackgroundResource(R.drawable.bg_status_pill_neutral)
-            binding.tvMcpStatusPill.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
-            binding.bgMcpIcon.backgroundTintList = ContextCompat.getColorStateList(this, R.color.settings_bg_teal)
-            binding.ivMcpIcon.imageTintList = ContextCompat.getColorStateList(this, R.color.settings_tint_teal)
+            binding.tvMcpStatusPill.background = AppThemeManager.pillDrawable(p.surfaceHigh)
+            binding.tvMcpStatusPill.setTextColor(p.textSecondary)
+            AppThemeManager.applyIconTile(binding.bgMcpIcon, binding.ivMcpIcon, p.noteBg, p.noteText)
         }
     }
 
@@ -494,14 +693,9 @@ class SettingsActivity : AppCompatActivity() {
         } else {
             "Tidy"
         }
-        val btnTextColor = ContextCompat.getColor(
-            this,
-            if (hasOrphans) R.color.danger else R.color.text_secondary
-        )
-        val btnBgColor = ContextCompat.getColorStateList(
-            this,
-            if (hasOrphans) R.color.danger_container else R.color.surface_container_high
-        )
+        val p = activePalette
+        val btnTextColor = if (hasOrphans) p.danger else p.textSecondary
+        val btnBgColor = ColorStateList.valueOf(if (hasOrphans) p.dangerContainer else p.surfaceHigh)
         binding.btnSettingsCleanOrphans.setTextColor(btnTextColor)
         binding.btnSettingsCleanOrphans.backgroundTintList = btnBgColor
     }
@@ -509,18 +703,17 @@ class SettingsActivity : AppCompatActivity() {
     private fun updateBatteryStatusUi() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         val unrestricted = pm.isIgnoringBatteryOptimizations(packageName)
+        val p = activePalette
         if (unrestricted) {
             binding.tvBatteryStatusPill.text = "Unrestricted"
-            binding.tvBatteryStatusPill.setBackgroundResource(R.drawable.bg_status_pill_ok)
-            binding.tvBatteryStatusPill.setTextColor(ContextCompat.getColor(this, R.color.success))
-            binding.bgBatteryIcon.backgroundTintList = ContextCompat.getColorStateList(this, R.color.settings_bg_green)
-            binding.ivBatteryIcon.imageTintList = ContextCompat.getColorStateList(this, R.color.settings_tint_green)
+            binding.tvBatteryStatusPill.background = AppThemeManager.pillDrawable(p.successContainer)
+            binding.tvBatteryStatusPill.setTextColor(p.success)
+            AppThemeManager.applyIconTile(binding.bgBatteryIcon, binding.ivBatteryIcon, p.successContainer, p.success)
         } else {
             binding.tvBatteryStatusPill.text = "Optimize off"
-            binding.tvBatteryStatusPill.setBackgroundResource(R.drawable.bg_status_pill_warn)
-            binding.tvBatteryStatusPill.setTextColor(ContextCompat.getColor(this, R.color.category_or_text))
-            binding.bgBatteryIcon.backgroundTintList = ContextCompat.getColorStateList(this, R.color.settings_bg_amber)
-            binding.ivBatteryIcon.imageTintList = ContextCompat.getColorStateList(this, R.color.settings_tint_amber)
+            binding.tvBatteryStatusPill.background = AppThemeManager.pillDrawable(p.orBg)
+            binding.tvBatteryStatusPill.setTextColor(p.orText)
+            AppThemeManager.applyIconTile(binding.bgBatteryIcon, binding.ivBatteryIcon, p.orBg, p.orText)
         }
     }
 
@@ -554,19 +747,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun applySegmentSelection(vararg options: Pair<TextView, Boolean>) {
-        val activeTextColor = ContextCompat.getColor(this, R.color.text_primary)
-        val inactiveTextColor = ContextCompat.getColor(this, R.color.text_secondary)
-        for ((view, selected) in options) {
-            if (selected) {
-                view.setBackgroundResource(R.drawable.bg_segmented_thumb)
-                view.setTextColor(activeTextColor)
-                view.elevation = 1.5f * resources.displayMetrics.density
-            } else {
-                view.background = null
-                view.setTextColor(inactiveTextColor)
-                view.elevation = 0f
-            }
-        }
+        AppThemeManager.applySegmentSelection(activePalette, resources.displayMetrics.density, *options)
     }
 
     private fun saveBackupToUri(uri: Uri) {
