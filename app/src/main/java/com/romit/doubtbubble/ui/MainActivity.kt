@@ -11,6 +11,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorSpace
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.media.projection.MediaProjectionManager
@@ -23,6 +27,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewAnimationUtils
@@ -31,6 +36,7 @@ import android.view.animation.LinearInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.PopupMenu
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.PickVisualMediaRequest
@@ -39,8 +45,10 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.exifinterface.media.ExifInterface
+import androidx.recyclerview.widget.ConcatAdapter
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
+import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.romit.doubtbubble.R
 import com.romit.doubtbubble.data.DoubtRepository
@@ -51,10 +59,14 @@ import com.romit.doubtbubble.data.VaultRepository
 import com.romit.doubtbubble.databinding.ActivityMainBinding
 import com.romit.doubtbubble.databinding.DialogRenameSessionBinding
 import com.romit.doubtbubble.model.DoubtItem
+import com.romit.doubtbubble.model.VaultChapter
+import com.romit.doubtbubble.model.VaultSubject
 import com.romit.doubtbubble.service.OverlayService
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStreamReader
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -82,7 +94,7 @@ class MainActivity : AppCompatActivity() {
 
         data class VaultTarget(
             val subjectId: String,
-            val chapterId: String,
+            val chapterId: String?,
             val subjectName: String
         ) : PendingImageTarget()
     }
@@ -94,11 +106,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var recentAdapter: DoubtAdapter
     private lateinit var vaultFolderAdapter: VaultAdapter
     private lateinit var vaultItemsAdapter: DoubtAdapter
+    private lateinit var vaultConcatAdapter: ConcatAdapter
     private lateinit var vaultItemsSwipeHelper: ItemTouchHelper
     private val dialogThumbExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val imageImportExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val backupExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val uiHandler = Handler(Looper.getMainLooper())
+    private val speedDialTasks = mutableListOf<Runnable>()
     private var paceTickRunnable: Runnable? = null
     private var pacePulseAnimator: ObjectAnimator? = null
     private var undoDismissRunnable: Runnable? = null
@@ -113,6 +127,8 @@ class MainActivity : AppCompatActivity() {
     private var selectedVaultTagFilter: String? = null
     private var searchQuery: String = ""
     private var isSearchExpanded = false
+    private var isSpeedDialOpen = false
+    private var speedDialWasFabExtended = true
     private var dismissedUnfiledCount = 0
     private var lastSelectionCountDisplay = 0
     private var lastExamMinutesDisplay = -1
@@ -134,12 +150,13 @@ class MainActivity : AppCompatActivity() {
     private var hasPromptedBatteryThisSession = false
 
     private val pickMediaLauncher = registerForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
+        ActivityResultContracts.PickMultipleVisualMedia()
+    ) { uris ->
         val target = pendingImageTarget
         pendingImageTarget = null
-        if (uri != null && target != null) {
-            importImageFromUri(uri, target)
+        val uniqueUris = uris.distinctBy { it.toString() }
+        if (uniqueUris.isNotEmpty() && target != null) {
+            handlePickedImageUris(uniqueUris, target)
         }
     }
 
@@ -148,9 +165,17 @@ class MainActivity : AppCompatActivity() {
     ) { result ->
         val target = pendingImageTarget
         pendingImageTarget = null
-        val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
-        if (uri != null && target != null) {
-            importImageFromUri(uri, target)
+        if (result.resultCode != Activity.RESULT_OK || target == null) return@registerForActivityResult
+        val data = result.data ?: return@registerForActivityResult
+        val collected = linkedMapOf<String, Uri>()
+        data.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let { uri -> collected.putIfAbsent(uri.toString(), uri) }
+            }
+        }
+        data.data?.let { uri -> collected.putIfAbsent(uri.toString(), uri) }
+        if (collected.isNotEmpty()) {
+            handlePickedImageUris(collected.values.toList(), target)
         }
     }
 
@@ -365,8 +390,8 @@ class MainActivity : AppCompatActivity() {
                 endMillis = state.getLong(STATE_PENDING_IMG_END, 0L).takeIf { it > 0L }
             )
             "vault" -> {
-                val subId = state.getString(STATE_PENDING_IMG_VSUB) ?: return null
-                val chId = state.getString(STATE_PENDING_IMG_VCH) ?: return null
+                val subId = state.getString(STATE_PENDING_IMG_VSUB)?.takeIf { it.isNotBlank() } ?: return null
+                val chId = state.getString(STATE_PENDING_IMG_VCH)?.takeIf { it.isNotBlank() }
                 PendingImageTarget.VaultTarget(
                     subjectId = subId,
                     chapterId = chId,
@@ -556,7 +581,7 @@ class MainActivity : AppCompatActivity() {
             isVaultOrphaned = { item ->
                 item.isVaulted && (
                     vaultRepo.getSubjectById(item.vaultSubjectId) == null ||
-                        vaultRepo.getChapterById(item.vaultChapterId) == null
+                        (!item.vaultChapterId.isNullOrBlank() && vaultRepo.getChapterById(item.vaultChapterId) == null)
                     )
             }
         )
@@ -596,8 +621,12 @@ class MainActivity : AppCompatActivity() {
 
         vaultFolderAdapter = VaultAdapter(
             onSubjectClick = { subject ->
+                collapseSpeedDial(animate = false)
                 selectedVaultSubjectId = subject.id
                 selectedVaultChapterId = null
+                currentVaultFilter = DoubtFilter.ALL
+                selectedVaultTagFilter = null
+                binding.chipGroupVaultFilter.check(R.id.chipVaultAll)
                 refreshVaultView()
             },
             onSubjectRename = { subject ->
@@ -615,6 +644,8 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onChapterClick = { chapter ->
+                collapseSpeedDial(animate = false)
+                selectedVaultSubjectId = chapter.subjectId
                 selectedVaultChapterId = chapter.id
                 currentVaultFilter = DoubtFilter.ALL
                 selectedVaultTagFilter = null
@@ -626,15 +657,18 @@ class MainActivity : AppCompatActivity() {
                     this,
                     vaultRepo,
                     chapter.subjectId,
+                    parentChapterId = chapter.parentChapterId,
                     existing = chapter
                 ) {
                     refreshVaultView()
                 }
             },
             onChapterDelete = { chapter ->
+                val subtreeIds = vaultRepo.getDescendantChapterIds(chapter.id, includeSelf = true)
+                val parentAfterDelete = vaultRepo.getEffectiveParentId(chapter.id)
                 VaultDialogs.showDeleteChapterDialog(this, vaultRepo, repository, chapter) {
-                    if (selectedVaultChapterId == chapter.id) {
-                        selectedVaultChapterId = null
+                    if (selectedVaultChapterId != null && selectedVaultChapterId in subtreeIds) {
+                        selectedVaultChapterId = parentAfterDelete
                     }
                     refreshAllViews()
                 }
@@ -645,6 +679,18 @@ class MainActivity : AppCompatActivity() {
                         context = this,
                         title = subject.name,
                         subjectId = subject.id,
+                        unsolvedOnly = true
+                    )
+                )
+            },
+            onChapterRevise = { chapter ->
+                val breadcrumb = vaultRepo.formatBreadcrumbPath(chapter.subjectId, chapter.id)
+                    .ifBlank { chapter.name }
+                startActivity(
+                    ReviseActivity.createIntent(
+                        context = this,
+                        title = breadcrumb,
+                        chapterId = chapter.id,
                         unsolvedOnly = true
                     )
                 )
@@ -730,15 +776,17 @@ class MainActivity : AppCompatActivity() {
             isVaultOrphaned = { item ->
                 item.isVaulted && (
                     vaultRepo.getSubjectById(item.vaultSubjectId) == null ||
-                        vaultRepo.getChapterById(item.vaultChapterId) == null
+                        (!item.vaultChapterId.isNullOrBlank() && vaultRepo.getChapterById(item.vaultChapterId) == null)
                     )
             }
         )
 
+        vaultConcatAdapter = ConcatAdapter(vaultFolderAdapter, vaultItemsAdapter)
+
         val vaultSwipeCallback = DoubtSwipeCallback(
             context = this,
             getRowAt = { pos ->
-                if (binding.rvVault.adapter === vaultItemsAdapter && pos in 0 until vaultItemsAdapter.itemCount) {
+                if (pos in 0 until vaultItemsAdapter.itemCount) {
                     vaultItemsAdapter.currentList[pos]
                 } else {
                     null
@@ -749,9 +797,17 @@ class MainActivity : AppCompatActivity() {
                 val next = !prev
                 repository.setSolved(item.id, next)
                 if (next) {
-                    burstConfettiAtAdapterItem(binding.rvVault, vaultItemsAdapter.currentList.indexOfFirst {
+                    val localIdx = vaultItemsAdapter.currentList.indexOfFirst {
                         it is DoubtAdapter.Row.DoubtRow && it.doubt.id == item.id
-                    })
+                    }
+                    if (localIdx >= 0) {
+                        val globalPos = if (binding.rvVault.adapter === vaultConcatAdapter) {
+                            vaultFolderAdapter.itemCount + localIdx
+                        } else {
+                            localIdx
+                        }
+                        burstConfettiAtAdapterItem(binding.rvVault, globalPos)
+                    }
                 }
                 showUndoPill(if (next) "Marked solved" else "Marked unsolved") {
                     repository.restoreSolvedStates(mapOf(item.id to prev))
@@ -761,7 +817,8 @@ class MainActivity : AppCompatActivity() {
                 VaultDialogs.showSaveToVaultPicker(this, vaultRepo, repository, item)
             },
             vaultActionLabel = "Move",
-            isSwipeEnabled = { !isSelectionMode }
+            isSwipeEnabled = { !isSelectionMode },
+            canSwipeHolder = { vh -> vh.bindingAdapter === vaultItemsAdapter }
         )
         vaultItemsSwipeHelper = ItemTouchHelper(vaultSwipeCallback)
         vaultItemsSwipeHelper.attachToRecyclerView(binding.rvVault)
@@ -819,6 +876,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun expandSearchBar() {
         if (isSearchExpanded) return
+        collapseSpeedDial(animate = false)
         isSearchExpanded = true
         val searchView = binding.layoutSearchExpanded
         val defaultBar = binding.layoutTopBarDefault
@@ -938,6 +996,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchTab(tab: MainTab) {
         if (currentTab == tab) return
+        collapseSpeedDial(animate = false)
         if (isSelectionMode) {
             exitSelectionMode(animate = false)
         }
@@ -983,7 +1042,7 @@ class MainActivity : AppCompatActivity() {
     private fun attachFabScrollBehavior(recyclerView: androidx.recyclerview.widget.RecyclerView) {
         recyclerView.addOnScrollListener(object : androidx.recyclerview.widget.RecyclerView.OnScrollListener() {
             override fun onScrolled(rv: androidx.recyclerview.widget.RecyclerView, dx: Int, dy: Int) {
-                if (isSelectionMode) return
+                if (isSelectionMode || isSpeedDialOpen) return
                 if (dy > 10 && binding.fabVaultAdd.isExtended) {
                     binding.fabVaultAdd.shrink()
                 } else if ((dy < -10 || !rv.canScrollVertically(-1)) && !binding.fabVaultAdd.isExtended) {
@@ -1403,45 +1462,70 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnVaultRevise.setOnClickListener {
-            val chapter = vaultRepo.getChapterById(selectedVaultChapterId) ?: return@setOnClickListener
-            val subject = vaultRepo.getSubjectById(selectedVaultSubjectId)
-            val title = if (subject != null) "${subject.name} • ${chapter.name}" else chapter.name
+            val subject = vaultRepo.getSubjectById(selectedVaultSubjectId) ?: return@setOnClickListener
+            val chapter = vaultRepo.getChapterById(selectedVaultChapterId)
+            val title = vaultRepo.formatBreadcrumbPath(subject.id, chapter?.id).ifBlank { subject.name }
             startActivity(
-                ReviseActivity.createIntent(
-                    context = this,
-                    title = title,
-                    chapterId = chapter.id,
-                    unsolvedOnly = false
-                )
+                if (chapter != null) {
+                    ReviseActivity.createIntent(
+                        context = this,
+                        title = title,
+                        chapterId = chapter.id,
+                        unsolvedOnly = false
+                    )
+                } else {
+                    ReviseActivity.createIntent(
+                        context = this,
+                        title = title,
+                        subjectId = subject.id,
+                        unsolvedOnly = false
+                    )
+                }
             )
         }
 
         binding.btnVaultMore.setOnClickListener { anchor ->
-            val chapter = vaultRepo.getChapterById(selectedVaultChapterId) ?: return@setOnClickListener
             val subject = vaultRepo.getSubjectById(selectedVaultSubjectId) ?: return@setOnClickListener
-            val chapterTitle = "${subject.name} • ${chapter.name}"
+            val chapter = vaultRepo.getChapterById(selectedVaultChapterId)
+            val folderBreadcrumb = vaultRepo.formatBreadcrumbPath(subject.id, chapter?.id).ifBlank { subject.name }
             val popup = PopupMenu(anchor.context, anchor)
             popup.menu.add(0, 1, 0, "Share All")
             popup.menu.add(0, 2, 1, "Copy All")
-            popup.menu.add(0, 3, 2, "Add Note")
-            popup.menu.add(0, 4, 3, "Add Image / Screenshot")
-            popup.menu.add(0, 5, 4, "Select Items")
-            popup.menu.add(0, 6, 5, "Sort: ${sessionPrefs.chapterSortOrder.label}")
+            popup.menu.add(0, 7, 2, "New Folder")
+            popup.menu.add(0, 3, 3, "Add Note")
+            popup.menu.add(0, 4, 4, "Import Images")
+            popup.menu.add(0, 5, 5, "Select Items")
+            popup.menu.add(0, 6, 6, "Sort: ${sessionPrefs.chapterSortOrder.label}")
             popup.setOnMenuItemClickListener { menuItem ->
                 when (menuItem.itemId) {
                     1 -> {
-                        val allItems = repository.getDoubtsForVaultChapter(chapter.id, DoubtFilter.ALL)
-                        DoubtShareHelper.showShareCategoryDialog(this, allItems, chapterTitle)
+                        val allItems = if (chapter != null) {
+                            val subtreeIds = vaultRepo.getDescendantChapterIds(chapter.id, includeSelf = true)
+                                .ifEmpty { setOf(chapter.id) }
+                            repository.getDoubtsForVaultChapterIds(subtreeIds, unsolvedOnly = false)
+                        } else {
+                            repository.getDoubtsForVaultSubject(subject.id, unsolvedOnly = false)
+                        }
+                        DoubtShareHelper.showShareCategoryDialog(this, allItems, folderBreadcrumb)
                     }
                     2 -> {
-                        val items = repository.getDoubtsForVaultChapter(
-                            chapterId = chapter.id,
+                        val directItems = repository.getDoubtsForVaultFolder(
+                            subjectId = subject.id,
+                            chapterId = chapter?.id,
                             filter = currentVaultFilter,
                             extraPredicate = buildVaultChapterExtraPredicate(selectedVaultTagFilter),
                             sortOrder = sessionPrefs.chapterSortOrder
                         )
+                        val items = if (directItems.isNotEmpty()) {
+                            directItems
+                        } else if (chapter != null) {
+                            val subtreeIds = vaultRepo.getDescendantChapterIds(chapter.id, includeSelf = true)
+                            repository.getDoubtsForVaultChapterIds(subtreeIds, unsolvedOnly = false)
+                        } else {
+                            repository.getDoubtsForVaultSubject(subject.id, unsolvedOnly = false)
+                        }
                         if (items.isEmpty()) {
-                            Toast.makeText(this, "No items to copy in this chapter", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this, "No items to copy in this folder", Toast.LENGTH_SHORT).show()
                         } else {
                             val text = items.mapIndexed { idx, item ->
                                 val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
@@ -1451,8 +1535,22 @@ class MainActivity : AppCompatActivity() {
                             DoubtShareHelper.copyText(this, text, "Copied ${items.size} item(s)")
                         }
                     }
-                    3 -> VaultDialogs.showAddVaultNoteDialog(this, repository, subject, chapter)
-                    4 -> launchImagePickerForVaultChapter(subject.id, chapter.id, subject.name)
+                    7 -> VaultDialogs.showCreateOrRenameChapterDialog(
+                        context = this,
+                        vaultRepo = vaultRepo,
+                        subjectId = subject.id,
+                        parentChapterId = chapter?.id
+                    ) {
+                        refreshVaultView()
+                    }
+                    3 -> VaultDialogs.showAddVaultNoteDialog(
+                        context = this,
+                        doubtRepo = repository,
+                        subject = subject,
+                        chapter = chapter,
+                        breadcrumbPath = folderBreadcrumb
+                    )
+                    4 -> launchImagePickerForVaultFolder(subject.id, chapter?.id, subject.name)
                     5 -> enterSelectionMode(initialIds = emptySet(), scopeSessionKey = null)
                     6 -> showChapterSortDialog()
                 }
@@ -1461,9 +1559,11 @@ class MainActivity : AppCompatActivity() {
             popup.show()
         }
 
+        setupVaultSpeedDial()
+
         binding.fabVaultAdd.setOnClickListener {
-            MotionTokens.popView(binding.fabVaultAdd, 0.9f)
             if (currentTab == MainTab.RECENT) {
+                MotionTokens.popView(binding.fabVaultAdd, 0.9f)
                 val targetSession = buildRecentAddTargetSession()
                 val options = arrayOf("Add Note", "Add Image / Screenshot")
                 MaterialAlertDialogBuilder(this)
@@ -1480,31 +1580,233 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             val subject = vaultRepo.getSubjectById(selectedVaultSubjectId)
+            if (subject == null) {
+                MotionTokens.popView(binding.fabVaultAdd, 0.9f)
+                VaultDialogs.showCreateOrRenameSubjectDialog(this, vaultRepo) {
+                    refreshVaultView()
+                }
+            } else {
+                toggleSpeedDial()
+            }
+        }
+    }
+
+    private fun setupVaultSpeedDial() {
+        val optionViews = listOf(
+            binding.btnSpeedDialNewFolder,
+            binding.btnSpeedDialAddNote,
+            binding.btnSpeedDialImportImages
+        )
+        optionViews.forEach { MotionTokens.attachPressFeedback(it, 0.95f) }
+
+        binding.vSpeedDialScrim.setOnClickListener {
+            collapseSpeedDial(animate = true)
+        }
+        binding.btnSpeedDialNewFolder.setOnClickListener {
+            val subject = vaultRepo.getSubjectById(selectedVaultSubjectId)
             val chapter = vaultRepo.getChapterById(selectedVaultChapterId)
-            when {
-                subject == null -> {
-                    VaultDialogs.showCreateOrRenameSubjectDialog(this, vaultRepo) {
-                        refreshVaultView()
-                    }
+            collapseSpeedDial(animate = true)
+            if (subject != null) {
+                VaultDialogs.showCreateOrRenameChapterDialog(
+                    context = this,
+                    vaultRepo = vaultRepo,
+                    subjectId = subject.id,
+                    parentChapterId = chapter?.id
+                ) {
+                    refreshVaultView()
                 }
-                chapter == null -> {
-                    VaultDialogs.showCreateOrRenameChapterDialog(this, vaultRepo, subject.id) {
-                        refreshVaultView()
-                    }
-                }
-                else -> {
-                    val options = arrayOf("Add Note", "Add Image / Screenshot")
-                    MaterialAlertDialogBuilder(this)
-                        .setTitle("Add to ${chapter.name}")
-                        .setItems(options) { _, which ->
-                            if (which == 0) {
-                                VaultDialogs.showAddVaultNoteDialog(this, repository, subject, chapter)
-                            } else {
-                                launchImagePickerForVaultChapter(subject.id, chapter.id, subject.name)
-                            }
-                        }
-                        .setNegativeButton("Cancel", null)
-                        .show()
+            }
+        }
+        binding.btnSpeedDialAddNote.setOnClickListener {
+            val subject = vaultRepo.getSubjectById(selectedVaultSubjectId)
+            val chapter = vaultRepo.getChapterById(selectedVaultChapterId)
+            val breadcrumb = vaultRepo.formatBreadcrumbPath(subject?.id, chapter?.id)
+            collapseSpeedDial(animate = true)
+            if (subject != null) {
+                VaultDialogs.showAddVaultNoteDialog(
+                    context = this,
+                    doubtRepo = repository,
+                    subject = subject,
+                    chapter = chapter,
+                    breadcrumbPath = breadcrumb
+                )
+            }
+        }
+        binding.btnSpeedDialImportImages.setOnClickListener {
+            val subject = vaultRepo.getSubjectById(selectedVaultSubjectId)
+            val chapter = vaultRepo.getChapterById(selectedVaultChapterId)
+            collapseSpeedDial(animate = true)
+            if (subject != null) {
+                launchImagePickerForVaultFolder(subject.id, chapter?.id, subject.name)
+            }
+        }
+    }
+
+    private fun clearSpeedDialTasks() {
+        for (task in speedDialTasks) {
+            uiHandler.removeCallbacks(task)
+        }
+        speedDialTasks.clear()
+    }
+
+    private fun toggleSpeedDial() {
+        if (isSpeedDialOpen) {
+            collapseSpeedDial(animate = true)
+        } else {
+            expandSpeedDial()
+        }
+    }
+
+    private fun expandSpeedDial() {
+        if (isSpeedDialOpen) return
+        clearSpeedDialTasks()
+        hideUndoPill(animate = false)
+        isSpeedDialOpen = true
+        speedDialWasFabExtended = binding.fabVaultAdd.isExtended
+        binding.fabVaultAdd.shrink()
+        binding.fabVaultAdd.contentDescription = "Close add menu"
+
+        val scrim = binding.vSpeedDialScrim
+        val menu = binding.layoutVaultSpeedDial
+        // Bottom-to-top stagger order: Import Images (bottom) -> Add Note (mid) -> New Folder (top)
+        val rowsBottomToTop = listOf(
+            binding.btnSpeedDialImportImages,
+            binding.btnSpeedDialAddNote,
+            binding.btnSpeedDialNewFolder
+        )
+        val density = resources.displayMetrics.density
+        val startOffsetY = 26f * density
+
+        MotionTokens.cancelAllSprings(scrim)
+        rowsBottomToTop.forEach { MotionTokens.cancelAllSprings(it) }
+
+        scrim.visibility = View.VISIBLE
+        menu.visibility = View.VISIBLE
+
+        if (MotionTokens.isReducedMotion(this)) {
+            binding.fabVaultAdd.rotation = 45f
+            scrim.alpha = 1f
+            rowsBottomToTop.forEach { row ->
+                row.alpha = 1f
+                row.translationY = 0f
+                row.scaleX = 1f
+                row.scaleY = 1f
+            }
+            return
+        }
+
+        MotionTokens.springRotate(binding.fabVaultAdd, 45f)
+        MotionTokens.springFade(scrim, 1f)
+
+        rowsBottomToTop.forEachIndexed { idx, row ->
+            row.alpha = 0f
+            row.translationY = startOffsetY
+            row.scaleX = 0.78f
+            row.scaleY = 0.78f
+            val delayMs = idx * 45L
+            val task = Runnable {
+                if (!isSpeedDialOpen || !row.isAttachedToWindow) return@Runnable
+                MotionTokens.springFade(row, 1f)
+                MotionTokens.springTo(
+                    view = row,
+                    property = DynamicAnimation.TRANSLATION_Y,
+                    finalValue = 0f,
+                    stiffness = MotionTokens.SPATIAL_STIFFNESS,
+                    dampingRatio = 0.60f
+                )
+                MotionTokens.springTo(
+                    view = row,
+                    property = DynamicAnimation.SCALE_X,
+                    finalValue = 1f,
+                    stiffness = MotionTokens.SNAPPY_STIFFNESS,
+                    dampingRatio = 0.60f
+                )
+                MotionTokens.springTo(
+                    view = row,
+                    property = DynamicAnimation.SCALE_Y,
+                    finalValue = 1f,
+                    stiffness = MotionTokens.SNAPPY_STIFFNESS,
+                    dampingRatio = 0.60f
+                )
+            }
+            speedDialTasks.add(task)
+            if (delayMs == 0L) task.run() else uiHandler.postDelayed(task, delayMs)
+        }
+    }
+
+    private fun collapseSpeedDial(animate: Boolean) {
+        if (!isSpeedDialOpen && binding.layoutVaultSpeedDial.visibility != View.VISIBLE &&
+            binding.vSpeedDialScrim.visibility != View.VISIBLE
+        ) {
+            return
+        }
+        clearSpeedDialTasks()
+        isSpeedDialOpen = false
+        binding.fabVaultAdd.contentDescription = "Add"
+
+        val scrim = binding.vSpeedDialScrim
+        val menu = binding.layoutVaultSpeedDial
+        val rowsTopToBottom = listOf(
+            binding.btnSpeedDialNewFolder,
+            binding.btnSpeedDialAddNote,
+            binding.btnSpeedDialImportImages
+        )
+        val density = resources.displayMetrics.density
+        val exitOffsetY = 18f * density
+
+        MotionTokens.cancelAllSprings(scrim)
+        rowsTopToBottom.forEach { MotionTokens.cancelAllSprings(it) }
+
+        if (!animate || MotionTokens.isReducedMotion(this)) {
+            binding.fabVaultAdd.rotation = 0f
+            if (speedDialWasFabExtended && !isSelectionMode) {
+                binding.fabVaultAdd.extend()
+            }
+            scrim.alpha = 0f
+            scrim.visibility = View.GONE
+            menu.visibility = View.GONE
+            rowsTopToBottom.forEach { row ->
+                row.alpha = 1f
+                row.translationY = 0f
+                row.scaleX = 1f
+                row.scaleY = 1f
+            }
+            return
+        }
+
+        MotionTokens.springRotate(binding.fabVaultAdd, 0f)
+        if (speedDialWasFabExtended && !isSelectionMode) {
+            binding.fabVaultAdd.extend()
+        }
+
+        MotionTokens.springFade(scrim, 0f) {
+            if (!isSpeedDialOpen) scrim.visibility = View.GONE
+        }
+        rowsTopToBottom.forEachIndexed { idx, row ->
+            MotionTokens.springTo(
+                view = row,
+                property = DynamicAnimation.TRANSLATION_Y,
+                finalValue = exitOffsetY,
+                stiffness = MotionTokens.SNAPPY_STIFFNESS,
+                dampingRatio = MotionTokens.EFFECTS_DAMPING
+            )
+            MotionTokens.springTo(
+                view = row,
+                property = DynamicAnimation.SCALE_X,
+                finalValue = 0.85f,
+                stiffness = MotionTokens.SNAPPY_STIFFNESS,
+                dampingRatio = MotionTokens.EFFECTS_DAMPING
+            )
+            MotionTokens.springTo(
+                view = row,
+                property = DynamicAnimation.SCALE_Y,
+                finalValue = 0.85f,
+                stiffness = MotionTokens.SNAPPY_STIFFNESS,
+                dampingRatio = MotionTokens.EFFECTS_DAMPING
+            )
+            MotionTokens.springFade(row, 0f) {
+                if (!isSpeedDialOpen && idx == rowsTopToBottom.lastIndex) {
+                    menu.visibility = View.GONE
                 }
             }
         }
@@ -1526,17 +1828,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun navigateVaultUp(): Boolean {
+        collapseSpeedDial(animate = false)
         if (isSelectionMode) {
             exitSelectionMode(animate = false)
         }
         return when {
             selectedVaultChapterId != null -> {
-                selectedVaultChapterId = null
+                selectedVaultChapterId = vaultRepo.getEffectiveParentId(selectedVaultChapterId)
+                currentVaultFilter = DoubtFilter.ALL
+                selectedVaultTagFilter = null
+                binding.chipGroupVaultFilter.check(R.id.chipVaultAll)
                 refreshVaultView()
                 true
             }
             selectedVaultSubjectId != null -> {
                 selectedVaultSubjectId = null
+                currentVaultFilter = DoubtFilter.ALL
+                selectedVaultTagFilter = null
+                binding.chipGroupVaultFilter.check(R.id.chipVaultAll)
                 refreshVaultView()
                 true
             }
@@ -1685,7 +1994,9 @@ class MainActivity : AppCompatActivity() {
     private fun setupBackHandler() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (isSelectionMode) {
+                if (isSpeedDialOpen) {
+                    collapseSpeedDial(animate = true)
+                } else if (isSelectionMode) {
                     exitSelectionMode(animate = true)
                 } else if (isSearchExpanded) {
                     collapseSearchBar()
@@ -1734,6 +2045,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        clearSpeedDialTasks()
         stopExamPaceTicker()
         uiHandler.removeCallbacksAndMessages(null)
         undoTimerAnimator?.cancel()
@@ -1781,16 +2093,14 @@ class MainActivity : AppCompatActivity() {
     private fun matchesSearch(item: DoubtItem, rawQuery: String): Boolean {
         if (rawQuery.isBlank()) return true
         val q = rawQuery.lowercase()
-        val vaultSubName = vaultRepo.getSubjectById(item.vaultSubjectId)?.name.orEmpty()
-        val vaultChName = vaultRepo.getChapterById(item.vaultChapterId)?.name.orEmpty()
+        val vaultBreadcrumb = vaultRepo.formatBreadcrumbPath(item.vaultSubjectId, item.vaultChapterId)
         return item.title.lowercase().contains(q) ||
             item.questionLabel.orEmpty().lowercase().contains(q) ||
             item.content.lowercase().contains(q) ||
             item.subject.lowercase().contains(q) ||
             item.sessionLabel.lowercase().contains(q) ||
             item.tags.any { it.lowercase().contains(q) } ||
-            vaultSubName.lowercase().contains(q) ||
-            vaultChName.lowercase().contains(q)
+            vaultBreadcrumb.lowercase().contains(q)
     }
 
     private fun refreshDoubts() {
@@ -1938,7 +2248,12 @@ class MainActivity : AppCompatActivity() {
     private fun refreshVaultView() {
         val query = searchQuery.lowercase()
         val subject = vaultRepo.getSubjectById(selectedVaultSubjectId)
-        val chapter = vaultRepo.getChapterById(selectedVaultChapterId)
+        val rawChapter = vaultRepo.getChapterById(selectedVaultChapterId)
+        val chapter = if (subject != null && rawChapter != null && rawChapter.subjectId == subject.id) {
+            rawChapter
+        } else {
+            null
+        }
 
         if (subject == null) {
             selectedVaultSubjectId = null
@@ -1947,207 +2262,357 @@ class MainActivity : AppCompatActivity() {
             selectedVaultChapterId = null
         }
 
-        when {
-            subject == null -> {
-                // Level 1: Subjects List
-                binding.layoutVaultHeader.visibility = View.GONE
-                binding.layoutVaultFiltersRow.visibility = View.GONE
-                binding.layoutVaultActiveTag.visibility = View.GONE
-                binding.fabVaultAdd.text = "New Subject"
-                if (currentTab == MainTab.VAULT && !isSelectionMode) {
-                    binding.fabVaultAdd.visibility = View.VISIBLE
+        if (subject == null) {
+            // Level 0: Subjects Home
+            collapseSpeedDial(animate = false)
+            binding.layoutVaultHeader.visibility = View.GONE
+            binding.scrollVaultBreadcrumb.visibility = View.GONE
+            binding.layoutVaultFiltersRow.visibility = View.GONE
+            binding.scrollVaultTagChips.visibility = View.GONE
+            binding.layoutVaultActiveTag.visibility = View.GONE
+            binding.fabVaultAdd.text = "New Subject"
+            if (currentTab == MainTab.VAULT && !isSelectionMode) {
+                binding.fabVaultAdd.visibility = View.VISIBLE
+            }
+            if (binding.rvVault.adapter !== vaultFolderAdapter) {
+                binding.rvVault.adapter = vaultFolderAdapter
+            }
+            val (totalVaulted, solvedVaulted, unsolvedVaulted) = repository.getVaultOverviewStats()
+            if (totalVaulted > 0 && query.isBlank()) {
+                binding.layoutVaultOverview.visibility = View.VISIBLE
+                binding.tvVaultOverviewStats.text = "$totalVaulted vaulted • $solvedVaulted solved • $unsolvedVaulted left"
+                binding.btnVaultOverviewRevise.visibility = if (unsolvedVaulted > 0) View.VISIBLE else View.GONE
+            } else {
+                binding.layoutVaultOverview.visibility = View.GONE
+            }
+            val allSubjects = vaultRepo.getSubjects()
+            val allDoubts = if (query.isNotBlank()) repository.getAllDoubts() else emptyList()
+            val rows = allSubjects.mapNotNull { s ->
+                val folders = vaultRepo.getChapters(s.id)
+                val (solved, total) = repository.getSubjectStats(s.id)
+                if (query.isNotBlank()) {
+                    val nameHit = s.name.lowercase().contains(query)
+                    val chHit = folders.any { it.name.lowercase().contains(query) }
+                    val itemHit = allDoubts.any {
+                        it.isVaulted && it.vaultSubjectId == s.id && matchesSearch(it, searchQuery)
+                    }
+                    if (!nameHit && !chHit && !itemHit) return@mapNotNull null
                 }
-                if (binding.rvVault.adapter !== vaultFolderAdapter) {
-                    binding.rvVault.adapter = vaultFolderAdapter
+                VaultAdapter.VaultRow.SubjectRow(
+                    subject = s,
+                    chapterCount = folders.size,
+                    solvedCount = solved,
+                    totalCount = total
+                )
+            }
+            val shouldCascade = lastVaultCascadeLevel != "subjects" && rows.isNotEmpty() && currentTab == MainTab.VAULT
+            vaultFolderAdapter.submitList(rows) {
+                if (shouldCascade && lastVaultCascadeLevel != "subjects") {
+                    lastVaultCascadeLevel = "subjects"
+                    MotionTokens.runStaggerCascade(binding.rvVault)
                 }
-                val (totalVaulted, solvedVaulted, unsolvedVaulted) = repository.getVaultOverviewStats()
-                if (totalVaulted > 0 && query.isBlank()) {
-                    binding.layoutVaultOverview.visibility = View.VISIBLE
-                    binding.tvVaultOverviewStats.text = "$totalVaulted vaulted • $solvedVaulted solved • $unsolvedVaulted left"
-                    binding.btnVaultOverviewRevise.visibility = if (unsolvedVaulted > 0) View.VISIBLE else View.GONE
-                } else {
-                    binding.layoutVaultOverview.visibility = View.GONE
-                }
-                val allSubjects = vaultRepo.getSubjects()
-                val allDoubts = if (query.isNotBlank()) repository.getAllDoubts() else emptyList()
-                val rows = allSubjects.mapNotNull { s ->
-                    val chapters = vaultRepo.getChapters(s.id)
-                    val (solved, total) = repository.getSubjectStats(s.id)
-                    if (query.isNotBlank()) {
-                        val nameHit = s.name.lowercase().contains(query)
-                        val chHit = chapters.any { it.name.lowercase().contains(query) }
-                        val itemHit = allDoubts.any {
-                            it.isVaulted && it.vaultSubjectId == s.id && matchesSearch(it, searchQuery)
+            }
+            binding.rvVault.visibility = if (rows.isEmpty()) View.GONE else View.VISIBLE
+            binding.rvVault.alpha = 1f
+            binding.layoutVaultEmpty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+            val loadError = vaultRepo.lastLoadError
+            binding.tvVaultEmptyTitle.text = when {
+                loadError != null && rows.isEmpty() -> "Could not load Vault data"
+                query.isNotBlank() -> "No Vault matches for \"$searchQuery\""
+                else -> getString(R.string.vault_empty_subjects_title)
+            }
+            binding.tvVaultEmptySubtitle.text = when {
+                loadError != null && rows.isEmpty() -> "Your existing Vault file was kept safe on disk. Restart the app or restore from a JSON backup in Settings."
+                query.isNotBlank() -> "Try another keyword or clear search."
+                else -> getString(R.string.vault_empty_subjects_subtitle)
+            }
+            return
+        }
+
+        // Level 1+: Any Vault folder (Subject root OR arbitrarily nested subfolder)
+        // Shows BOTH direct child folders AND direct items seamlessly via ConcatAdapter.
+        val currentFolderId = chapter?.id
+        val currentTitle = chapter?.name ?: subject.name
+        val childFolders = vaultRepo.getChildChapters(subject.id, currentFolderId)
+        val (folderSolved, folderTotal) = if (chapter != null) {
+            val subtreeIds = vaultRepo.getDescendantChapterIds(chapter.id, includeSelf = true)
+            repository.getFolderSubtreeStats(subtreeIds)
+        } else {
+            repository.getSubjectStats(subject.id)
+        }
+
+        binding.layoutVaultHeader.visibility = View.VISIBLE
+        binding.tvVaultHeaderTitle.text = currentTitle
+        binding.tvVaultHeaderSubtitle.visibility = View.VISIBLE
+        val subMeta = buildString {
+            append("$folderSolved/$folderTotal solved")
+            if (childFolders.isNotEmpty()) {
+                append(" • ${childFolders.size} ${if (childFolders.size == 1) "folder" else "folders"}")
+            }
+        }
+        binding.tvVaultHeaderSubtitle.text = subMeta
+        renderVaultBreadcrumbs(subject, chapter)
+
+        binding.btnVaultRevise.visibility = View.VISIBLE
+        binding.btnVaultMore.visibility = View.VISIBLE
+        binding.btnVaultRevise.alpha = if (folderTotal > 0) 1f else 0.4f
+        binding.btnVaultRevise.isEnabled = folderTotal > 0
+        binding.layoutVaultOverview.visibility = View.GONE
+        binding.layoutVaultFiltersRow.visibility = View.VISIBLE
+
+        val vaultTag = selectedVaultTagFilter
+        updateTagFilterUi(
+            button = binding.btnVaultTagFilter,
+            activeContainer = binding.layoutVaultActiveTag,
+            activeChip = binding.chipVaultActiveTag,
+            activeTag = vaultTag
+        )
+        if (!isSpeedDialOpen) {
+            binding.fabVaultAdd.text = "Add"
+        }
+        binding.fabVaultAdd.visibility = if (currentTab == MainTab.VAULT && !isSelectionMode) {
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
+        if (binding.rvVault.adapter !== vaultConcatAdapter) {
+            binding.rvVault.adapter = vaultConcatAdapter
+        }
+
+        val extraVaultPred = buildVaultChapterExtraPredicate(vaultTag)
+        val unfilteredDirectItems = repository.getDoubtsForVaultFolder(
+            subjectId = subject.id,
+            chapterId = currentFolderId,
+            filter = DoubtFilter.ALL,
+            sortOrder = sessionPrefs.chapterSortOrder
+        )
+        val allDirectItemsMatching = repository.getDoubtsForVaultFolder(
+            subjectId = subject.id,
+            chapterId = currentFolderId,
+            filter = DoubtFilter.ALL,
+            extraPredicate = extraVaultPred,
+            sortOrder = sessionPrefs.chapterSortOrder
+        )
+        val chAll = allDirectItemsMatching.size
+        val chOr = allDirectItemsMatching.count { it.category == DoubtItem.CATEGORY_SKIPPED_OR }
+        val chDoubt = allDirectItemsMatching.count {
+            it.category == DoubtItem.CATEGORY_DOUBT || it.category == DoubtItem.CATEGORY_NOTE
+        }
+        val chSolved = allDirectItemsMatching.count { it.isEffectivelySolved }
+        binding.chipVaultAll.text = if (chAll > 0) "All $chAll" else getString(R.string.filter_all)
+        binding.chipVaultSkipped.text = if (chOr > 0) "OR $chOr" else getString(R.string.filter_skipped_or)
+        binding.chipVaultDoubts.text = if (chDoubt > 0) "Doubts $chDoubt" else getString(R.string.filter_doubts)
+        binding.chipVaultSolved.text = if (chSolved > 0) "Solved $chSolved" else getString(R.string.filter_solved)
+
+        renderVaultInlineTagChips(unfilteredDirectItems, vaultTag)
+
+        val directItems = repository.getDoubtsForVaultFolder(
+            subjectId = subject.id,
+            chapterId = currentFolderId,
+            filter = currentVaultFilter,
+            extraPredicate = extraVaultPred,
+            sortOrder = sessionPrefs.chapterSortOrder
+        )
+
+        val hasActiveItemFilter = currentVaultFilter != DoubtFilter.ALL || !vaultTag.isNullOrBlank() || query.isNotBlank()
+        val folderRows = childFolders.mapNotNull { ch ->
+            val subtreeIds = vaultRepo.getDescendantChapterIds(ch.id, includeSelf = true)
+            val counts = repository.getFolderSubtreeCounts(subtreeIds)
+            val directSubfolders = vaultRepo.getChildChapters(subject.id, ch.id).size
+            if (hasActiveItemFilter) {
+                val nameHit = query.isNotBlank() && ch.name.lowercase().contains(query)
+                val matchingDescendant = repository.getDoubtsForVaultChapterIds(subtreeIds, unsolvedOnly = false)
+                    .any { item ->
+                        val catOk = when (currentVaultFilter) {
+                            DoubtFilter.ALL -> true
+                            DoubtFilter.SKIPPED_OR -> item.category == DoubtItem.CATEGORY_SKIPPED_OR
+                            DoubtFilter.DOUBTS -> item.category == DoubtItem.CATEGORY_DOUBT || item.category == DoubtItem.CATEGORY_NOTE
+                            DoubtFilter.SOLVED -> item.isEffectivelySolved
                         }
-                        if (!nameHit && !chHit && !itemHit) return@mapNotNull null
+                        val extraOk = extraVaultPred == null || extraVaultPred(item)
+                        catOk && extraOk
                     }
-                    VaultAdapter.VaultRow.SubjectRow(
-                        subject = s,
-                        chapterCount = chapters.size,
-                        solvedCount = solved,
-                        totalCount = total
-                    )
+                if (!nameHit && !matchingDescendant) return@mapNotNull null
+            }
+            VaultAdapter.VaultRow.ChapterRow(
+                chapter = ch,
+                accentColorHex = subject.colorHex,
+                subfolderCount = directSubfolders,
+                solvedCount = counts.solvedCount,
+                totalCount = counts.totalCount,
+                orCount = counts.orCount,
+                doubtCount = counts.doubtCount
+            )
+        }
+
+        val levelKey = "folder:${subject.id}:${currentFolderId.orEmpty()}"
+        val hasContent = folderRows.isNotEmpty() || directItems.isNotEmpty()
+        val shouldCascade = lastVaultCascadeLevel != levelKey && hasContent && currentTab == MainTab.VAULT
+        var committedFolder = false
+        var committedItems = false
+        val maybeCascade = {
+            if (committedFolder && committedItems && shouldCascade && lastVaultCascadeLevel != levelKey) {
+                lastVaultCascadeLevel = levelKey
+                MotionTokens.runStaggerCascade(binding.rvVault)
+            }
+        }
+        vaultFolderAdapter.submitList(folderRows) {
+            committedFolder = true
+            maybeCascade()
+        }
+        vaultItemsAdapter.submitFlatItems(directItems) {
+            committedItems = true
+            maybeCascade()
+        }
+
+        binding.rvVault.visibility = if (!hasContent) View.GONE else View.VISIBLE
+        binding.rvVault.alpha = 1f
+        binding.layoutVaultEmpty.visibility = if (!hasContent) View.VISIBLE else View.GONE
+        binding.tvVaultEmptyTitle.text = when {
+            !vaultTag.isNullOrBlank() -> "No items tagged \"$vaultTag\""
+            searchQuery.isNotBlank() -> "No matches for \"$searchQuery\""
+            childFolders.isEmpty() && folderTotal == 0 -> getString(R.string.vault_empty_items_title)
+            else -> "No matching items here"
+        }
+        binding.tvVaultEmptySubtitle.text = when {
+            !vaultTag.isNullOrBlank() -> "Tap the active tag chip above to clear the filter."
+            searchQuery.isNotBlank() -> "Clear search or switch filter chips."
+            else -> getString(R.string.vault_empty_items_subtitle)
+        }
+    }
+
+    private fun renderVaultBreadcrumbs(subject: VaultSubject, chapter: VaultChapter?) {
+        val container = binding.layoutVaultBreadcrumb
+        container.removeAllViews()
+        binding.scrollVaultBreadcrumb.visibility = View.VISIBLE
+        val density = resources.displayMetrics.density
+        val secondaryColor = ContextCompat.getColor(this, R.color.text_secondary)
+        val tertiaryColor = ContextCompat.getColor(this, R.color.text_tertiary)
+        val primaryColor = ContextCompat.getColor(this, R.color.primary)
+        val textPrimary = ContextCompat.getColor(this, R.color.text_primary)
+
+        val addSeparator = {
+            container.addView(
+                TextView(this).apply {
+                    text = " › "
+                    textSize = 11.5f
+                    setTextColor(tertiaryColor)
                 }
-                val shouldCascade = lastVaultCascadeLevel != "subjects" && rows.isNotEmpty() && currentTab == MainTab.VAULT
-                vaultFolderAdapter.submitList(rows) {
-                    if (shouldCascade && lastVaultCascadeLevel != "subjects") {
-                        lastVaultCascadeLevel = "subjects"
-                        MotionTokens.runStaggerCascade(binding.rvVault)
+            )
+        }
+
+        val addCrumb = { label: String, isCurrent: Boolean, onClick: (() -> Unit)? ->
+            val tv = TextView(this).apply {
+                text = label
+                textSize = 11.5f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                maxWidth = (140 * density).toInt()
+                setPadding((4 * density).toInt(), (4 * density).toInt(), (4 * density).toInt(), (4 * density).toInt())
+                if (isCurrent) {
+                    setTextColor(textPrimary)
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                } else {
+                    setTextColor(if (onClick != null) primaryColor else secondaryColor)
+                    if (onClick != null) {
+                        val tvAttr = android.util.TypedValue()
+                        if (theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tvAttr, true)) {
+                            setBackgroundResource(tvAttr.resourceId)
+                        }
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener { onClick() }
                     }
-                }
-                binding.rvVault.visibility = if (rows.isEmpty()) View.GONE else View.VISIBLE
-                binding.rvVault.alpha = 1f
-                binding.layoutVaultEmpty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
-                val loadError = vaultRepo.lastLoadError
-                binding.tvVaultEmptyTitle.text = when {
-                    loadError != null && rows.isEmpty() -> "Could not load Vault data"
-                    query.isNotBlank() -> "No Vault matches for \"$searchQuery\""
-                    else -> getString(R.string.vault_empty_subjects_title)
-                }
-                binding.tvVaultEmptySubtitle.text = when {
-                    loadError != null && rows.isEmpty() -> "Your existing Vault file was kept safe on disk. Restart the app or restore from a JSON backup in Settings."
-                    query.isNotBlank() -> "Try another keyword or clear search."
-                    else -> getString(R.string.vault_empty_subjects_subtitle)
                 }
             }
-            chapter == null -> {
-                // Level 2: Chapters inside Subject
-                binding.layoutVaultHeader.visibility = View.VISIBLE
-                binding.tvVaultHeaderTitle.text = subject.name
-                val (subSolved, subTotal) = repository.getSubjectStats(subject.id)
-                binding.tvVaultHeaderSubtitle.visibility = View.VISIBLE
-                binding.tvVaultHeaderSubtitle.text = "$subSolved/$subTotal solved"
-                binding.btnVaultRevise.visibility = View.GONE
-                binding.btnVaultMore.visibility = View.GONE
-                binding.layoutVaultOverview.visibility = View.GONE
-                binding.layoutVaultFiltersRow.visibility = View.GONE
-                binding.layoutVaultActiveTag.visibility = View.GONE
-                binding.fabVaultAdd.text = "New Chapter"
-                if (currentTab == MainTab.VAULT && !isSelectionMode) {
-                    binding.fabVaultAdd.visibility = View.VISIBLE
-                }
-                if (binding.rvVault.adapter !== vaultFolderAdapter) {
-                    binding.rvVault.adapter = vaultFolderAdapter
-                }
+            container.addView(tv)
+        }
 
-                val chapters = vaultRepo.getChapters(subject.id)
-                val rows = chapters.mapNotNull { ch ->
-                    val chItems = repository.getDoubtsForVaultChapter(ch.id, DoubtFilter.ALL)
-                    if (query.isNotBlank()) {
-                        val nameHit = ch.name.lowercase().contains(query)
-                        val itemHit = chItems.any { matchesSearch(it, searchQuery) }
-                        if (!nameHit && !itemHit) return@mapNotNull null
-                    }
-                    VaultAdapter.VaultRow.ChapterRow(
-                        chapter = ch,
-                        accentColorHex = subject.colorHex,
-                        solvedCount = chItems.count { it.isEffectivelySolved },
-                        totalCount = chItems.size,
-                        orCount = chItems.count { it.category == DoubtItem.CATEGORY_SKIPPED_OR },
-                        doubtCount = chItems.count { it.category == DoubtItem.CATEGORY_DOUBT }
-                    )
-                }
-                val levelKey = "chapters:${subject.id}"
-                val shouldCascade = lastVaultCascadeLevel != levelKey && rows.isNotEmpty() && currentTab == MainTab.VAULT
-                vaultFolderAdapter.submitList(rows) {
-                    if (shouldCascade && lastVaultCascadeLevel != levelKey) {
-                        lastVaultCascadeLevel = levelKey
-                        MotionTokens.runStaggerCascade(binding.rvVault)
-                    }
-                }
-                binding.rvVault.visibility = if (rows.isEmpty()) View.GONE else View.VISIBLE
-                binding.rvVault.alpha = 1f
-                binding.layoutVaultEmpty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
-                binding.tvVaultEmptyTitle.text = if (query.isNotBlank()) {
-                    "No chapters matching \"$searchQuery\""
-                } else {
-                    getString(R.string.vault_empty_chapters_title)
-                }
-                binding.tvVaultEmptySubtitle.text = if (query.isNotBlank()) {
-                    "Try another keyword or clear search."
-                } else {
-                    getString(R.string.vault_empty_chapters_subtitle)
+        addCrumb("Vault", false) {
+            collapseSpeedDial(animate = false)
+            selectedVaultSubjectId = null
+            selectedVaultChapterId = null
+            currentVaultFilter = DoubtFilter.ALL
+            selectedVaultTagFilter = null
+            binding.chipGroupVaultFilter.check(R.id.chipVaultAll)
+            refreshVaultView()
+        }
+        addSeparator()
+        val ancestors = vaultRepo.getChapterAncestors(chapter?.id)
+        addCrumb(subject.name, ancestors.isEmpty()) {
+            collapseSpeedDial(animate = false)
+            selectedVaultChapterId = null
+            currentVaultFilter = DoubtFilter.ALL
+            selectedVaultTagFilter = null
+            binding.chipGroupVaultFilter.check(R.id.chipVaultAll)
+            refreshVaultView()
+        }
+        ancestors.forEachIndexed { idx, anc ->
+            addSeparator()
+            val isCurrent = idx == ancestors.lastIndex
+            if (isCurrent) {
+                addCrumb(anc.name, true, null)
+            } else {
+                addCrumb(anc.name, false) {
+                    collapseSpeedDial(animate = false)
+                    selectedVaultChapterId = anc.id
+                    currentVaultFilter = DoubtFilter.ALL
+                    selectedVaultTagFilter = null
+                    binding.chipGroupVaultFilter.check(R.id.chipVaultAll)
+                    refreshVaultView()
                 }
             }
-            else -> {
-                // Level 3: Items inside Chapter (360dp-friendly: Back + Title + Revise + ⋮)
-                binding.layoutVaultHeader.visibility = View.VISIBLE
-                binding.tvVaultHeaderTitle.text = chapter.name
-                binding.tvVaultHeaderSubtitle.visibility = View.VISIBLE
-                binding.tvVaultHeaderSubtitle.text = subject.name
-                binding.btnVaultRevise.visibility = View.VISIBLE
-                binding.btnVaultMore.visibility = View.VISIBLE
-                binding.layoutVaultOverview.visibility = View.GONE
-                binding.layoutVaultFiltersRow.visibility = View.VISIBLE
-                val vaultTag = selectedVaultTagFilter
-                updateTagFilterUi(
-                    button = binding.btnVaultTagFilter,
-                    activeContainer = binding.layoutVaultActiveTag,
-                    activeChip = binding.chipVaultActiveTag,
-                    activeTag = vaultTag
-                )
-                binding.fabVaultAdd.text = "Add"
-                binding.fabVaultAdd.visibility = if (currentTab == MainTab.VAULT && !isSelectionMode) {
-                    View.VISIBLE
+        }
+        binding.scrollVaultBreadcrumb.post {
+            binding.scrollVaultBreadcrumb.fullScroll(View.FOCUS_RIGHT)
+        }
+    }
+
+    private fun renderVaultInlineTagChips(
+        folderItems: List<DoubtItem>,
+        activeTag: String?
+    ) {
+        val countsByKey = linkedMapOf<String, Pair<String, Int>>()
+        for (item in folderItems) {
+            for (tag in item.tags) {
+                val clean = DoubtItem.normalizeTag(tag)
+                if (clean.isEmpty()) continue
+                val key = clean.lowercase()
+                val existing = countsByKey[key]
+                countsByKey[key] = if (existing == null) {
+                    clean to 1
                 } else {
-                    View.GONE
-                }
-                if (binding.rvVault.adapter !== vaultItemsAdapter) {
-                    binding.rvVault.adapter = vaultItemsAdapter
-                }
-
-                val extraVaultPred = buildVaultChapterExtraPredicate(vaultTag)
-                val unfilteredChapterCount = repository.getDoubtsForVaultChapter(
-                    chapterId = chapter.id,
-                    filter = DoubtFilter.ALL
-                ).size
-                val allChapterItems = repository.getDoubtsForVaultChapter(
-                    chapterId = chapter.id,
-                    filter = DoubtFilter.ALL,
-                    extraPredicate = extraVaultPred,
-                    sortOrder = sessionPrefs.chapterSortOrder
-                )
-                val chAll = allChapterItems.size
-                val chOr = allChapterItems.count { it.category == DoubtItem.CATEGORY_SKIPPED_OR }
-                val chDoubt = allChapterItems.count {
-                    it.category == DoubtItem.CATEGORY_DOUBT || it.category == DoubtItem.CATEGORY_NOTE
-                }
-                val chSolved = allChapterItems.count { it.isEffectivelySolved }
-                binding.chipVaultAll.text = if (chAll > 0) "All $chAll" else getString(R.string.filter_all)
-                binding.chipVaultSkipped.text = if (chOr > 0) "OR $chOr" else getString(R.string.filter_skipped_or)
-                binding.chipVaultDoubts.text = if (chDoubt > 0) "Doubts $chDoubt" else getString(R.string.filter_doubts)
-                binding.chipVaultSolved.text = if (chSolved > 0) "Solved $chSolved" else getString(R.string.filter_solved)
-                binding.btnVaultRevise.alpha = if (unfilteredChapterCount > 0) 1f else 0.4f
-                binding.btnVaultRevise.isEnabled = unfilteredChapterCount > 0
-
-                val items = repository.getDoubtsForVaultChapter(
-                    chapterId = chapter.id,
-                    filter = currentVaultFilter,
-                    extraPredicate = extraVaultPred,
-                    sortOrder = sessionPrefs.chapterSortOrder
-                )
-                val levelKey = "items:${chapter.id}"
-                val shouldCascade = lastVaultCascadeLevel != levelKey && items.isNotEmpty() && currentTab == MainTab.VAULT
-                vaultItemsAdapter.submitFlatItems(items) {
-                    if (shouldCascade && lastVaultCascadeLevel != levelKey) {
-                        lastVaultCascadeLevel = levelKey
-                        MotionTokens.runStaggerCascade(binding.rvVault)
-                    }
-                }
-                binding.rvVault.visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
-                binding.rvVault.alpha = 1f
-                binding.layoutVaultEmpty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
-                binding.tvVaultEmptyTitle.text = when {
-                    !vaultTag.isNullOrBlank() -> "No items tagged \"$vaultTag\""
-                    searchQuery.isNotBlank() -> "No matches for \"$searchQuery\""
-                    else -> getString(R.string.vault_empty_items_title)
-                }
-                binding.tvVaultEmptySubtitle.text = when {
-                    !vaultTag.isNullOrBlank() -> "Tap the active tag chip above to clear the filter."
-                    searchQuery.isNotBlank() -> "Clear search or switch filter chips."
-                    else -> getString(R.string.vault_empty_items_subtitle)
+                    existing.first to (existing.second + 1)
                 }
             }
+        }
+        val group = binding.chipGroupVaultTags
+        group.removeAllViews()
+        if (countsByKey.isEmpty()) {
+            binding.scrollVaultTagChips.visibility = View.GONE
+            return
+        }
+        binding.scrollVaultTagChips.visibility = View.VISIBLE
+        val sortedTags = countsByKey.values.sortedWith(
+            compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first.lowercase() }
+        )
+        for ((tagName, count) in sortedTags) {
+            val isSelected = !activeTag.isNullOrBlank() && activeTag.equals(tagName, ignoreCase = true)
+            val chip = Chip(this).apply {
+                text = "$tagName $count"
+                textSize = 11.5f
+                isCheckable = true
+                isChecked = isSelected
+                setChipBackgroundColorResource(R.color.chip_filter_bg)
+                chipStrokeWidth = 0f
+                setTextColor(ContextCompat.getColorStateList(this@MainActivity, R.color.chip_filter_text))
+                setOnClickListener {
+                    MotionTokens.popView(this, 0.91f)
+                    selectedVaultTagFilter = if (isSelected) null else tagName
+                    refreshVaultView()
+                }
+            }
+            group.addView(chip)
         }
     }
 
@@ -2385,9 +2850,9 @@ class MainActivity : AppCompatActivity() {
         launchImagePicker()
     }
 
-    private fun launchImagePickerForVaultChapter(
+    private fun launchImagePickerForVaultFolder(
         subjectId: String,
-        chapterId: String,
+        chapterId: String?,
         subjectName: String
     ) {
         pendingImageTarget = PendingImageTarget.VaultTarget(
@@ -2407,9 +2872,10 @@ class MainActivity : AppCompatActivity() {
             try {
                 val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
                     type = "image/*"
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                     addCategory(Intent.CATEGORY_OPENABLE)
                 }
-                legacyPickImageLauncher.launch(Intent.createChooser(intent, "Pick image"))
+                legacyPickImageLauncher.launch(Intent.createChooser(intent, "Pick image(s)"))
             } catch (_: Exception) {
                 pendingImageTarget = null
                 Toast.makeText(this, "No image picker available on this device", Toast.LENGTH_SHORT).show()
@@ -2417,7 +2883,54 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun importImageFromUri(uri: Uri, target: PendingImageTarget) {
+    private fun handlePickedImageUris(uris: List<Uri>, target: PendingImageTarget) {
+        if (uris.isEmpty()) return
+        if (uris.size == 1) {
+            importSingleImageFromUri(uris.first(), target)
+            return
+        }
+        // Multiple images: show tags + destination confirmation only (no doubt text / note field).
+        val initialVaultSub = if (target is PendingImageTarget.VaultTarget) {
+            vaultRepo.getSubjectById(target.subjectId)
+        } else {
+            null
+        }
+        val initialVaultCh = if (target is PendingImageTarget.VaultTarget) {
+            vaultRepo.getChapterById(target.chapterId)
+        } else {
+            null
+        }
+        val destLabel = when (target) {
+            is PendingImageTarget.VaultTarget ->
+                vaultRepo.formatBreadcrumbPath(target.subjectId, target.chapterId)
+                    .ifBlank { target.subjectName }
+            is PendingImageTarget.SessionTarget ->
+                target.sessionLabel.ifBlank { "Quick Captures" }
+        }
+        VaultDialogs.showMultiImageImportDialog(
+            context = this,
+            vaultRepo = vaultRepo,
+            doubtRepo = repository,
+            imageCount = uris.size,
+            initialDestinationLabel = destLabel,
+            allowChangeVaultFolder = target is PendingImageTarget.VaultTarget && initialVaultSub != null,
+            initialVaultSubject = initialVaultSub,
+            initialVaultChapter = initialVaultCh
+        ) { selectedTags, chosenSub, chosenCh ->
+            val finalTarget = if (target is PendingImageTarget.VaultTarget && chosenSub != null) {
+                PendingImageTarget.VaultTarget(
+                    subjectId = chosenSub.id,
+                    chapterId = chosenCh?.id,
+                    subjectName = chosenSub.name
+                )
+            } else {
+                target
+            }
+            importMultipleImagesFromUris(uris, finalTarget, selectedTags)
+        }
+    }
+
+    private fun importSingleImageFromUri(uri: Uri, target: PendingImageTarget) {
         if (imageImportExecutor.isShutdown) return
         Toast.makeText(this, "Importing image…", Toast.LENGTH_SHORT).show()
         try {
@@ -2458,7 +2971,12 @@ class MainActivity : AppCompatActivity() {
                 }
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
-                        val dest = if (target is PendingImageTarget.VaultTarget) "Vault chapter" else "session"
+                        val dest = if (target is PendingImageTarget.VaultTarget) {
+                            vaultRepo.formatBreadcrumbPath(target.subjectId, target.chapterId)
+                                .ifBlank { "Vault folder" }
+                        } else {
+                            "session"
+                        }
                         Toast.makeText(this, "Added image to $dest", Toast.LENGTH_SHORT).show()
                         DoubtEditorDialogs.showEditDialog(this, repository, dialogThumbExecutor, added.item, focusDoubtNote = false) {
                             DoubtShareHelper.shareDoubt(this, it)
@@ -2470,69 +2988,309 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun importMultipleImagesFromUris(
+        uris: List<Uri>,
+        target: PendingImageTarget,
+        tags: List<String>
+    ) {
+        if (imageImportExecutor.isShutdown || uris.isEmpty()) return
+        Toast.makeText(this, "Importing ${uris.size} images…", Toast.LENGTH_SHORT).show()
+        try {
+            imageImportExecutor.execute {
+                val existingHashesBySize = collectExistingImageHashesBySize(target)
+                val destDir = repository.capturesDir()
+                val savedPaths = mutableListOf<String>()
+                var skippedDuplicates = 0
+                var failedCount = 0
+
+                for (uri in uris) {
+                    val tempFile = copyAndCompressImageToTemp(uri, destDir)
+                    if (tempFile == null) {
+                        failedCount++
+                        continue
+                    }
+                    val size = tempFile.length()
+                    if (size <= 0L) {
+                        tempFile.delete()
+                        failedCount++
+                        continue
+                    }
+                    val hash = computeFileSha256(tempFile)
+                    val knownHashes = existingHashesBySize.getOrPut(size) { mutableSetOf() }
+                    if (hash != null && !knownHashes.add(hash)) {
+                        tempFile.delete()
+                        skippedDuplicates++
+                        continue
+                    }
+                    val finalFile = File(
+                        destDir,
+                        "import_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.jpg"
+                    )
+                    val renamed = tempFile.renameTo(finalFile) || run {
+                        try {
+                            tempFile.copyTo(finalFile, overwrite = true)
+                            tempFile.delete()
+                            true
+                        } catch (_: Exception) {
+                            tempFile.delete()
+                            false
+                        }
+                    }
+                    if (!renamed || !finalFile.exists() || finalFile.length() <= 0L) {
+                        failedCount++
+                        continue
+                    }
+                    savedPaths.add(finalFile.absolutePath)
+                }
+
+                if (savedPaths.isNotEmpty()) {
+                    when (target) {
+                        is PendingImageTarget.SessionTarget -> repository.addSessionImagesBatch(
+                            imagePaths = savedPaths,
+                            category = DoubtItem.CATEGORY_DOUBT,
+                            tags = tags,
+                            targetDateIso = target.dateIso,
+                            targetSessionId = target.sessionId,
+                            targetSessionLabel = target.sessionLabel,
+                            targetStartMillis = target.startMillis,
+                            targetEndMillis = target.endMillis
+                        )
+                        is PendingImageTarget.VaultTarget -> repository.addVaultImagesBatch(
+                            imagePaths = savedPaths,
+                            subjectId = target.subjectId,
+                            chapterId = target.chapterId,
+                            subjectName = target.subjectName,
+                            category = DoubtItem.CATEGORY_DOUBT,
+                            tags = tags
+                        )
+                    }
+                }
+
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    val destName = when (target) {
+                        is PendingImageTarget.VaultTarget -> {
+                            vaultRepo.getChapterById(target.chapterId)?.name
+                                ?: vaultRepo.getSubjectById(target.subjectId)?.name
+                                ?: "folder"
+                        }
+                        is PendingImageTarget.SessionTarget ->
+                            target.sessionLabel.ifBlank { "session" }
+                    }
+                    val summary = buildString {
+                        if (savedPaths.isNotEmpty()) {
+                            val word = if (savedPaths.size == 1) "image" else "images"
+                            append("Imported ${savedPaths.size} $word to $destName")
+                            if (tags.isNotEmpty()) {
+                                append(" • ${tags.joinToString(", ")}")
+                            }
+                        } else {
+                            append("No new images imported")
+                        }
+                        if (skippedDuplicates > 0) {
+                            append(" ($skippedDuplicates duplicate${if (skippedDuplicates == 1) "" else "s"} skipped)")
+                        }
+                        if (failedCount > 0) {
+                            append(" • $failedCount failed")
+                        }
+                    }
+                    Toast.makeText(this, summary, Toast.LENGTH_LONG).show()
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+        }
+    }
+
+    private fun collectExistingImageHashesBySize(target: PendingImageTarget): MutableMap<Long, MutableSet<String>> {
+        val existingItems = when (target) {
+            is PendingImageTarget.VaultTarget -> repository.getDoubtsForVaultFolder(
+                subjectId = target.subjectId,
+                chapterId = target.chapterId,
+                filter = DoubtFilter.ALL
+            )
+            is PendingImageTarget.SessionTarget -> repository.getDoubtsBySession(
+                dateIso = target.dateIso,
+                sessionId = target.sessionId
+            )
+        }
+        val map = mutableMapOf<Long, MutableSet<String>>()
+        for (item in existingItems) {
+            val path = item.imagePath?.takeIf { it.isNotBlank() } ?: continue
+            val file = File(path)
+            if (!file.exists() || !file.isFile) continue
+            val len = file.length()
+            if (len <= 0L) continue
+            val hash = computeFileSha256(file) ?: continue
+            map.getOrPut(len) { mutableSetOf() }.add(hash)
+        }
+        return map
+    }
+
+    private fun computeFileSha256(file: File): String? {
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            FileInputStream(file).use { input ->
+                val buf = ByteArray(8192)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read < 0) break
+                    digest.update(buf, 0, read)
+                }
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun copyAndCompressImage(uri: Uri): String? {
         val destDir = repository.capturesDir()
-        val finalFile = File(destDir, "import_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.jpg")
-        val tmpFile = File(destDir, "${finalFile.name}.tmp")
+        val tmpFile = copyAndCompressImageToTemp(uri, destDir) ?: return null
+        val finalFile = File(
+            destDir,
+            "import_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.jpg"
+        )
         return try {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, bounds)
-            } ?: return null
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-            var sample = 1
-            while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > MAX_IMPORT_DIM_PX) {
-                sample *= 2
-            }
-
-            val exifOrientation = try {
-                contentResolver.openInputStream(uri)?.use { stream ->
-                    ExifInterface(stream).getAttributeInt(
-                        ExifInterface.TAG_ORIENTATION,
-                        ExifInterface.ORIENTATION_NORMAL
-                    )
-                } ?: ExifInterface.ORIENTATION_NORMAL
-            } catch (_: Exception) {
-                ExifInterface.ORIENTATION_NORMAL
-            }
-
-            var bitmap: Bitmap? = null
-            for (attempt in 0..2) {
-                try {
-                    val opts = BitmapFactory.Options().apply {
-                        inSampleSize = sample
-                        inPreferredConfig = if (attempt == 0) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
-                    }
-                    bitmap = contentResolver.openInputStream(uri)?.use { stream ->
-                        BitmapFactory.decodeStream(stream, null, opts)
-                    }
-                    if (bitmap != null) break
-                } catch (_: OutOfMemoryError) {
-                    sample *= 2
-                }
-            }
-            val rawDecoded = bitmap ?: return null
-            val decoded = applyExifOrientation(rawDecoded, exifOrientation)
-            try {
-                FileOutputStream(tmpFile).use { out ->
-                    if (!decoded.compress(Bitmap.CompressFormat.JPEG, IMPORT_JPEG_QUALITY, out)) {
-                        return null
-                    }
-                }
-            } finally {
-                if (!decoded.isRecycled) decoded.recycle()
-                if (rawDecoded !== decoded && !rawDecoded.isRecycled) rawDecoded.recycle()
-            }
             if (!tmpFile.renameTo(finalFile)) {
                 tmpFile.copyTo(finalFile, overwrite = true)
                 tmpFile.delete()
             }
-            finalFile.absolutePath
+            if (finalFile.exists() && finalFile.length() > 0L) finalFile.absolutePath else null
         } catch (_: Exception) {
             if (tmpFile.exists()) tmpFile.delete()
             null
         }
+    }
+
+    private fun copyAndCompressImageToTemp(uri: Uri, destDir: File): File? {
+        val tmpFile = File(destDir, "tmp_import_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.jpg.tmp")
+        var rawRef: Bitmap? = null
+        var preparedRef: Bitmap? = null
+        return try {
+            val decoded = decodeGalleryBitmapWithImageDecoder(uri)
+                ?: decodeGalleryBitmapWithFactory(uri)
+                ?: return null
+            rawRef = decoded
+            if (decoded.width <= 0 || decoded.height <= 0) return null
+
+            val ready = prepareBitmapForJpeg(decoded)
+            rawRef = null // ownership transferred or recycled inside prepareBitmapForJpeg
+            preparedRef = ready
+            FileOutputStream(tmpFile).use { out ->
+                if (!ready.compress(Bitmap.CompressFormat.JPEG, IMPORT_JPEG_QUALITY, out)) {
+                    tmpFile.delete()
+                    return null
+                }
+                out.flush()
+            }
+            if (!tmpFile.exists() || tmpFile.length() <= 0L) {
+                tmpFile.delete()
+                return null
+            }
+            tmpFile
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to import gallery image: $uri", t)
+            if (tmpFile.exists()) tmpFile.delete()
+            null
+        } finally {
+            preparedRef?.let { if (!it.isRecycled) it.recycle() }
+            rawRef?.let { if (!it.isRecycled) it.recycle() }
+        }
+    }
+
+    private fun decodeGalleryBitmapWithImageDecoder(uri: Uri): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        return try {
+            val source = ImageDecoder.createSource(contentResolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+                val srcW = info.size.width
+                val srcH = info.size.height
+                val maxSide = maxOf(srcW, srcH)
+                if (maxSide > MAX_IMPORT_DIM_PX && srcW > 0 && srcH > 0) {
+                    val scale = MAX_IMPORT_DIM_PX.toFloat() / maxSide.toFloat()
+                    val dstW = (srcW * scale).toInt().coerceAtLeast(1)
+                    val dstH = (srcH * scale).toInt().coerceAtLeast(1)
+                    decoder.setTargetSize(dstW, dstH)
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "ImageDecoder failed, falling back to BitmapFactory for $uri", t)
+            null
+        }
+    }
+
+    private fun decodeGalleryBitmapWithFactory(uri: Uri): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        } ?: return null
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sample = 1
+        while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > MAX_IMPORT_DIM_PX) {
+            sample *= 2
+        }
+
+        val exifOrientation = try {
+            contentResolver.openInputStream(uri)?.use { stream ->
+                ExifInterface(stream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        } catch (_: Exception) {
+            ExifInterface.ORIENTATION_NORMAL
+        }
+
+        var bitmap: Bitmap? = null
+        for (attempt in 0..2) {
+            try {
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                bitmap = contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, opts)
+                }
+                if (bitmap != null) break
+            } catch (_: OutOfMemoryError) {
+                sample *= 2
+            }
+        }
+        val rawDecoded = bitmap ?: return null
+        return applyExifOrientation(rawDecoded, exifOrientation)
+    }
+
+    /**
+     * Ensures the bitmap is a software ARGB_8888 bitmap with any alpha flattened onto white
+     * so JPEG encoding never turns transparent PNGs or wide-gamut/hardware bitmaps black.
+     */
+    private fun prepareBitmapForJpeg(source: Bitmap): Bitmap {
+        val isHardware = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            source.config == Bitmap.Config.HARDWARE
+        val software = if (!isHardware && source.config == Bitmap.Config.ARGB_8888) {
+            source
+        } else {
+            val copied = source.copy(Bitmap.Config.ARGB_8888, false)
+            if (copied != null) {
+                if (copied !== source && !source.isRecycled) source.recycle()
+                copied
+            } else {
+                val canvasCopy = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+                Canvas(canvasCopy).drawBitmap(source, 0f, 0f, null)
+                if (!source.isRecycled) source.recycle()
+                canvasCopy
+            }
+        }
+        if (!software.hasAlpha()) return software
+        val opaque = Bitmap.createBitmap(software.width, software.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(opaque)
+        canvas.drawColor(Color.WHITE)
+        canvas.drawBitmap(software, 0f, 0f, null)
+        if (!software.isRecycled) software.recycle()
+        return opaque
     }
 
     private fun applyExifOrientation(source: Bitmap, orientation: Int): Bitmap {
@@ -2567,6 +3325,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun enterSelectionMode(initialIds: Set<String>, scopeSessionKey: String?) {
+        collapseSpeedDial(animate = false)
         isSelectionMode = true
         selectionScopeSessionKey = scopeSessionKey
         selectedIds.clear()
@@ -2603,14 +3362,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun selectAllInScope() {
         val idsInScope: List<String> = when {
-            currentTab == MainTab.VAULT && selectedVaultChapterId != null -> {
-                val chId = selectedVaultChapterId ?: return
+            currentTab == MainTab.VAULT && selectedVaultSubjectId != null -> {
+                val subId = selectedVaultSubjectId ?: return
                 val extraPred: ((DoubtItem) -> Boolean)? =
                     if (searchQuery.isNotBlank() || !selectedVaultTagFilter.isNullOrBlank()) {
                         { item -> matchesSearch(item, searchQuery) && matchesTagFilter(item, selectedVaultTagFilter) }
                     } else null
-                repository.getDoubtsForVaultChapter(
-                    chapterId = chId,
+                repository.getDoubtsForVaultFolder(
+                    subjectId = subId,
+                    chapterId = selectedVaultChapterId,
                     filter = currentVaultFilter,
                     extraPredicate = extraPred,
                     sortOrder = sessionPrefs.chapterSortOrder
@@ -2674,11 +3434,11 @@ class MainActivity : AppCompatActivity() {
         )
         lastSelectionCountDisplay = count
 
-        val inVaultChapter = currentTab == MainTab.VAULT && selectedVaultChapterId != null
-        binding.btnBulkUnvault.visibility = if (inVaultChapter) View.VISIBLE else View.GONE
+        val inVaultFolder = currentTab == MainTab.VAULT && selectedVaultSubjectId != null
+        binding.btnBulkUnvault.visibility = if (inVaultFolder) View.VISIBLE else View.GONE
 
         val scopedLabel = when {
-            inVaultChapter -> "All in Chapter"
+            inVaultFolder -> "All in Folder"
             selectionScopeSessionKey != null -> "All in Session"
             else -> "Select All"
         }
@@ -3038,6 +3798,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val TAG = "MainActivity"
         const val EXTRA_REQUEST_PROJECTION = "extra_request_projection"
         const val EXTRA_VAULT_ITEM_ID = "extra_vault_item_id"
 

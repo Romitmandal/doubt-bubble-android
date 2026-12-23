@@ -82,8 +82,11 @@ class ReviseActivity : AppCompatActivity() {
 
         val loaded = when {
             reviseAllVaulted -> repository.getAllUnsolvedVaultedDoubts()
-            !chapterId.isNullOrBlank() -> repository.getDoubtsForVaultChapter(chapterId)
-                .let { list -> if (unsolvedOnly) list.filter { !it.isEffectivelySolved } else list }
+            !chapterId.isNullOrBlank() -> {
+                val subtreeIds = vaultRepo.getDescendantChapterIds(chapterId, includeSelf = true)
+                    .ifEmpty { setOf(chapterId) }
+                repository.getDoubtsForVaultChapterIds(subtreeIds, unsolvedOnly)
+            }
             !subjectId.isNullOrBlank() -> repository.getDoubtsForVaultSubject(subjectId, unsolvedOnly)
             else -> emptyList()
         }
@@ -361,10 +364,8 @@ class ReviseActivity : AppCompatActivity() {
         binding.tvReviseQuestionTitle.text = label
 
         val originParts = mutableListOf<String>()
-        val subName = vaultRepo.getSubjectById(current.vaultSubjectId)?.name
-        val chName = vaultRepo.getChapterById(current.vaultChapterId)?.name
-        if (!subName.isNullOrBlank()) originParts.add(subName)
-        if (!chName.isNullOrBlank()) originParts.add(chName)
+        val breadcrumb = vaultRepo.formatBreadcrumbPath(current.vaultSubjectId, current.vaultChapterId)
+        if (breadcrumb.isNotBlank()) originParts.add(breadcrumb)
         if (current.sessionLabel.isNotBlank()) originParts.add(current.sessionLabel)
         binding.tvReviseOrigin.text = originParts.joinToString(" • ").ifBlank { current.dateIso }
 

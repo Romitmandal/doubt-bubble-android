@@ -3,6 +3,8 @@ package com.romit.doubtbubble.service
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -13,6 +15,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.DisplayMetrics
+import android.util.Log
 import android.view.WindowManager
 import com.romit.doubtbubble.data.DoubtRepository
 import com.romit.doubtbubble.model.DoubtItem
@@ -82,7 +85,7 @@ class ScreenCaptureHelper(
             projection.registerCallback(callback, mainHandler)
 
             val (w, h, dpi) = queryDisplaySize()
-            val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+            val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, MAX_IMAGE_READER_BUFFERS)
             val display = projection.createVirtualDisplay(
                 VIRTUAL_DISPLAY_NAME,
                 w,
@@ -117,7 +120,7 @@ class ScreenCaptureHelper(
 
         val oldReader = imageReader
         try {
-            val newReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+            val newReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, MAX_IMAGE_READER_BUFFERS)
             display.resize(w, h, dpi)
             display.setSurface(newReader.surface)
             imageReader = newReader
@@ -185,6 +188,7 @@ class ScreenCaptureHelper(
         }
 
         val deadlineMs = System.currentTimeMillis() + HIDE_DELAY_MS + MAX_WAIT_MS
+        var sawOnlyBlankFrames = false
 
         val attemptAcquire = object : Runnable {
             override fun run() {
@@ -195,11 +199,26 @@ class ScreenCaptureHelper(
                 }
 
                 var oomOccurred = false
+                var acquiredFrame = false
+                var frameWasBlank = false
                 val bitmap = try {
                     val image = activeReader.acquireLatestImage()
                     if (image != null) {
+                        acquiredFrame = true
                         try {
-                            imageToBitmap(image)
+                            val raw = imageToBitmap(image)
+                            if (raw != null) {
+                                val software = ensureSoftwareArgb8888(raw)
+                                if (isFrameBlankOrBlack(software)) {
+                                    frameWasBlank = true
+                                    if (!software.isRecycled) software.recycle()
+                                    null
+                                } else {
+                                    software
+                                }
+                            } else {
+                                null
+                            }
                         } finally {
                             image.close()
                         }
@@ -209,8 +228,13 @@ class ScreenCaptureHelper(
                 } catch (_: OutOfMemoryError) {
                     oomOccurred = true
                     null
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Frame acquisition failed", t)
                     null
+                }
+
+                if (acquiredFrame && frameWasBlank) {
+                    sawOnlyBlankFrames = true
                 }
 
                 when {
@@ -218,12 +242,19 @@ class ScreenCaptureHelper(
                         deliver(CaptureResult.Error("Not enough memory for screenshot"))
                     }
                     bitmap != null -> {
-                        // Restore bubble right away once pixels are safely copied
+                        // Restore bubble right away once valid pixels are safely copied
                         restoreUi()
                         saveBitmapAsync(bitmap, categoryTag, filePrefix, sequenceNumber, deliver)
                     }
                     System.currentTimeMillis() < deadlineMs -> {
                         mainHandler.postDelayed(this, RETRY_INTERVAL_MS)
+                    }
+                    sawOnlyBlankFrames -> {
+                        deliver(
+                            CaptureResult.Error(
+                                "Cannot capture black or protected screen (FLAG_SECURE). Retry or import an image instead."
+                            )
+                        )
                     }
                     else -> {
                         deliver(CaptureResult.Error("No screen frame received — try again"))
@@ -242,7 +273,7 @@ class ScreenCaptureHelper(
         val rowStride = plane.rowStride
         val width = image.width
         val height = image.height
-        if (width <= 0 || height <= 0 || pixelStride <= 0) return null
+        if (width <= 0 || height <= 0 || pixelStride <= 0 || rowStride <= 0) return null
 
         buffer.rewind()
         val rowBytes = width * pixelStride
@@ -258,34 +289,104 @@ class ScreenCaptureHelper(
             val fullBitmap = Bitmap.createBitmap(rawWidth, height, Bitmap.Config.ARGB_8888)
             fullBitmap.copyPixelsFromBuffer(buffer)
             if (rawWidth != width) {
-                try {
-                    Bitmap.createBitmap(fullBitmap, 0, 0, width, height)
-                } finally {
+                val cropped = Bitmap.createBitmap(fullBitmap, 0, 0, width, height)
+                if (cropped !== fullBitmap && !fullBitmap.isRecycled) {
                     fullBitmap.recycle()
                 }
+                cropped
             } else {
                 fullBitmap
             }
-        } else {
-            // Safe row-by-row copy for hardware buffers with tight last row or irregular stride
+        } else if (pixelStride == 4) {
+            // Safe row-by-row copy for hardware buffers with tight last row or unaligned rowStride
             val packed = ByteArray(width * height * 4)
-            val rowScratch = ByteArray(minOf(rowStride, buffer.remaining().coerceAtLeast(0)))
+            val rowLen = width * 4
+            val limit = buffer.limit()
             for (y in 0 until height) {
-                val srcPos = y * rowStride
-                if (srcPos >= buffer.limit()) break
-                buffer.position(srcPos)
-                val toRead = minOf(rowBytes, buffer.remaining())
+                val srcPosLong = y.toLong() * rowStride.toLong()
+                if (srcPosLong >= limit.toLong()) break
+                buffer.position(srcPosLong.toInt())
+                val toRead = minOf(rowLen, buffer.remaining())
                 if (toRead > 0) {
-                    buffer.get(rowScratch, 0, minOf(toRead, rowScratch.size))
-                    val destPos = y * width * 4
-                    val copyLen = minOf(width * 4, toRead, rowScratch.size)
-                    System.arraycopy(rowScratch, 0, packed, destPos, copyLen)
+                    buffer.get(packed, y * rowLen, toRead)
+                }
+            }
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(packed))
+            bitmap
+        } else {
+            // General fallback for non-4-byte pixel stride buffers
+            val packed = ByteArray(width * height * 4)
+            val limit = buffer.limit()
+            for (y in 0 until height) {
+                val rowStart = y.toLong() * rowStride.toLong()
+                if (rowStart >= limit.toLong()) break
+                for (x in 0 until width) {
+                    val pxPos = rowStart + x.toLong() * pixelStride.toLong()
+                    if (pxPos + 3L >= limit.toLong()) break
+                    val i = pxPos.toInt()
+                    val dst = (y * width + x) * 4
+                    packed[dst] = buffer.get(i)
+                    packed[dst + 1] = buffer.get(i + 1)
+                    packed[dst + 2] = buffer.get(i + 2)
+                    packed[dst + 3] = buffer.get(i + 3)
                 }
             }
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(packed))
             bitmap
         }
+    }
+
+    private fun ensureSoftwareArgb8888(source: Bitmap): Bitmap {
+        val isHardware = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            source.config == Bitmap.Config.HARDWARE
+        if (!isHardware && source.config == Bitmap.Config.ARGB_8888) {
+            return source
+        }
+        val copy = source.copy(Bitmap.Config.ARGB_8888, false)
+        if (copy != null) {
+            if (copy !== source && !source.isRecycled) source.recycle()
+            return copy
+        }
+        val fallback = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+        Canvas(fallback).drawBitmap(source, 0f, 0f, null)
+        if (!source.isRecycled) source.recycle()
+        return fallback
+    }
+
+    /**
+     * Checks 24 evenly spaced full scanlines across the main content region (12%..88% height)
+     * to catch uninitialized all-zero buffers and FLAG_SECURE pure-black frames without
+     * rejecting genuine dark-mode content that contains text, formulas, or icons.
+     */
+    private fun isFrameBlankOrBlack(bitmap: Bitmap): Boolean {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0 || bitmap.isRecycled) return true
+        val startY = (h * 0.12f).toInt().coerceIn(0, h - 1)
+        val endY = (h * 0.88f).toInt().coerceIn(startY, h - 1)
+        val span = (endY - startY).coerceAtLeast(1)
+        val sampleRows = minOf(24, span + 1)
+        val rowPixels = IntArray(w)
+        var anyOpaqueNonBlack = false
+        for (i in 0 until sampleRows) {
+            val y = if (sampleRows == 1) startY else startY + (span * i) / (sampleRows - 1)
+            bitmap.getPixels(rowPixels, 0, w, 0, y, w, 1)
+            for (pixel in rowPixels) {
+                val a = (pixel ushr 24) and 0xFF
+                if (a == 0) continue
+                val r = (pixel ushr 16) and 0xFF
+                val g = (pixel ushr 8) and 0xFF
+                val b = pixel and 0xFF
+                if (r > 2 || g > 2 || b > 2) {
+                    anyOpaqueNonBlack = true
+                    break
+                }
+            }
+            if (anyOpaqueNonBlack) return false
+        }
+        return true
     }
 
     private fun saveBitmapAsync(
@@ -297,7 +398,18 @@ class ScreenCaptureHelper(
     ) {
         try {
             ioExecutor.execute {
+                var prepared = bitmap
+                var tmpFile: File? = null
                 try {
+                    prepared = ensureSoftwareArgb8888(bitmap)
+                    if (isFrameBlankOrBlack(prepared)) {
+                        deliver(
+                            CaptureResult.Error(
+                                "Cannot capture black or protected screen (FLAG_SECURE). Retry or import an image instead."
+                            )
+                        )
+                        return@execute
+                    }
                     if (!captureDir.exists()) {
                         captureDir.mkdirs()
                     }
@@ -310,21 +422,54 @@ class ScreenCaptureHelper(
                     val numStr = sequenceNumber.toString().padStart(2, '0')
                     val ts = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
                     val outFile = File(captureDir, "${cleanPrefix}_${numStr}_${catTag}_${ts}.jpg")
+                    val temp = File(captureDir, "${outFile.name}.tmp")
+                    tmpFile = temp
 
-                    FileOutputStream(outFile).use { fos ->
-                        val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, fos)
-                        fos.flush()
-                        if (!ok) {
-                            outFile.delete()
-                            deliver(CaptureResult.Error("Failed to encode screenshot"))
-                            return@execute
+                    // Flatten onto opaque black only if alpha channel happens to be present with translucent pixels
+                    val toEncode = if (prepared.hasAlpha()) {
+                        val opaque = Bitmap.createBitmap(prepared.width, prepared.height, Bitmap.Config.ARGB_8888)
+                        val canvas = Canvas(opaque)
+                        canvas.drawColor(Color.BLACK)
+                        canvas.drawBitmap(prepared, 0f, 0f, null)
+                        opaque
+                    } else {
+                        prepared
+                    }
+                    try {
+                        FileOutputStream(temp).use { fos ->
+                            val ok = toEncode.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, fos)
+                            fos.flush()
+                            if (!ok) {
+                                temp.delete()
+                                deliver(CaptureResult.Error("Failed to encode screenshot"))
+                                return@execute
+                            }
+                        }
+                    } finally {
+                        if (toEncode !== prepared && !toEncode.isRecycled) {
+                            toEncode.recycle()
                         }
                     }
+
+                    if (!temp.exists() || temp.length() <= 0L) {
+                        temp.delete()
+                        deliver(CaptureResult.Error("Screenshot file was empty — try again"))
+                        return@execute
+                    }
+                    if (!temp.renameTo(outFile)) {
+                        temp.copyTo(outFile, overwrite = true)
+                        temp.delete()
+                    }
                     deliver(CaptureResult.Success(outFile.absolutePath))
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Failed to save screenshot", t)
+                    tmpFile?.let { if (it.exists()) it.delete() }
                     deliver(CaptureResult.Error("Failed to save screenshot"))
                 } finally {
-                    if (!bitmap.isRecycled) {
+                    if (!prepared.isRecycled) {
+                        prepared.recycle()
+                    }
+                    if (prepared !== bitmap && !bitmap.isRecycled) {
                         bitmap.recycle()
                     }
                 }
@@ -342,7 +487,11 @@ class ScreenCaptureHelper(
         val rawW: Int
         val rawH: Int
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = windowManager.currentWindowMetrics.bounds
+            val bounds = try {
+                windowManager.maximumWindowMetrics.bounds
+            } catch (_: Exception) {
+                windowManager.currentWindowMetrics.bounds
+            }
             rawW = bounds.width()
             rawH = bounds.height()
         } else {
@@ -413,10 +562,12 @@ class ScreenCaptureHelper(
     }
 
     companion object {
+        private const val TAG = "ScreenCaptureHelper"
         private const val VIRTUAL_DISPLAY_NAME = "DoubtBubbleCapture"
+        private const val MAX_IMAGE_READER_BUFFERS = 3
         private const val HIDE_DELAY_MS = 140L
-        private const val RETRY_INTERVAL_MS = 35L
-        private const val MAX_WAIT_MS = 520L
-        private const val JPEG_QUALITY = 80
+        private const val RETRY_INTERVAL_MS = 50L
+        private const val MAX_WAIT_MS = 1200L
+        private const val JPEG_QUALITY = 85
     }
 }

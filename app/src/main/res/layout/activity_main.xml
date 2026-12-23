@@ -583,74 +583,102 @@
             android:orientation="vertical"
             android:visibility="gone">
 
-            <!-- Vault Breadcrumb & Chapter Actions Header -->
+            <!-- Vault Breadcrumb & Folder Actions Header -->
             <LinearLayout
                 android:id="@+id/layoutVaultHeader"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:minHeight="48dp"
-                android:orientation="horizontal"
+                android:orientation="vertical"
                 android:visibility="gone">
 
-                <ImageButton
-                    android:id="@+id/btnVaultBack"
-                    android:layout_width="@dimen/touch_target_min"
-                    android:layout_height="@dimen/touch_target_min"
-                    android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="Back"
-                    android:padding="12dp"
-                    android:src="@drawable/ic_arrow_back"
-                    app:tint="@color/text_primary" />
-
                 <LinearLayout
-                    android:layout_width="0dp"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
+                    android:gravity="center_vertical"
+                    android:minHeight="48dp"
+                    android:orientation="horizontal">
 
-                    <TextView
-                        android:id="@+id/tvVaultHeaderTitle"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:ellipsize="end"
-                        android:maxLines="1"
-                        android:textColor="@color/text_primary"
-                        android:textSize="16sp"
-                        android:textStyle="bold" />
+                    <ImageButton
+                        android:id="@+id/btnVaultBack"
+                        android:layout_width="@dimen/touch_target_min"
+                        android:layout_height="@dimen/touch_target_min"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="Back"
+                        android:padding="12dp"
+                        android:src="@drawable/ic_arrow_back"
+                        app:tint="@color/text_primary" />
 
-                    <TextView
-                        android:id="@+id/tvVaultHeaderSubtitle"
-                        android:layout_width="match_parent"
+                    <LinearLayout
+                        android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:ellipsize="end"
-                        android:maxLines="1"
-                        android:textColor="@color/text_tertiary"
-                        android:textSize="11.5sp"
-                        android:visibility="gone" />
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/tvVaultHeaderTitle"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:textColor="@color/text_primary"
+                            android:textSize="16sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvVaultHeaderSubtitle"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:textColor="@color/text_tertiary"
+                            android:textSize="11.5sp"
+                            android:visibility="gone" />
+                    </LinearLayout>
+
+                    <ImageButton
+                        android:id="@+id/btnVaultRevise"
+                        android:layout_width="@dimen/touch_target_min"
+                        android:layout_height="@dimen/touch_target_min"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="Revise folder"
+                        android:padding="12dp"
+                        android:src="@drawable/ic_play"
+                        android:visibility="gone"
+                        app:tint="@color/success" />
+
+                    <ImageButton
+                        android:id="@+id/btnVaultMore"
+                        android:layout_width="@dimen/touch_target_min"
+                        android:layout_height="@dimen/touch_target_min"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="More folder actions"
+                        android:padding="12dp"
+                        android:src="@drawable/ic_more_vert"
+                        android:visibility="gone"
+                        app:tint="@color/text_secondary" />
                 </LinearLayout>
 
-                <ImageButton
-                    android:id="@+id/btnVaultRevise"
-                    android:layout_width="@dimen/touch_target_min"
-                    android:layout_height="@dimen/touch_target_min"
-                    android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="Revise chapter"
-                    android:padding="12dp"
-                    android:src="@drawable/ic_play"
-                    android:visibility="gone"
-                    app:tint="@color/success" />
+                <HorizontalScrollView
+                    android:id="@+id/scrollVaultBreadcrumb"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="4dp"
+                    android:clipToPadding="false"
+                    android:fadingEdgeLength="24dp"
+                    android:overScrollMode="never"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:requiresFadingEdge="horizontal"
+                    android:scrollbars="none"
+                    android:visibility="gone">
 
-                <ImageButton
-                    android:id="@+id/btnVaultMore"
-                    android:layout_width="@dimen/touch_target_min"
-                    android:layout_height="@dimen/touch_target_min"
-                    android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="More chapter actions"
-                    android:padding="12dp"
-                    android:src="@drawable/ic_more_vert"
-                    android:visibility="gone"
-                    app:tint="@color/text_secondary" />
+                    <LinearLayout
+                        android:id="@+id/layoutVaultBreadcrumb"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal" />
+                </HorizontalScrollView>
             </LinearLayout>
 
             <!-- Slim Vault Overview Strip (Level 1 Subjects Home) -->
@@ -781,11 +809,33 @@
                     android:layout_height="@dimen/touch_target_min"
                     android:layout_marginStart="4dp"
                     android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="Filter chapter by tag"
+                    android:contentDescription="Filter folder by tag"
                     android:padding="13dp"
                     android:src="@drawable/ic_tag"
                     app:tint="@color/text_secondary" />
             </LinearLayout>
+
+            <!-- Quick Tag Filter Chips (auto-populated for tags inside current Vault folder) -->
+            <HorizontalScrollView
+                android:id="@+id/scrollVaultTagChips"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/space_1"
+                android:clipToPadding="false"
+                android:fadingEdgeLength="24dp"
+                android:overScrollMode="never"
+                android:requiresFadingEdge="horizontal"
+                android:scrollbars="none"
+                android:visibility="gone">
+
+                <com.google.android.material.chip.ChipGroup
+                    android:id="@+id/chipGroupVaultTags"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:paddingEnd="10dp"
+                    app:chipSpacingHorizontal="6dp"
+                    app:singleLine="true" />
+            </HorizontalScrollView>
 
             <!-- Active Tag Filter Chip (Vault Chapter) -->
             <LinearLayout
@@ -874,21 +924,6 @@
             </FrameLayout>
         </LinearLayout>
     </LinearLayout>
-
-    <!-- Extended FAB for Recent (Add) and Vault (New Subject / New Chapter / Add) -->
-    <com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
-        android:id="@+id/fabVaultAdd"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="bottom|end"
-        android:layout_marginEnd="@dimen/space_4"
-        android:layout_marginBottom="@dimen/space_4"
-        android:text="New Subject"
-        android:textColor="@color/on_primary"
-        android:visibility="gone"
-        app:backgroundTint="@color/primary"
-        app:icon="@drawable/ic_add"
-        app:iconTint="@color/on_primary" />
 
     <!-- Spring-Animated Multi-Select Bulk Action Bar -->
     <LinearLayout
@@ -1132,6 +1167,176 @@
             android:layout_marginBottom="4dp"
             android:background="@color/primary" />
     </LinearLayout>
+
+    <!-- Subtle Scrim behind Vault Speed-Dial Menu -->
+    <View
+        android:id="@+id/vSpeedDialScrim"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:alpha="0"
+        android:background="@color/speed_dial_scrim"
+        android:clickable="true"
+        android:focusable="true"
+        android:visibility="gone" />
+
+    <!-- Compact Anchored Bounce Speed-Dial Menu (Vault Folder Add) -->
+    <LinearLayout
+        android:id="@+id/layoutVaultSpeedDial"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="@dimen/space_4"
+        android:layout_marginBottom="86dp"
+        android:clipChildren="false"
+        android:clipToPadding="false"
+        android:gravity="end"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <!-- 1. New Folder (top; pops 3rd in bottom-to-top cascade) -->
+        <LinearLayout
+            android:id="@+id/btnSpeedDialNewFolder"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:minHeight="48dp"
+            android:orientation="horizontal"
+            android:paddingStart="4dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="10dp"
+                android:background="@drawable/bg_selection_bar"
+                android:elevation="4dp"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="7dp"
+                android:text="New Folder"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <FrameLayout
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="@drawable/bg_status_dot"
+                android:backgroundTint="@color/vault_container"
+                android:elevation="4dp">
+
+                <ImageView
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_gravity="center"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_folder"
+                    app:tint="@color/vault_accent" />
+            </FrameLayout>
+        </LinearLayout>
+
+        <!-- 2. Add Note (middle; pops 2nd) -->
+        <LinearLayout
+            android:id="@+id/btnSpeedDialAddNote"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:minHeight="48dp"
+            android:orientation="horizontal"
+            android:paddingStart="4dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="10dp"
+                android:background="@drawable/bg_selection_bar"
+                android:elevation="4dp"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="7dp"
+                android:text="Add Note"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <FrameLayout
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="@drawable/bg_status_dot"
+                android:backgroundTint="@color/category_note_bg"
+                android:elevation="4dp">
+
+                <ImageView
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_gravity="center"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_edit"
+                    app:tint="@color/category_note_text" />
+            </FrameLayout>
+        </LinearLayout>
+
+        <!-- 3. Import Images (bottom; pops 1st) -->
+        <LinearLayout
+            android:id="@+id/btnSpeedDialImportImages"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:minHeight="48dp"
+            android:orientation="horizontal"
+            android:paddingStart="4dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="10dp"
+                android:background="@drawable/bg_selection_bar"
+                android:elevation="4dp"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="7dp"
+                android:text="Import Images"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <FrameLayout
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="@drawable/bg_status_dot"
+                android:backgroundTint="@color/primary_container"
+                android:elevation="4dp">
+
+                <ImageView
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_gravity="center"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_image"
+                    app:tint="@color/primary" />
+            </FrameLayout>
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Extended FAB for Recent (Add) and Vault (New Subject / Add speed-dial) -->
+    <com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
+        android:id="@+id/fabVaultAdd"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="@dimen/space_4"
+        android:layout_marginBottom="@dimen/space_4"
+        android:elevation="6dp"
+        android:text="New Subject"
+        android:textColor="@color/on_primary"
+        android:visibility="gone"
+        app:backgroundTint="@color/primary"
+        app:icon="@drawable/ic_add"
+        app:iconTint="@color/on_primary" />
 
     <!-- Non-Interactive Confetti Burst Overlay -->
     <com.romit.doubtbubble.ui.ConfettiBurstView

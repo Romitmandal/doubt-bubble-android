@@ -215,11 +215,11 @@ object DoubtShareHelper {
         allItems: List<DoubtItem>,
         title: String
     ) {
-        val screenshots = allItems.filter { !it.imagePath.isNullOrBlank() }
-        if (screenshots.isEmpty()) {
-            Toast.makeText(context, "No screenshot images in this section", Toast.LENGTH_SHORT).show()
+        if (allItems.isEmpty()) {
+            Toast.makeText(context, "No items in this section", Toast.LENGTH_SHORT).show()
             return
         }
+        val screenshots = allItems.filter { !it.imagePath.isNullOrBlank() }
         val skippedOr = screenshots.filter { it.category == DoubtItem.CATEGORY_SKIPPED_OR }
         val doubts = screenshots.filter { it.category == DoubtItem.CATEGORY_DOUBT }
         val unsolved = screenshots.filter { !it.isEffectivelySolved }
@@ -228,12 +228,17 @@ object DoubtShareHelper {
             "All Screenshots (${screenshots.size})",
             "Only Skipped / OR (${skippedOr.size})",
             "Only Doubts (${doubts.size})",
-            "Unsolved Only (${unsolved.size})"
+            "Unsolved Only (${unsolved.size})",
+            "All (Screenshots + Doubts) (${allItems.size})"
         )
 
         MaterialAlertDialogBuilder(context)
             .setTitle("Share All • $title")
             .setItems(options) { _, which ->
+                if (which == 4) {
+                    shareAllWithDoubts(context, allItems, title)
+                    return@setItems
+                }
                 val (selected, emptyLabel) = when (which) {
                     0 -> screenshots to "No screenshot images in this section"
                     1 -> skippedOr to "No Skipped / OR screenshots in this section"
@@ -248,6 +253,126 @@ object DoubtShareHelper {
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    /**
+     * Shares all valid screenshot images together with their corresponding numbered doubt text,
+     * status, and tags in a single ACTION_SEND_MULTIPLE intent. Items with valid images are
+     * numbered #01..#N matching EXTRA_STREAM 1-to-1; any text-only or missing-image entries
+     * follow clearly labeled without shifting image numbering.
+     */
+    fun shareAllWithDoubts(
+        context: Context,
+        items: List<DoubtItem>,
+        title: String
+    ) {
+        if (items.isEmpty()) {
+            Toast.makeText(context, "No items available to share", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val withValidImage = mutableListOf<Pair<DoubtItem, Uri>>()
+        val withoutValidImage = mutableListOf<DoubtItem>()
+
+        for (item in items) {
+            val path = item.imagePath?.takeIf { it.isNotBlank() }
+            if (path == null) {
+                withoutValidImage.add(item)
+                continue
+            }
+            val file = File(path)
+            if (!file.exists() || !file.isFile || file.length() <= 0L) {
+                withoutValidImage.add(item)
+                continue
+            }
+            val uri = try {
+                FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    file
+                )
+            } catch (_: Exception) {
+                null
+            }
+            if (uri != null) {
+                withValidImage.add(item to uri)
+            } else {
+                withoutValidImage.add(item)
+            }
+        }
+
+        val textBuilder = StringBuilder()
+        var seq = 1
+        withValidImage.forEach { (item, _) ->
+            if (textBuilder.isNotEmpty()) textBuilder.append("\n\n")
+            textBuilder.append(formatCombinedShareEntry(seq++, item, hasImage = true))
+        }
+        if (withoutValidImage.isNotEmpty()) {
+            if (textBuilder.isNotEmpty()) {
+                textBuilder.append("\n\n--- Notes / Missing Images ---\n\n")
+            }
+            withoutValidImage.forEachIndexed { idx, item ->
+                if (idx > 0) textBuilder.append("\n\n")
+                textBuilder.append(formatCombinedShareEntry(seq++, item, hasImage = false))
+            }
+        }
+        val combinedText = textBuilder.toString().trim()
+
+        if (withValidImage.isEmpty()) {
+            shareText(context, combinedText, title)
+            return
+        }
+
+        val uris = ArrayList<Uri>(withValidImage.size)
+        for ((_, uri) in withValidImage) {
+            uris.add(uri)
+        }
+
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "image/jpeg"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            putExtra(Intent.EXTRA_TEXT, combinedText)
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            val clip = ClipData.newUri(context.contentResolver, "DoubtBubble screenshot", uris[0])
+            for (i in 1 until uris.size) {
+                clip.addItem(ClipData.Item(uris[i]))
+            }
+            clipData = clip
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+
+        try {
+            context.startActivity(Intent.createChooser(intent, "Share screenshots & doubts"))
+        } catch (_: Exception) {
+            Toast.makeText(context, "Unable to share screenshots & doubts", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun formatCombinedShareEntry(
+        number: Int,
+        item: DoubtItem,
+        hasImage: Boolean
+    ): String {
+        val num = number.toString().padStart(2, '0')
+        val label = (item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title).trim()
+        val note = item.content.trim()
+        val doubtLine = when {
+            note.isNotBlank() -> note
+            label.isNotBlank() -> "(No doubt text — $label)"
+            else -> "(No doubt text)"
+        }
+        val categoryLabel = when (item.category) {
+            DoubtItem.CATEGORY_SKIPPED_OR -> "Skipped / OR"
+            DoubtItem.CATEGORY_DOUBT -> "Doubt"
+            else -> "Note"
+        }
+        val solvedLabel = if (item.isEffectivelySolved) "Solved" else "Unsolved"
+        val statusLine = buildString {
+            append("$solvedLabel • $categoryLabel")
+            if (!hasImage) append(" • No image attached")
+        }
+        val tagsLine = if (item.tags.isNotEmpty()) item.tags.joinToString(", ") else "None"
+        return "#$num — Doubt: $doubtLine\nStatus: $statusLine\nTags: $tagsLine"
     }
 
     fun shareScreenshotItems(

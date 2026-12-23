@@ -221,7 +221,7 @@
             android:imeOptions="actionDone"
             android:importantForAutofill="no"
             android:inputType="textCapSentences"
-            android:maxLength="240"
+            android:maxLength="1000"
             android:paddingHorizontal="12dp"
             android:singleLine="true"
             android:textColor="@color/overlay_text_primary"

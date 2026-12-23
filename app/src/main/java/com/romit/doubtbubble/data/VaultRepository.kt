@@ -57,9 +57,9 @@ class VaultRepository private constructor(context: Context) {
             prefs.edit().putString(KEY_LAST_CHAPTER_ID, value).apply()
         }
 
-    fun recordLastUsed(subjectId: String, chapterId: String) {
+    fun recordLastUsed(subjectId: String, chapterId: String?) {
         lastUsedSubjectId = subjectId
-        lastUsedChapterId = chapterId
+        lastUsedChapterId = chapterId?.takeIf { it.isNotBlank() }
     }
 
     fun getSubjects(): List<VaultSubject> {
@@ -77,6 +77,119 @@ class VaultRepository private constructor(context: Context) {
                 .sortedWith(
                     compareBy<VaultChapter> { it.sortOrder }.thenBy { it.createdAtMillis }
                 )
+        }
+    }
+
+    /**
+     * Returns direct child folders under a subject (when [parentChapterId] is null)
+     * or under a parent folder (when [parentChapterId] is non-null).
+     * Folders whose stored parentChapterId is missing, cross-subject, or cyclic are safely
+     * treated as root children of their subject so no folder can ever be hidden or lost.
+     */
+    fun getChildChapters(subjectId: String, parentChapterId: String?): List<VaultChapter> {
+        val targetParent = parentChapterId?.takeIf { it.isNotBlank() }
+        synchronized(lock) {
+            return chapters
+                .filter { it.subjectId == subjectId && effectiveParentIdLocked(it) == targetParent }
+                .sortedWith(
+                    compareBy<VaultChapter> { it.sortOrder }.thenBy { it.createdAtMillis }
+                )
+        }
+    }
+
+    fun getEffectiveParentId(chapterId: String?): String? {
+        if (chapterId.isNullOrBlank()) return null
+        synchronized(lock) {
+            val ch = chapters.firstOrNull { it.id == chapterId } ?: return null
+            return effectiveParentIdLocked(ch)
+        }
+    }
+
+    /**
+     * Returns ordered ancestor chain from root chapter under the subject down to [chapterId] inclusive.
+     * Cycle-safe via visited tracking for unlimited nesting depth.
+     */
+    fun getChapterAncestors(chapterId: String?): List<VaultChapter> {
+        if (chapterId.isNullOrBlank()) return emptyList()
+        synchronized(lock) {
+            val byId = chapters.associateBy { it.id }
+            val start = byId[chapterId] ?: return emptyList()
+            val chain = mutableListOf<VaultChapter>()
+            val visited = mutableSetOf<String>()
+            var cur: VaultChapter? = start
+            while (cur != null && visited.add(cur.id)) {
+                chain.add(cur)
+                val parentId = cur.parentChapterId?.takeIf { it.isNotBlank() } ?: break
+                val parent = byId[parentId]
+                if (parent == null || parent.subjectId != start.subjectId) break
+                cur = parent
+            }
+            chain.reverse()
+            return chain
+        }
+    }
+
+    fun getBreadcrumbNames(subjectId: String?, chapterId: String?): List<String> {
+        if (subjectId.isNullOrBlank()) return emptyList()
+        synchronized(lock) {
+            val subject = subjects.firstOrNull { it.id == subjectId } ?: return emptyList()
+            val result = mutableListOf(subject.name)
+            if (!chapterId.isNullOrBlank()) {
+                val byId = chapters.associateBy { it.id }
+                val start = byId[chapterId]
+                if (start != null && start.subjectId == subject.id) {
+                    val chain = mutableListOf<String>()
+                    val visited = mutableSetOf<String>()
+                    var cur: VaultChapter? = start
+                    while (cur != null && visited.add(cur.id)) {
+                        chain.add(cur.name)
+                        val parentId = cur.parentChapterId?.takeIf { it.isNotBlank() } ?: break
+                        val parent = byId[parentId]
+                        if (parent == null || parent.subjectId != subject.id) break
+                        cur = parent
+                    }
+                    chain.reverse()
+                    result.addAll(chain)
+                }
+            }
+            return result
+        }
+    }
+
+    fun formatBreadcrumbPath(subjectId: String?, chapterId: String?): String {
+        return getBreadcrumbNames(subjectId, chapterId).joinToString(" → ")
+    }
+
+    /**
+     * Iterative cycle-safe descendant lookup supporting unlimited nesting depth.
+     */
+    fun getDescendantChapterIds(chapterId: String, includeSelf: Boolean = true): Set<String> {
+        if (chapterId.isBlank()) return emptySet()
+        synchronized(lock) {
+            val root = chapters.firstOrNull { it.id == chapterId } ?: return emptySet()
+            val childrenByParent = mutableMapOf<String, MutableList<VaultChapter>>()
+            for (ch in chapters) {
+                if (ch.subjectId != root.subjectId) continue
+                val effParent = effectiveParentIdLocked(ch) ?: continue
+                childrenByParent.getOrPut(effParent) { mutableListOf() }.add(ch)
+            }
+            val result = linkedSetOf<String>()
+            val queue = ArrayDeque<String>()
+            val visited = mutableSetOf<String>()
+            visited.add(root.id)
+            queue.addLast(root.id)
+            if (includeSelf) result.add(root.id)
+            while (queue.isNotEmpty()) {
+                val curId = queue.removeFirst()
+                val kids = childrenByParent[curId] ?: continue
+                for (kid in kids) {
+                    if (visited.add(kid.id)) {
+                        result.add(kid.id)
+                        queue.addLast(kid.id)
+                    }
+                }
+            }
+            return result
         }
     }
 
@@ -109,11 +222,22 @@ class VaultRepository private constructor(context: Context) {
     }
 
     fun findChapterByName(subjectId: String, name: String): VaultChapter? {
+        return findChildChapterByName(subjectId, parentChapterId = null, name = name)
+    }
+
+    fun findChildChapterByName(
+        subjectId: String,
+        parentChapterId: String?,
+        name: String
+    ): VaultChapter? {
         val clean = sanitizeName(name)
         if (clean.isEmpty()) return null
+        val targetParent = parentChapterId?.takeIf { it.isNotBlank() }
         synchronized(lock) {
             return chapters.firstOrNull {
-                it.subjectId == subjectId && it.name.equals(clean, ignoreCase = true)
+                it.subjectId == subjectId &&
+                    effectiveParentIdLocked(it) == targetParent &&
+                    it.name.equals(clean, ignoreCase = true)
             }
         }
     }
@@ -196,17 +320,27 @@ class VaultRepository private constructor(context: Context) {
         return removedChapterIds
     }
 
-    fun addChapter(subjectId: String, name: String): VaultChapter {
-        val cleanName = sanitizeName(name).ifBlank { "Chapter" }
+    fun addChapter(
+        subjectId: String,
+        name: String,
+        parentChapterId: String? = null
+    ): VaultChapter {
+        val cleanName = sanitizeName(name).ifBlank { "Folder" }
         val created: VaultChapter
         synchronized(lock) {
-            val nextOrder = (chapters.filter { it.subjectId == subjectId }.maxOfOrNull { it.sortOrder } ?: -1) + 1
+            val validParent = parentChapterId?.takeIf { it.isNotBlank() }?.let { pid ->
+                chapters.firstOrNull { it.id == pid && it.subjectId == subjectId }?.id
+            }
+            val nextOrder = (chapters
+                .filter { it.subjectId == subjectId && effectiveParentIdLocked(it) == validParent }
+                .maxOfOrNull { it.sortOrder } ?: -1) + 1
             created = VaultChapter(
                 id = UUID.randomUUID().toString(),
                 subjectId = subjectId,
                 name = cleanName,
                 sortOrder = nextOrder,
-                createdAtMillis = System.currentTimeMillis()
+                createdAtMillis = System.currentTimeMillis(),
+                parentChapterId = validParent
             )
             chapters.add(created)
             saveToDiskLocked()
@@ -234,12 +368,33 @@ class VaultRepository private constructor(context: Context) {
         return changed
     }
 
-    fun deleteChapter(id: String): Boolean {
+    /**
+     * Deletes a folder and all nested subfolders beneath it.
+     * Returns all removed folder IDs (including [id]) so callers can un-vault or delete items cleanly.
+     */
+    fun deleteFolderSubtree(id: String): List<String> {
+        val removedIds: List<String>
         var changed = false
         synchronized(lock) {
+            val root = chapters.firstOrNull { it.id == id } ?: return emptyList()
+            val toRemove = mutableSetOf<String>()
+            val queue = ArrayDeque<String>()
+            toRemove.add(root.id)
+            queue.addLast(root.id)
+            while (queue.isNotEmpty()) {
+                val curId = queue.removeFirst()
+                for (ch in chapters) {
+                    if (ch.subjectId == root.subjectId &&
+                        ch.parentChapterId == curId &&
+                        toRemove.add(ch.id)
+                    ) {
+                        queue.addLast(ch.id)
+                    }
+                }
+            }
             val chIter = chapters.iterator()
             while (chIter.hasNext()) {
-                if (chIter.next().id == id) {
+                if (chIter.next().id in toRemove) {
                     chIter.remove()
                     changed = true
                 }
@@ -247,12 +402,17 @@ class VaultRepository private constructor(context: Context) {
             if (changed) {
                 saveToDiskLocked()
             }
+            removedIds = toRemove.toList()
         }
-        if (lastUsedChapterId == id) {
+        if (lastUsedChapterId != null && removedIds.contains(lastUsedChapterId)) {
             lastUsedChapterId = null
         }
         if (changed) notifyListeners()
-        return changed
+        return removedIds
+    }
+
+    fun deleteChapter(id: String): Boolean {
+        return deleteFolderSubtree(id).isNotEmpty()
     }
 
     fun exportAsJsonObject(): JSONObject {
@@ -297,11 +457,13 @@ class VaultRepository private constructor(context: Context) {
             }
 
             val chArr = root.optJSONArray("chapters") ?: JSONArray()
-            val maxOrderBySub = mutableMapOf<String, Int>()
+            val maxOrderByParentKey = mutableMapOf<String, Int>()
             for (ch in chapters) {
-                val cur = maxOrderBySub[ch.subjectId] ?: -1
-                if (ch.sortOrder > cur) maxOrderBySub[ch.subjectId] = ch.sortOrder
+                val key = "${ch.subjectId}::${ch.parentChapterId.orEmpty()}"
+                val cur = maxOrderByParentKey[key] ?: -1
+                if (ch.sortOrder > cur) maxOrderByParentKey[key] = ch.sortOrder
             }
+            val importedChapterIds = mutableListOf<String>()
             for (i in 0 until chArr.length()) {
                 val obj = chArr.optJSONObject(i) ?: continue
                 val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
@@ -309,18 +471,38 @@ class VaultRepository private constructor(context: Context) {
                 val name = sanitizeName(obj.optString("name")).takeIf { it.isNotBlank() } ?: continue
                 if (!existingChIds.add(id)) continue
                 if (!existingSubIds.contains(subjectId)) continue
-                val nextOrder = (maxOrderBySub[subjectId] ?: -1) + 1
-                maxOrderBySub[subjectId] = nextOrder
+                val rawParent = if (obj.has("parentChapterId") && !obj.isNull("parentChapterId")) {
+                    obj.optString("parentChapterId").takeIf { it.isNotBlank() && it != id }
+                } else {
+                    null
+                }
+                val key = "$subjectId::${rawParent.orEmpty()}"
+                val nextOrder = (maxOrderByParentKey[key] ?: -1) + 1
+                maxOrderByParentKey[key] = nextOrder
                 chapters.add(
                     VaultChapter(
                         id = id,
                         subjectId = subjectId,
                         name = name,
                         sortOrder = nextOrder,
-                        createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis())
+                        createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis()),
+                        parentChapterId = rawParent
                     )
                 )
+                importedChapterIds.add(id)
                 addedChapters++
+            }
+
+            // Repair any missing, cross-subject, or cyclic parentChapterId pointers on imported folders.
+            if (importedChapterIds.isNotEmpty()) {
+                val importedSet = importedChapterIds.toSet()
+                for (i in chapters.indices) {
+                    val ch = chapters[i]
+                    if (ch.id !in importedSet || ch.parentChapterId.isNullOrBlank()) continue
+                    if (effectiveParentIdLocked(ch) == null) {
+                        chapters[i] = ch.copy(parentChapterId = null)
+                    }
+                }
             }
 
             if (addedSubjects > 0 || addedChapters > 0) {
@@ -334,13 +516,13 @@ class VaultRepository private constructor(context: Context) {
     }
 
     /**
-     * Ensures a Vault subject and chapter exist for the given IDs (used when importing backups
-     * whose doubts reference Vault folder IDs missing from the vault section).
+     * Ensures a Vault subject (and optional folder) exist for the given IDs (used when importing
+     * backups whose doubts reference Vault folder IDs missing from the vault section).
      * Returns (createdSubjects, createdChapters).
      */
     fun ensureFolderExistsForImport(
         subjectId: String,
-        chapterId: String,
+        chapterId: String?,
         subjectNameHint: String
     ): Pair<Int, Int> {
         var addedSub = 0
@@ -360,15 +542,19 @@ class VaultRepository private constructor(context: Context) {
                 )
                 addedSub = 1
             }
-            if (chapters.none { it.id == chapterId }) {
-                val nextOrder = (chapters.filter { it.subjectId == subjectId }.maxOfOrNull { it.sortOrder } ?: -1) + 1
+            val targetChapterId = chapterId?.takeIf { it.isNotBlank() }
+            if (targetChapterId != null && chapters.none { it.id == targetChapterId }) {
+                val nextOrder = (chapters
+                    .filter { it.subjectId == subjectId && effectiveParentIdLocked(it) == null }
+                    .maxOfOrNull { it.sortOrder } ?: -1) + 1
                 chapters.add(
                     VaultChapter(
-                        id = chapterId,
+                        id = targetChapterId,
                         subjectId = subjectId,
-                        name = "Restored Chapter",
+                        name = "Restored Folder",
                         sortOrder = nextOrder,
-                        createdAtMillis = System.currentTimeMillis()
+                        createdAtMillis = System.currentTimeMillis(),
+                        parentChapterId = null
                     )
                 )
                 addedCh = 1
@@ -416,13 +602,19 @@ class VaultRepository private constructor(context: Context) {
                     val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
                     val subjectId = obj.optString("subjectId").takeIf { it.isNotBlank() } ?: continue
                     val name = obj.optString("name").takeIf { it.isNotBlank() } ?: continue
+                    val parentChapterId = if (obj.has("parentChapterId") && !obj.isNull("parentChapterId")) {
+                        obj.optString("parentChapterId").takeIf { it.isNotBlank() && it != id }
+                    } else {
+                        null
+                    }
                     chapters.add(
                         VaultChapter(
                             id = id,
                             subjectId = subjectId,
                             name = name,
                             sortOrder = obj.optInt("sortOrder", i),
-                            createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis())
+                            createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis()),
+                            parentChapterId = parentChapterId
                         )
                     )
                 }
@@ -432,6 +624,29 @@ class VaultRepository private constructor(context: Context) {
                 Log.e(TAG, "Failed to load $STORAGE_FILE_NAME; preserving file on disk", e)
             }
         }
+    }
+
+    /**
+     * Resolves a chapter's parentChapterId safely while guarding against missing parents,
+     * cross-subject references, self-references, and cycles.
+     */
+    private fun effectiveParentIdLocked(chapter: VaultChapter): String? {
+        val rawParent = chapter.parentChapterId?.takeIf { it.isNotBlank() && it != chapter.id }
+            ?: return null
+        val byId = chapters.associateBy { it.id }
+        val parent = byId[rawParent] ?: return null
+        if (parent.subjectId != chapter.subjectId) return null
+        // Detect cycles starting from parent back toward chapter.id
+        val visited = mutableSetOf(chapter.id)
+        var cur: VaultChapter? = parent
+        while (cur != null) {
+            if (!visited.add(cur.id)) return null
+            val nextId = cur.parentChapterId?.takeIf { it.isNotBlank() } ?: break
+            val next = byId[nextId] ?: break
+            if (next.subjectId != chapter.subjectId) break
+            cur = next
+        }
+        return rawParent
     }
 
     private fun buildJsonObjectLocked(): JSONObject {
@@ -456,6 +671,9 @@ class VaultRepository private constructor(context: Context) {
                     put("name", c.name)
                     put("sortOrder", c.sortOrder)
                     put("createdAtMillis", c.createdAtMillis)
+                    if (!c.parentChapterId.isNullOrBlank()) {
+                        put("parentChapterId", c.parentChapterId)
+                    }
                 }
             )
         }

@@ -32,7 +32,7 @@ data class DoubtItem(
 
         const val MAX_TAGS = 6
         const val MAX_TAG_LENGTH = 20
-        val PRESET_TAGS = listOf("Hard", "Formula", "Silly Mistake", "Revise")
+        val PRESET_TAGS = listOf("MCQ", "PYQ", "Hard", "Formula", "Silly Mistake", "Revise")
 
         private val TRAILING_TAG_REGEX = Regex("\\s*•\\s*(?:OR|DOUBT|NOTE)\\s*$", RegexOption.IGNORE_CASE)
         private val CAPTURE_LABEL_REGEX = Regex("^#\\d+\\b|\\s*•\\s*(?:OR|DOUBT)\\s*$", RegexOption.IGNORE_CASE)

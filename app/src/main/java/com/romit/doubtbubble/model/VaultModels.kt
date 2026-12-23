@@ -13,5 +13,6 @@ data class VaultChapter(
     val subjectId: String,
     val name: String,
     val sortOrder: Int,
-    val createdAtMillis: Long
+    val createdAtMillis: Long,
+    val parentChapterId: String? = null
 )

@@ -107,4 +107,5 @@
 
     <!-- System Chrome -->
     <color name="system_bar_bg">#0B0E14</color>
+    <color name="speed_dial_scrim">#88000000</color>
 </resources>

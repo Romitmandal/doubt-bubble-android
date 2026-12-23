@@ -25,6 +25,7 @@ class VaultAdapter(
     private val onChapterRename: (VaultChapter) -> Unit,
     private val onChapterDelete: (VaultChapter) -> Unit,
     private val onSubjectRevise: (VaultSubject) -> Unit = {},
+    private val onChapterRevise: (VaultChapter) -> Unit = {},
     private val onRingCompleted100: (View) -> Unit = {}
 ) : ListAdapter<VaultAdapter.VaultRow, RecyclerView.ViewHolder>(DIFF_CALLBACK) {
 
@@ -41,6 +42,7 @@ class VaultAdapter(
         data class ChapterRow(
             val chapter: VaultChapter,
             val accentColorHex: String,
+            val subfolderCount: Int,
             val solvedCount: Int,
             val totalCount: Int,
             val orCount: Int,
@@ -93,7 +95,7 @@ class VaultAdapter(
             )
             binding.vSubjectAccentBar.backgroundTintList = ColorStateList.valueOf(accentColor)
             binding.tvSubjectName.text = subject.name
-            val chLabel = if (row.chapterCount == 1) "1 chapter" else "${row.chapterCount} chapters"
+            val chLabel = if (row.chapterCount == 1) "1 folder" else "${row.chapterCount} folders"
             val itemLabel = if (row.totalCount == 1) "1 item" else "${row.totalCount} items"
             binding.tvSubjectMeta.text = "$chLabel • $itemLabel"
 
@@ -165,6 +167,9 @@ class VaultAdapter(
             binding.tvChapterName.text = chapter.name
 
             val parts = mutableListOf<String>()
+            if (row.subfolderCount > 0) {
+                parts.add(if (row.subfolderCount == 1) "1 folder" else "${row.subfolderCount} folders")
+            }
             parts.add(if (row.totalCount == 1) "1 item" else "${row.totalCount} items")
             if (row.orCount > 0) parts.add("${row.orCount} OR")
             if (row.doubtCount > 0) {
@@ -197,10 +202,14 @@ class VaultAdapter(
             binding.root.setOnClickListener { onChapterClick(chapter) }
             binding.btnChapterMore.setOnClickListener { anchor ->
                 val popup = PopupMenu(anchor.context, anchor)
-                popup.menu.add(0, MENU_RENAME, 0, "Rename")
-                popup.menu.add(0, MENU_DELETE, 1, "Delete")
+                if (row.totalCount > row.solvedCount) {
+                    popup.menu.add(0, MENU_REVISE, 0, "Revise Unsolved (${row.totalCount - row.solvedCount})")
+                }
+                popup.menu.add(0, MENU_RENAME, 1, "Rename")
+                popup.menu.add(0, MENU_DELETE, 2, "Delete")
                 popup.setOnMenuItemClickListener { item ->
                     when (item.itemId) {
+                        MENU_REVISE -> onChapterRevise(chapter)
                         MENU_RENAME -> onChapterRename(chapter)
                         MENU_DELETE -> onChapterDelete(chapter)
                     }

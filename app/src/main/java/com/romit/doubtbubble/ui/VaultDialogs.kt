@@ -9,6 +9,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -23,6 +24,7 @@ import com.romit.doubtbubble.R
 import com.romit.doubtbubble.data.DoubtRepository
 import com.romit.doubtbubble.data.VaultRepository
 import com.romit.doubtbubble.databinding.DialogAddVaultNoteBinding
+import com.romit.doubtbubble.databinding.DialogMultiImageImportBinding
 import com.romit.doubtbubble.databinding.DialogSaveToVaultBinding
 import com.romit.doubtbubble.databinding.DialogVaultFolderBinding
 import com.romit.doubtbubble.databinding.ItemVaultPickerRowBinding
@@ -144,31 +146,42 @@ object VaultDialogs {
         context: Context,
         vaultRepo: VaultRepository,
         subjectId: String,
+        parentChapterId: String? = null,
         existing: VaultChapter? = null,
         onSaved: (VaultChapter) -> Unit
     ) {
         val binding = DialogVaultFolderBinding.inflate(LayoutInflater.from(context))
-        binding.tilFolderName.hint = "Chapter name (e.g. Ch 4 Quadratics)"
+        val effectiveParent = if (existing != null) existing.parentChapterId else parentChapterId
+        binding.tilFolderName.hint = when {
+            existing != null -> "Folder name"
+            effectiveParent != null -> "Subfolder name (e.g. MCQ)"
+            else -> "Folder name (e.g. Real Numbers)"
+        }
         binding.etFolderName.setText(existing?.name.orEmpty())
         binding.etFolderName.setSelection(existing?.name?.length ?: 0)
 
+        val title = when {
+            existing != null -> "Rename Folder"
+            effectiveParent != null -> "New Subfolder"
+            else -> "New Folder"
+        }
         MaterialAlertDialogBuilder(context)
-            .setTitle(if (existing == null) "New Chapter" else "Rename Chapter")
+            .setTitle(title)
             .setView(binding.root)
             .setPositiveButton(if (existing == null) "Create" else "Save") { _, _ ->
                 val rawName = binding.etFolderName.text?.toString().orEmpty()
                 val clean = VaultRepository.sanitizeName(rawName)
                 if (clean.isEmpty()) {
-                    Toast.makeText(context, "Enter a chapter name", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Enter a folder name", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
                 if (existing == null) {
-                    val dupe = vaultRepo.findChapterByName(subjectId, clean)
+                    val dupe = vaultRepo.findChildChapterByName(subjectId, effectiveParent, clean)
                     if (dupe != null) {
-                        Toast.makeText(context, "\"${dupe.name}\" already exists", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "\"${dupe.name}\" already exists here", Toast.LENGTH_SHORT).show()
                         onSaved(dupe)
                     } else {
-                        onSaved(vaultRepo.addChapter(subjectId, clean))
+                        onSaved(vaultRepo.addChapter(subjectId, clean, effectiveParent))
                     }
                 } else {
                     vaultRepo.renameChapter(existing.id, clean)
@@ -226,13 +239,25 @@ object VaultDialogs {
         chapter: VaultChapter,
         onDeleted: () -> Unit
     ) {
-        val (_, total) = doubtRepo.getChapterStats(chapter.id)
+        val subtreeIds = vaultRepo.getDescendantChapterIds(chapter.id, includeSelf = true)
+        val subfolderCount = (subtreeIds.size - 1).coerceAtLeast(0)
+        val (_, total) = doubtRepo.getFolderSubtreeStats(subtreeIds)
+        val subfolderNote = when (subfolderCount) {
+            0 -> ""
+            1 -> "1 subfolder and "
+            else -> "$subfolderCount subfolders and "
+        }
         if (total == 0) {
+            val emptyMsg = if (subfolderCount > 0) {
+                "This folder and its $subfolderCount subfolder(s) will be removed."
+            } else {
+                "This empty folder will be removed."
+            }
             MaterialAlertDialogBuilder(context)
                 .setTitle("Delete \"${chapter.name}\"?")
-                .setMessage("This empty chapter will be removed.")
+                .setMessage(emptyMsg)
                 .setPositiveButton("Delete") { _, _ ->
-                    vaultRepo.deleteChapter(chapter.id)
+                    vaultRepo.deleteFolderSubtree(chapter.id)
                     onDeleted()
                 }
                 .setNegativeButton("Cancel", null)
@@ -242,17 +267,17 @@ object VaultDialogs {
 
         MaterialAlertDialogBuilder(context)
             .setTitle("Delete \"${chapter.name}\"?")
-            .setMessage("This chapter contains $total saved item(s). Keep them safely in Recent or delete them permanently?")
+            .setMessage("This folder contains $subfolderNote$total saved item(s). Keep them safely in Recent or delete them permanently?")
             .setPositiveButton("Keep in Recent") { _, _ ->
-                doubtRepo.unvaultByChapter(chapter.id)
-                vaultRepo.deleteChapter(chapter.id)
-                Toast.makeText(context, "Removed chapter • items kept in Recent", Toast.LENGTH_SHORT).show()
+                doubtRepo.unvaultByChapters(subtreeIds)
+                vaultRepo.deleteFolderSubtree(chapter.id)
+                Toast.makeText(context, "Removed folder • items kept in Recent", Toast.LENGTH_SHORT).show()
                 onDeleted()
             }
             .setNeutralButton("Delete All") { _, _ ->
-                doubtRepo.deleteItemsByChapter(chapter.id)
-                vaultRepo.deleteChapter(chapter.id)
-                Toast.makeText(context, "Deleted chapter and $total item(s)", Toast.LENGTH_SHORT).show()
+                doubtRepo.deleteItemsByChapters(subtreeIds)
+                vaultRepo.deleteFolderSubtree(chapter.id)
+                Toast.makeText(context, "Deleted folder and $total item(s)", Toast.LENGTH_SHORT).show()
                 onDeleted()
             }
             .setNegativeButton("Cancel", null)
@@ -263,11 +288,15 @@ object VaultDialogs {
         context: Context,
         doubtRepo: DoubtRepository,
         subject: VaultSubject,
-        chapter: VaultChapter
+        chapter: VaultChapter?,
+        breadcrumbPath: String? = null
     ) {
+        val targetLabel = chapter?.name ?: subject.name
+        val destPath = breadcrumbPath?.takeIf { it.isNotBlank() }
+            ?: if (chapter != null) "${subject.name} → ${chapter.name}" else subject.name
         val binding = DialogAddVaultNoteBinding.inflate(LayoutInflater.from(context))
         val dialog = MaterialAlertDialogBuilder(context)
-            .setTitle("Add Note • ${chapter.name}")
+            .setTitle("Add Note • $targetLabel")
             .setView(binding.root)
             .setPositiveButton("Save") { _, _ ->
                 val title = binding.etVaultNoteTitle.text?.toString().orEmpty()
@@ -280,10 +309,10 @@ object VaultDialogs {
                     rawTitle = title,
                     content = content,
                     subjectId = subject.id,
-                    chapterId = chapter.id,
+                    chapterId = chapter?.id,
                     subjectName = subject.name
                 )
-                Toast.makeText(context, "Saved to ${subject.name} → ${chapter.name}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Saved to $destPath", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Cancel", null)
             .create()
@@ -302,22 +331,191 @@ object VaultDialogs {
         dialog.show()
     }
 
+    /**
+     * Multi-image import confirmation dialog:
+     * Shows ONLY target folder confirmation and tag selector/input (no doubt/note text field).
+     * Never creates tag-based subfolders automatically.
+     */
+    fun showMultiImageImportDialog(
+        context: Context,
+        vaultRepo: VaultRepository,
+        doubtRepo: DoubtRepository,
+        imageCount: Int,
+        initialDestinationLabel: String,
+        allowChangeVaultFolder: Boolean,
+        initialVaultSubject: VaultSubject? = null,
+        initialVaultChapter: VaultChapter? = null,
+        onConfirm: (tags: List<String>, selectedSubject: VaultSubject?, selectedChapter: VaultChapter?) -> Unit
+    ) {
+        val binding = DialogMultiImageImportBinding.inflate(LayoutInflater.from(context))
+        var chosenSubject = initialVaultSubject
+        var chosenChapter = initialVaultChapter
+
+        val updateDestinationText = {
+            val dest = if (allowChangeVaultFolder && chosenSubject != null) {
+                vaultRepo.formatBreadcrumbPath(chosenSubject?.id, chosenChapter?.id)
+                    .ifBlank { initialDestinationLabel }
+            } else {
+                initialDestinationLabel
+            }
+            binding.tvMultiImportDestination.text = dest
+        }
+        updateDestinationText()
+        binding.tvMultiImportHint.text =
+            "All $imageCount images will be saved directly inside this folder with the selected tags. No subfolder will be created."
+
+        if (allowChangeVaultFolder && chosenSubject != null) {
+            binding.btnMultiImportChangeFolder.visibility = View.VISIBLE
+            binding.btnMultiImportChangeFolder.setOnClickListener {
+                showVaultFolderTargetPicker(context, vaultRepo) { sub, ch ->
+                    chosenSubject = sub
+                    chosenChapter = ch
+                    updateDestinationText()
+                }
+            }
+        } else {
+            binding.btnMultiImportChangeFolder.visibility = View.GONE
+        }
+
+        val activeTags = mutableListOf<String>()
+        val availableTags = doubtRepo.getAllAvailableTags()
+        val suggestionChips = mutableListOf<Pair<String, Chip>>()
+
+        val syncSuggestionHighlight = {
+            for ((tagName, chip) in suggestionChips) {
+                val isActive = activeTags.any { it.equals(tagName, ignoreCase = true) }
+                if (isActive) {
+                    chip.setChipBackgroundColorResource(R.color.primary_container)
+                    chip.setTextColor(ContextCompat.getColor(context, R.color.on_primary_container))
+                    chip.setChipIconResource(R.drawable.ic_check)
+                    chip.isChipIconVisible = true
+                    chip.chipIconTint = ContextCompat.getColorStateList(context, R.color.on_primary_container)
+                } else {
+                    chip.setChipBackgroundColorResource(R.color.chip_bg)
+                    chip.setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+                    chip.isChipIconVisible = false
+                }
+            }
+        }
+
+        lateinit var renderActiveTags: () -> Unit
+        renderActiveTags = {
+            binding.chipGroupMultiActiveTags.removeAllViews()
+            for (tag in activeTags) {
+                val chip = Chip(context).apply {
+                    text = tag
+                    isCloseIconVisible = true
+                    setChipBackgroundColorResource(R.color.primary_container)
+                    setTextColor(ContextCompat.getColor(context, R.color.on_primary_container))
+                    closeIconTint = ContextCompat.getColorStateList(context, R.color.on_primary_container)
+                    setOnCloseIconClickListener {
+                        activeTags.removeAll { it.equals(tag, ignoreCase = true) }
+                        renderActiveTags()
+                    }
+                }
+                binding.chipGroupMultiActiveTags.addView(chip)
+            }
+            syncSuggestionHighlight()
+        }
+
+        val addNormalized: (String) -> Boolean = { raw ->
+            val clean = DoubtItem.normalizeTag(raw)
+            when {
+                clean.isEmpty() -> false
+                activeTags.any { it.equals(clean, ignoreCase = true) } -> false
+                activeTags.size >= DoubtItem.MAX_TAGS -> false
+                else -> {
+                    activeTags.add(clean)
+                    true
+                }
+            }
+        }
+
+        val submitCustomTag = {
+            val raw = binding.etMultiNewTag.text?.toString().orEmpty()
+            if (raw.isNotBlank()) {
+                if (addNormalized(raw)) {
+                    binding.etMultiNewTag.setText("")
+                    renderActiveTags()
+                } else if (activeTags.size >= DoubtItem.MAX_TAGS) {
+                    Toast.makeText(context, "Up to ${DoubtItem.MAX_TAGS} tags per image", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        binding.btnMultiAddTag.setOnClickListener { submitCustomTag() }
+        binding.etMultiNewTag.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                submitCustomTag()
+                true
+            } else {
+                false
+            }
+        }
+
+        for (tagName in availableTags) {
+            val chip = Chip(context).apply {
+                text = tagName
+                isCheckable = false
+                setOnClickListener {
+                    if (activeTags.any { it.equals(tagName, ignoreCase = true) }) {
+                        activeTags.removeAll { it.equals(tagName, ignoreCase = true) }
+                    } else if (!addNormalized(tagName)) {
+                        Toast.makeText(context, "Up to ${DoubtItem.MAX_TAGS} tags per image", Toast.LENGTH_SHORT).show()
+                    }
+                    renderActiveTags()
+                    MotionTokens.popView(this, 0.92f)
+                }
+            }
+            suggestionChips.add(tagName to chip)
+            binding.chipGroupMultiPresetTags.addView(chip)
+        }
+        renderActiveTags()
+
+        MaterialAlertDialogBuilder(context)
+            .setTitle("Import $imageCount Images")
+            .setView(binding.root)
+            .setPositiveButton("Import ($imageCount)") { _, _ ->
+                val pending = binding.etMultiNewTag.text?.toString().orEmpty()
+                val normalizedPending = DoubtItem.normalizeTag(pending)
+                if (normalizedPending.isNotEmpty() &&
+                    activeTags.none { it.equals(normalizedPending, ignoreCase = true) }
+                ) {
+                    addNormalized(normalizedPending)
+                }
+                onConfirm(DoubtItem.normalizeTags(activeTags), chosenSubject, chosenChapter)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private sealed class PickerRow {
-        data class LastUsedHeader(val subject: VaultSubject, val chapter: VaultChapter) : PickerRow()
+        data class LastUsedHeader(
+            val subject: VaultSubject,
+            val chapter: VaultChapter?,
+            val breadcrumb: String
+        ) : PickerRow()
+
         data class SubjectHeader(val subject: VaultSubject) : PickerRow()
-        data class ChapterChoice(val subject: VaultSubject, val chapter: VaultChapter, val isLastUsed: Boolean) : PickerRow()
+
+        data class ChapterChoice(
+            val subject: VaultSubject,
+            val chapter: VaultChapter,
+            val depth: Int,
+            val isLastUsed: Boolean
+        ) : PickerRow()
     }
 
     /**
-     * Reusable 1-tap bottom sheet to file one or more DoubtItems into Subject -> Chapter.
-     * Supports inline + Subject and + Chapter creation and remembers the last-used target.
+     * Reusable 1-tap bottom sheet to file one or more DoubtItems into any Subject or nested Folder.
+     * Supports unlimited nesting depth, inline + Subject, + Folder, and + Subfolder creation.
      */
     fun showSaveToVaultPicker(
         context: Context,
         vaultRepo: VaultRepository,
         doubtRepo: DoubtRepository,
         item: DoubtItem,
-        onFiled: ((VaultSubject, VaultChapter) -> Unit)? = null,
+        onFiled: ((VaultSubject, VaultChapter?) -> Unit)? = null,
         onDismissed: (() -> Unit)? = null
     ) {
         showSaveToVaultPickerForItems(
@@ -337,13 +535,65 @@ object VaultDialogs {
         doubtRepo: DoubtRepository,
         items: List<DoubtItem>,
         pickerTitle: String? = null,
-        onFiled: ((VaultSubject, VaultChapter) -> Unit)? = null,
+        onFiled: ((VaultSubject, VaultChapter?) -> Unit)? = null,
         onDismissed: (() -> Unit)? = null
     ) {
         if (items.isEmpty()) {
             onDismissed?.invoke()
             return
         }
+        val itemIds = items.map { it.id }.toSet()
+        val subtitle = if (items.size == 1) {
+            val item = items.first()
+            val itemLabel = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
+            "Filing \"$itemLabel\" • immune to auto-delete"
+        } else {
+            val label = pickerTitle?.takeIf { it.isNotBlank() } ?: "${items.size} items"
+            "Filing $label (${items.size}) • immune to auto-delete"
+        }
+        showVaultFolderBottomSheet(
+            context = context,
+            vaultRepo = vaultRepo,
+            title = "Save to Vault",
+            subtitle = subtitle,
+            onDismissed = onDismissed
+        ) { subject, chapter ->
+            doubtRepo.bulkAssignToVault(itemIds, subject.id, chapter?.id)
+            vaultRepo.recordLastUsed(subject.id, chapter?.id)
+            val path = vaultRepo.formatBreadcrumbPath(subject.id, chapter?.id)
+            val toastMsg = if (items.size == 1) {
+                "Saved to $path"
+            } else {
+                "Saved ${items.size} items to $path"
+            }
+            Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
+            onFiled?.invoke(subject, chapter)
+        }
+    }
+
+    fun showVaultFolderTargetPicker(
+        context: Context,
+        vaultRepo: VaultRepository,
+        onSelected: (VaultSubject, VaultChapter?) -> Unit
+    ) {
+        showVaultFolderBottomSheet(
+            context = context,
+            vaultRepo = vaultRepo,
+            title = "Choose Folder",
+            subtitle = "Select a subject or nested folder destination",
+            onDismissed = null,
+            onPicked = onSelected
+        )
+    }
+
+    private fun showVaultFolderBottomSheet(
+        context: Context,
+        vaultRepo: VaultRepository,
+        title: String,
+        subtitle: String,
+        onDismissed: (() -> Unit)?,
+        onPicked: (VaultSubject, VaultChapter?) -> Unit
+    ) {
         val dialog = BottomSheetDialog(context)
         val binding = DialogSaveToVaultBinding.inflate(LayoutInflater.from(context))
         dialog.setContentView(binding.root)
@@ -351,17 +601,15 @@ object VaultDialogs {
             dialog.setOnDismissListener { onDismissed() }
         }
 
-        if (items.size == 1) {
-            val item = items.first()
-            val itemLabel = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
-            binding.tvPickerSubtitle.text = "Filing \"$itemLabel\" • immune to auto-delete"
-        } else {
-            val label = pickerTitle?.takeIf { it.isNotBlank() } ?: "${items.size} items"
-            binding.tvPickerSubtitle.text = "Filing $label (${items.size}) • immune to auto-delete"
+        // Update title cleanly if the layout has a title TextView or rely on subtitle
+        binding.tvPickerSubtitle.text = subtitle
+        if (title != "Save to Vault") {
+            val headerCol = binding.tvPickerSubtitle.parent as? LinearLayout
+            val titleView = headerCol?.getChildAt(0) as? android.widget.TextView
+            titleView?.text = title
         }
 
-        // Cap RecyclerView height cleanly to ~55% of screen height
-        val maxListHeight = (context.resources.displayMetrics.heightPixels * 0.55f).toInt()
+        val maxListHeight = (context.resources.displayMetrics.heightPixels * 0.58f).toInt()
         binding.rvVaultPicker.layoutManager = LinearLayoutManager(context)
         binding.rvVaultPicker.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
             if (v.height > maxListHeight) {
@@ -375,22 +623,35 @@ object VaultDialogs {
             }
         }
 
-        val itemIds = items.map { it.id }.toSet()
         val rows = mutableListOf<PickerRow>()
-        val fileInto: (VaultSubject, VaultChapter) -> Unit = { subject, chapter ->
-            doubtRepo.bulkAssignToVault(itemIds, subject.id, chapter.id)
-            vaultRepo.recordLastUsed(subject.id, chapter.id)
-            val toastMsg = if (items.size == 1) {
-                "Saved to ${subject.name} → ${chapter.name}"
-            } else {
-                "Saved ${items.size} items to ${subject.name} → ${chapter.name}"
-            }
-            Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
+        val pickTarget: (VaultSubject, VaultChapter?) -> Unit = { subject, chapter ->
             dialog.dismiss()
-            onFiled?.invoke(subject, chapter)
+            onPicked(subject, chapter)
         }
 
         lateinit var pickerAdapter: RecyclerView.Adapter<PickerVH>
+
+        fun appendSubtree(
+            subject: VaultSubject,
+            parentId: String?,
+            depth: Int,
+            lastChId: String?,
+            visited: MutableSet<String>
+        ) {
+            val children = vaultRepo.getChildChapters(subject.id, parentId)
+            for (child in children) {
+                if (!visited.add(child.id)) continue
+                rows.add(
+                    PickerRow.ChapterChoice(
+                        subject = subject,
+                        chapter = child,
+                        depth = depth,
+                        isLastUsed = child.id == lastChId
+                    )
+                )
+                appendSubtree(subject, child.id, depth + 1, lastChId, visited)
+            }
+        }
 
         val rebuildRows: () -> Unit = {
             rows.clear()
@@ -403,14 +664,13 @@ object VaultDialogs {
             } else {
                 null
             }
-            if (lastSub != null && lastCh != null) {
-                rows.add(PickerRow.LastUsedHeader(lastSub, lastCh))
+            if (lastSub != null) {
+                val crumb = vaultRepo.formatBreadcrumbPath(lastSub.id, lastCh?.id)
+                rows.add(PickerRow.LastUsedHeader(lastSub, lastCh, crumb))
             }
             for (s in subjects) {
                 rows.add(PickerRow.SubjectHeader(s))
-                for (c in vaultRepo.getChapters(s.id)) {
-                    rows.add(PickerRow.ChapterChoice(s, c, c.id == lastCh?.id))
-                }
+                appendSubtree(s, null, 0, lastCh?.id, mutableSetOf())
             }
             binding.tvPickerEmpty.visibility = if (subjects.isEmpty()) View.VISIBLE else View.GONE
             binding.rvVaultPicker.visibility = if (subjects.isEmpty()) View.GONE else View.VISIBLE
@@ -429,6 +689,9 @@ object VaultDialogs {
             override fun onBindViewHolder(holder: PickerVH, position: Int) {
                 val b = holder.binding
                 val density = b.root.resources.displayMetrics.density
+                val outValue = android.util.TypedValue()
+                context.theme.resolveAttribute(android.R.attr.selectableItemBackground, outValue, true)
+
                 when (val row = rows[position]) {
                     is PickerRow.LastUsedHeader -> {
                         val color = parseColorSafe(row.subject.colorHex, Color.parseColor("#A78BFA"))
@@ -436,42 +699,43 @@ object VaultDialogs {
                         b.root.setBackgroundResource(R.drawable.bg_vault_badge)
                         b.vPickerColorDot.visibility = View.VISIBLE
                         b.vPickerColorDot.backgroundTintList = android.content.res.ColorStateList.valueOf(color)
-                        b.tvPickerRowTitle.text = "${row.subject.name} → ${row.chapter.name}"
+                        b.tvPickerRowTitle.text = row.breadcrumb
                         b.tvPickerRowTitle.setTypeface(null, Typeface.BOLD)
                         b.tvPickerRowTitle.setTextColor(ContextCompat.getColor(context, R.color.text_primary))
                         b.tvPickerRowBadge.visibility = View.VISIBLE
                         b.btnPickerRowAction.visibility = View.GONE
-                        b.root.setOnClickListener { fileInto(row.subject, row.chapter) }
+                        b.root.setOnClickListener { pickTarget(row.subject, row.chapter) }
                     }
                     is PickerRow.SubjectHeader -> {
                         val color = parseColorSafe(row.subject.colorHex, Color.parseColor("#76A9FA"))
-                        b.root.setPadding((10 * density).toInt(), (10 * density).toInt(), (4 * density).toInt(), (2 * density).toInt())
-                        b.root.background = null
+                        b.root.setPadding((10 * density).toInt(), (8 * density).toInt(), (4 * density).toInt(), (2 * density).toInt())
+                        b.root.setBackgroundResource(outValue.resourceId)
                         b.vPickerColorDot.visibility = View.VISIBLE
                         b.vPickerColorDot.backgroundTintList = android.content.res.ColorStateList.valueOf(color)
                         b.tvPickerRowTitle.text = row.subject.name
                         b.tvPickerRowTitle.setTypeface(null, Typeface.BOLD)
-                        b.tvPickerRowTitle.setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
+                        b.tvPickerRowTitle.setTextColor(ContextCompat.getColor(context, R.color.text_primary))
                         b.tvPickerRowBadge.visibility = View.GONE
                         b.btnPickerRowAction.visibility = View.VISIBLE
+                        b.btnPickerRowAction.text = "+ Folder"
                         b.btnPickerRowAction.setOnClickListener {
-                            showCreateOrRenameChapterDialog(context, vaultRepo, row.subject.id) { createdChapter ->
-                                fileInto(row.subject, createdChapter)
+                            showCreateOrRenameChapterDialog(context, vaultRepo, row.subject.id, parentChapterId = null) { created ->
+                                pickTarget(row.subject, created)
                             }
                         }
-                        b.root.setOnClickListener(null)
+                        b.root.setOnClickListener { pickTarget(row.subject, null) }
                     }
                     is PickerRow.ChapterChoice -> {
                         val color = parseColorSafe(row.subject.colorHex, Color.parseColor("#A78BFA"))
-                        b.root.setPadding((28 * density).toInt(), (4 * density).toInt(), (10 * density).toInt(), (4 * density).toInt())
-                        val outValue = android.util.TypedValue()
-                        context.theme.resolveAttribute(android.R.attr.selectableItemBackground, outValue, true)
+                        val indentDp = 24 + minOf(row.depth, 5) * 16
+                        b.root.setPadding((indentDp * density).toInt(), (2 * density).toInt(), (4 * density).toInt(), (2 * density).toInt())
                         b.root.setBackgroundResource(outValue.resourceId)
                         b.vPickerColorDot.visibility = if (row.isLastUsed) View.VISIBLE else View.GONE
                         if (row.isLastUsed) {
                             b.vPickerColorDot.backgroundTintList = android.content.res.ColorStateList.valueOf(color)
                         }
-                        b.tvPickerRowTitle.text = "↳  ${row.chapter.name}"
+                        val depthPrefix = if (row.depth > 5) "↳(L${row.depth + 1}) " else "↳ "
+                        b.tvPickerRowTitle.text = "$depthPrefix${row.chapter.name}"
                         b.tvPickerRowTitle.setTypeface(null, if (row.isLastUsed) Typeface.BOLD else Typeface.NORMAL)
                         b.tvPickerRowTitle.setTextColor(
                             ContextCompat.getColor(
@@ -480,8 +744,19 @@ object VaultDialogs {
                             )
                         )
                         b.tvPickerRowBadge.visibility = View.GONE
-                        b.btnPickerRowAction.visibility = View.GONE
-                        b.root.setOnClickListener { fileInto(row.subject, row.chapter) }
+                        b.btnPickerRowAction.visibility = View.VISIBLE
+                        b.btnPickerRowAction.text = "+ Sub"
+                        b.btnPickerRowAction.setOnClickListener {
+                            showCreateOrRenameChapterDialog(
+                                context = context,
+                                vaultRepo = vaultRepo,
+                                subjectId = row.subject.id,
+                                parentChapterId = row.chapter.id
+                            ) { created ->
+                                pickTarget(row.subject, created)
+                            }
+                        }
+                        b.root.setOnClickListener { pickTarget(row.subject, row.chapter) }
                     }
                 }
             }
@@ -491,8 +766,13 @@ object VaultDialogs {
         binding.btnPickerNewSubject.setOnClickListener {
             showCreateOrRenameSubjectDialog(context, vaultRepo) { createdSubject ->
                 rebuildRows()
-                showCreateOrRenameChapterDialog(context, vaultRepo, createdSubject.id) { createdChapter ->
-                    fileInto(createdSubject, createdChapter)
+                showCreateOrRenameChapterDialog(
+                    context = context,
+                    vaultRepo = vaultRepo,
+                    subjectId = createdSubject.id,
+                    parentChapterId = null
+                ) { createdFolder ->
+                    pickTarget(createdSubject, createdFolder)
                 }
             }
         }

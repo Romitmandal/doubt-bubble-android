@@ -519,23 +519,71 @@ class DoubtRepository private constructor(context: Context) {
     ): List<DoubtItem> {
         synchronized(lock) {
             val inChapter = doubts.filter { it.isVaulted && it.vaultChapterId == chapterId }
-            val filtered = when (filter) {
-                DoubtFilter.ALL -> inChapter
-                DoubtFilter.SKIPPED_OR -> inChapter.filter { it.category == DoubtItem.CATEGORY_SKIPPED_OR }
-                DoubtFilter.DOUBTS -> inChapter.filter {
-                    it.category == DoubtItem.CATEGORY_DOUBT || it.category == DoubtItem.CATEGORY_NOTE
+            return filterAndSortVaultDoubts(inChapter, filter, extraPredicate, sortOrder)
+        }
+    }
+
+    /**
+     * Returns direct items placed inside a Vault subject root (when [chapterId] is null)
+     * or directly inside a specific Vault folder (when [chapterId] is non-null).
+     */
+    fun getDoubtsForVaultFolder(
+        subjectId: String,
+        chapterId: String?,
+        filter: DoubtFilter = DoubtFilter.ALL,
+        extraPredicate: ((DoubtItem) -> Boolean)? = null,
+        sortOrder: ChapterSortOrder = ChapterSortOrder.NEWEST
+    ): List<DoubtItem> {
+        val targetChapter = chapterId?.takeIf { it.isNotBlank() }
+        synchronized(lock) {
+            val inFolder = doubts.filter {
+                it.isVaulted &&
+                    it.vaultSubjectId == subjectId &&
+                    (if (targetChapter == null) it.vaultChapterId.isNullOrBlank() else it.vaultChapterId == targetChapter)
+            }
+            return filterAndSortVaultDoubts(inFolder, filter, extraPredicate, sortOrder)
+        }
+    }
+
+    fun getDoubtsForVaultChapterIds(
+        chapterIds: Set<String>,
+        unsolvedOnly: Boolean = false
+    ): List<DoubtItem> {
+        if (chapterIds.isEmpty()) return emptyList()
+        synchronized(lock) {
+            return doubts
+                .filter {
+                    it.isVaulted &&
+                        it.vaultChapterId != null &&
+                        it.vaultChapterId in chapterIds &&
+                        (!unsolvedOnly || !it.isEffectivelySolved)
                 }
-                DoubtFilter.SOLVED -> inChapter.filter { it.isEffectivelySolved }
+                .sortedBy { it.createdAtMillis }
+        }
+    }
+
+    private fun filterAndSortVaultDoubts(
+        source: List<DoubtItem>,
+        filter: DoubtFilter,
+        extraPredicate: ((DoubtItem) -> Boolean)?,
+        sortOrder: ChapterSortOrder
+    ): List<DoubtItem> {
+        val filtered = when (filter) {
+            DoubtFilter.ALL -> source
+            DoubtFilter.SKIPPED_OR -> source.filter { it.category == DoubtItem.CATEGORY_SKIPPED_OR }
+            DoubtFilter.DOUBTS -> source.filter {
+                it.category == DoubtItem.CATEGORY_DOUBT || it.category == DoubtItem.CATEGORY_NOTE
             }
-            val finalItems = if (extraPredicate != null) filtered.filter(extraPredicate) else filtered
-            return when (sortOrder) {
-                ChapterSortOrder.NEWEST -> finalItems.sortedByDescending { it.createdAtMillis }
-                ChapterSortOrder.OLDEST -> finalItems.sortedBy { it.createdAtMillis }
-                ChapterSortOrder.UNSOLVED_FIRST -> finalItems.sortedWith(
-                    compareBy<DoubtItem> { it.isEffectivelySolved }
-                        .thenByDescending { it.createdAtMillis }
-                )
-            }
+            DoubtFilter.SOLVED -> source.filter { it.isEffectivelySolved }
+        }
+        val finalItems = if (extraPredicate != null) filtered.filter(extraPredicate) else filtered
+        return when (sortOrder) {
+            ChapterSortOrder.NEWEST -> finalItems.sortedByDescending { it.createdAtMillis }
+            ChapterSortOrder.OLDEST -> finalItems.sortedBy { it.createdAtMillis }
+            ChapterSortOrder.UNSOLVED_FIRST -> finalItems.sortedWith(
+                compareBy<DoubtItem> { it.isEffectivelySolved }
+                    .thenByDescending { it.createdAtMillis }
+            )
         }
     }
 
@@ -597,16 +645,52 @@ class DoubtRepository private constructor(context: Context) {
     }
 
     fun getChapterStats(chapterId: String): Pair<Int, Int> {
+        return getFolderSubtreeStats(setOf(chapterId))
+    }
+
+    /**
+     * Returns (solved, total) across all given folder IDs (used for nested folder rollup stats).
+     */
+    fun getFolderSubtreeStats(chapterIds: Set<String>): Pair<Int, Int> {
+        if (chapterIds.isEmpty()) return 0 to 0
         synchronized(lock) {
             var total = 0
             var solved = 0
             for (item in doubts) {
-                if (item.isVaulted && item.vaultChapterId == chapterId) {
+                if (item.isVaulted && item.vaultChapterId != null && item.vaultChapterId in chapterIds) {
                     total++
                     if (item.isEffectivelySolved) solved++
                 }
             }
             return solved to total
+        }
+    }
+
+    data class FolderSubtreeCounts(
+        val solvedCount: Int,
+        val totalCount: Int,
+        val orCount: Int,
+        val doubtCount: Int
+    )
+
+    fun getFolderSubtreeCounts(chapterIds: Set<String>): FolderSubtreeCounts {
+        if (chapterIds.isEmpty()) return FolderSubtreeCounts(0, 0, 0, 0)
+        synchronized(lock) {
+            var total = 0
+            var solved = 0
+            var orCount = 0
+            var doubtCount = 0
+            for (item in doubts) {
+                if (item.isVaulted && item.vaultChapterId != null && item.vaultChapterId in chapterIds) {
+                    total++
+                    if (item.isEffectivelySolved) solved++
+                    when (item.category) {
+                        DoubtItem.CATEGORY_SKIPPED_OR -> orCount++
+                        DoubtItem.CATEGORY_DOUBT -> doubtCount++
+                    }
+                }
+            }
+            return FolderSubtreeCounts(solved, total, orCount, doubtCount)
         }
     }
 
@@ -624,7 +708,8 @@ class DoubtRepository private constructor(context: Context) {
         }
     }
 
-    fun assignToVault(id: String, subjectId: String, chapterId: String): Boolean {
+    fun assignToVault(id: String, subjectId: String, chapterId: String?): Boolean {
+        val cleanChapter = chapterId?.takeIf { it.isNotBlank() }
         var changed = false
         synchronized(lock) {
             val idx = doubts.indexOfFirst { it.id == id }
@@ -632,7 +717,7 @@ class DoubtRepository private constructor(context: Context) {
                 val cur = doubts[idx]
                 val next = cur.copy(
                     vaultSubjectId = subjectId,
-                    vaultChapterId = chapterId,
+                    vaultChapterId = cleanChapter,
                     isVaulted = true
                 )
                 if (next != cur) {
@@ -689,12 +774,15 @@ class DoubtRepository private constructor(context: Context) {
         return count
     }
 
-    fun unvaultByChapter(chapterId: String): Int {
+    fun unvaultByChapter(chapterId: String): Int = unvaultByChapters(setOf(chapterId))
+
+    fun unvaultByChapters(chapterIds: Set<String>): Int {
+        if (chapterIds.isEmpty()) return 0
         var count = 0
         synchronized(lock) {
             for (i in doubts.indices) {
                 val cur = doubts[i]
-                if (cur.vaultChapterId == chapterId) {
+                if (cur.vaultChapterId != null && cur.vaultChapterId in chapterIds) {
                     doubts[i] = cur.copy(
                         vaultSubjectId = null,
                         vaultChapterId = null,
@@ -730,14 +818,17 @@ class DoubtRepository private constructor(context: Context) {
         return count
     }
 
-    fun deleteItemsByChapter(chapterId: String): Int {
+    fun deleteItemsByChapter(chapterId: String): Int = deleteItemsByChapters(setOf(chapterId))
+
+    fun deleteItemsByChapters(chapterIds: Set<String>): Int {
+        if (chapterIds.isEmpty()) return 0
         var count = 0
         val pathsToDelete = mutableListOf<String>()
         synchronized(lock) {
             val iterator = doubts.iterator()
             while (iterator.hasNext()) {
                 val item = iterator.next()
-                if (item.vaultChapterId == chapterId) {
+                if (item.vaultChapterId != null && item.vaultChapterId in chapterIds) {
                     item.imagePath?.let { pathsToDelete.add(it) }
                     iterator.remove()
                     count++
@@ -754,12 +845,13 @@ class DoubtRepository private constructor(context: Context) {
         rawTitle: String,
         content: String,
         subjectId: String,
-        chapterId: String,
+        chapterId: String?,
         subjectName: String = ""
     ): AddResult {
         val today = LocalDate.now().toString()
         val trimmedTitle = rawTitle.trim()
         val trimmedContent = content.trim()
+        val cleanChapter = chapterId?.takeIf { it.isNotBlank() }
         val result: AddResult
         synchronized(lock) {
             val nextNum = computeNextNumberForDateLocked(today)
@@ -773,7 +865,7 @@ class DoubtRepository private constructor(context: Context) {
                 dateIso = today,
                 createdAtMillis = System.currentTimeMillis(),
                 resolved = false,
-                // Direct Vault notes live exclusively inside their Vault chapter until un-vaulted.
+                // Direct Vault notes live exclusively inside their Vault folder until un-vaulted.
                 sessionId = null,
                 sessionLabel = "",
                 sessionStartMillis = null,
@@ -783,7 +875,7 @@ class DoubtRepository private constructor(context: Context) {
                 questionLabel = null,
                 isSolved = false,
                 vaultSubjectId = subjectId,
-                vaultChapterId = chapterId,
+                vaultChapterId = cleanChapter,
                 isVaulted = true,
                 isDirectVaultNote = true
             )
@@ -876,57 +968,166 @@ class DoubtRepository private constructor(context: Context) {
         content: String,
         imagePath: String,
         subjectId: String,
-        chapterId: String,
+        chapterId: String?,
         subjectName: String = "",
         category: String = DoubtItem.CATEGORY_DOUBT,
         tags: List<String> = emptyList()
     ): AddResult {
+        val cleanChapter = chapterId?.takeIf { it.isNotBlank() }
+        val result = addVaultImagesBatchInternal(
+            imagePaths = listOf(imagePath),
+            subjectId = subjectId,
+            chapterId = cleanChapter,
+            subjectName = subjectName,
+            category = category,
+            tags = tags,
+            rawTitle = rawTitle,
+            content = content
+        ).first()
+        notifyListeners()
+        return result
+    }
+
+    fun addVaultImagesBatch(
+        imagePaths: List<String>,
+        subjectId: String,
+        chapterId: String?,
+        subjectName: String = "",
+        category: String = DoubtItem.CATEGORY_DOUBT,
+        tags: List<String> = emptyList()
+    ): List<AddResult> {
+        if (imagePaths.isEmpty()) return emptyList()
+        val results = addVaultImagesBatchInternal(
+            imagePaths = imagePaths,
+            subjectId = subjectId,
+            chapterId = chapterId?.takeIf { it.isNotBlank() },
+            subjectName = subjectName,
+            category = category,
+            tags = tags,
+            rawTitle = "",
+            content = ""
+        )
+        if (results.isNotEmpty()) notifyListeners()
+        return results
+    }
+
+    private fun addVaultImagesBatchInternal(
+        imagePaths: List<String>,
+        subjectId: String,
+        chapterId: String?,
+        subjectName: String,
+        category: String,
+        tags: List<String>,
+        rawTitle: String,
+        content: String
+    ): List<AddResult> {
         val today = LocalDate.now().toString()
         val trimmedTitle = rawTitle.trim()
         val trimmedContent = content.trim()
         val cleanTags = DoubtItem.normalizeTags(tags)
-        val result: AddResult
+        val results = mutableListOf<AddResult>()
+        val baseTime = System.currentTimeMillis()
         synchronized(lock) {
-            val nextNum = computeNextCaptureNumberForDateLocked(today)
-            val wasAutoNamed = trimmedTitle.isEmpty()
-            val finalTitle = if (wasAutoNamed) {
+            imagePaths.forEachIndexed { idx, imagePath ->
+                val nextNum = computeNextCaptureNumberForDateLocked(today)
+                val wasAutoNamed = trimmedTitle.isEmpty()
+                val finalTitle = if (wasAutoNamed) {
+                    val padded = nextNum.toString().padStart(2, '0')
+                    when (category) {
+                        DoubtItem.CATEGORY_SKIPPED_OR -> "#$padded • OR"
+                        DoubtItem.CATEGORY_DOUBT -> "#$padded • DOUBT"
+                        else -> "#$padded"
+                    }
+                } else {
+                    trimmedTitle
+                }
+                val item = DoubtItem(
+                    id = UUID.randomUUID().toString(),
+                    title = finalTitle,
+                    content = trimmedContent,
+                    subject = subjectName.trim(),
+                    dateIso = today,
+                    createdAtMillis = baseTime + idx,
+                    resolved = false,
+                    sessionId = null,
+                    sessionLabel = "",
+                    sessionStartMillis = null,
+                    sessionEndMillis = null,
+                    imagePath = imagePath,
+                    category = category,
+                    questionLabel = finalTitle,
+                    isSolved = false,
+                    vaultSubjectId = subjectId,
+                    vaultChapterId = chapterId,
+                    isVaulted = true,
+                    isDirectVaultNote = true,
+                    tags = cleanTags
+                )
+                doubts.add(item)
+                results.add(AddResult(item = item, wasAutoNamed = wasAutoNamed, dayDoubtNumber = nextNum))
+            }
+            if (results.isNotEmpty()) {
+                saveToDiskLocked()
+            }
+        }
+        return results
+    }
+
+    fun addSessionImagesBatch(
+        imagePaths: List<String>,
+        category: String = DoubtItem.CATEGORY_DOUBT,
+        tags: List<String> = emptyList(),
+        targetDateIso: String,
+        targetSessionId: String?,
+        targetSessionLabel: String,
+        targetStartMillis: Long?,
+        targetEndMillis: Long?
+    ): List<AddResult> {
+        if (imagePaths.isEmpty()) return emptyList()
+        val cleanDateIso = targetDateIso.takeIf { it.isNotBlank() } ?: LocalDate.now().toString()
+        val cleanTags = DoubtItem.normalizeTags(tags)
+        val isQuickOrCustom = isSyntheticSectionId(targetSessionId)
+        val cleanStart = if (isQuickOrCustom) null else targetStartMillis?.takeIf { it > 0L }
+        val cleanEnd = if (isQuickOrCustom) null else targetEndMillis?.takeIf { it > 0L }
+        val cleanSid = targetSessionId?.takeIf { it.isNotBlank() }
+        val results = mutableListOf<AddResult>()
+        val baseTime = System.currentTimeMillis()
+        synchronized(lock) {
+            imagePaths.forEachIndexed { idx, imagePath ->
+                val nextNum = computeNextCaptureNumberForDateLocked(cleanDateIso)
                 val padded = nextNum.toString().padStart(2, '0')
-                when (category) {
+                val finalTitle = when (category) {
                     DoubtItem.CATEGORY_SKIPPED_OR -> "#$padded • OR"
                     DoubtItem.CATEGORY_DOUBT -> "#$padded • DOUBT"
                     else -> "#$padded"
                 }
-            } else {
-                trimmedTitle
+                val item = DoubtItem(
+                    id = UUID.randomUUID().toString(),
+                    title = finalTitle,
+                    content = "",
+                    subject = "",
+                    dateIso = cleanDateIso,
+                    createdAtMillis = baseTime + idx,
+                    resolved = false,
+                    sessionId = cleanSid,
+                    sessionLabel = targetSessionLabel.trim(),
+                    sessionStartMillis = cleanStart,
+                    sessionEndMillis = cleanEnd,
+                    imagePath = imagePath,
+                    category = category,
+                    questionLabel = finalTitle,
+                    isSolved = false,
+                    tags = cleanTags
+                )
+                doubts.add(item)
+                results.add(AddResult(item = item, wasAutoNamed = true, dayDoubtNumber = nextNum))
             }
-            val item = DoubtItem(
-                id = UUID.randomUUID().toString(),
-                title = finalTitle,
-                content = trimmedContent,
-                subject = subjectName.trim(),
-                dateIso = today,
-                createdAtMillis = System.currentTimeMillis(),
-                resolved = false,
-                sessionId = null,
-                sessionLabel = "",
-                sessionStartMillis = null,
-                sessionEndMillis = null,
-                imagePath = imagePath,
-                category = category,
-                questionLabel = finalTitle,
-                isSolved = false,
-                vaultSubjectId = subjectId,
-                vaultChapterId = chapterId,
-                isVaulted = true,
-                isDirectVaultNote = true,
-                tags = cleanTags
-            )
-            doubts.add(item)
-            saveToDiskLocked()
-            result = AddResult(item = item, wasAutoNamed = wasAutoNamed, dayDoubtNumber = nextNum)
+            if (results.isNotEmpty()) {
+                saveToDiskLocked()
+            }
         }
-        notifyListeners()
-        return result
+        if (results.isNotEmpty()) notifyListeners()
+        return results
     }
 
     fun getDoubtsBySession(dateIso: String, sessionId: String?): List<DoubtItem> {
@@ -1091,8 +1292,9 @@ class DoubtRepository private constructor(context: Context) {
         return count
     }
 
-    fun bulkAssignToVault(ids: Set<String>, subjectId: String, chapterId: String): Int {
+    fun bulkAssignToVault(ids: Set<String>, subjectId: String, chapterId: String?): Int {
         if (ids.isEmpty()) return 0
+        val cleanChapter = chapterId?.takeIf { it.isNotBlank() }
         var count = 0
         synchronized(lock) {
             for (i in doubts.indices) {
@@ -1100,7 +1302,7 @@ class DoubtRepository private constructor(context: Context) {
                 if (!ids.contains(cur.id)) continue
                 val next = cur.copy(
                     vaultSubjectId = subjectId,
-                    vaultChapterId = chapterId,
+                    vaultChapterId = cleanChapter,
                     isVaulted = true
                 )
                 if (next != cur) {
@@ -1479,7 +1681,7 @@ class DoubtRepository private constructor(context: Context) {
                     skippedDuplicates++
                     continue
                 }
-                if (item.isVaulted && !item.vaultSubjectId.isNullOrBlank() && !item.vaultChapterId.isNullOrBlank()) {
+                if (item.isVaulted && !item.vaultSubjectId.isNullOrBlank()) {
                     val (addedSub, addedCh) = vaultRepo.ensureFolderExistsForImport(
                         subjectId = item.vaultSubjectId,
                         chapterId = item.vaultChapterId,
@@ -1765,8 +1967,7 @@ class DoubtRepository private constructor(context: Context) {
             null
         }
         val isVaulted = obj.optBoolean("isVaulted", false) &&
-            !vaultSubjectId.isNullOrBlank() &&
-            !vaultChapterId.isNullOrBlank()
+            !vaultSubjectId.isNullOrBlank()
         val isDirectVaultNote = isVaulted && obj.optBoolean("isDirectVaultNote", false)
         val tagsArr = obj.optJSONArray("tags")
         val loadedTags = if (tagsArr != null) {
@@ -1823,9 +2024,11 @@ class DoubtRepository private constructor(context: Context) {
                 put("category", item.category)
                 if (item.questionLabel != null) put("questionLabel", item.questionLabel)
                 put("isSolved", item.isEffectivelySolved)
-                if (item.isVaulted && item.vaultSubjectId != null && item.vaultChapterId != null) {
+                if (item.isVaulted && !item.vaultSubjectId.isNullOrBlank()) {
                     put("vaultSubjectId", item.vaultSubjectId)
-                    put("vaultChapterId", item.vaultChapterId)
+                    if (!item.vaultChapterId.isNullOrBlank()) {
+                        put("vaultChapterId", item.vaultChapterId)
+                    }
                     put("isVaulted", true)
                     put("isDirectVaultNote", item.isDirectVaultNote)
                 } else {

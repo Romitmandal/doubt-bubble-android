@@ -49,9 +49,9 @@
     <string name="tab_vault">Vault</string>
     <string name="hint_search">Search doubts, notes, chapters…</string>
     <string name="vault_empty_subjects_title">Your Subject Vault is empty</string>
-    <string name="vault_empty_subjects_subtitle">Save important screenshots and doubts permanently by Subject → Chapter. Vaulted items are immune to auto-delete.</string>
-    <string name="vault_empty_chapters_title">No chapters yet</string>
-    <string name="vault_empty_chapters_subtitle">Tap + New Chapter to organize doubts inside this subject.</string>
-    <string name="vault_empty_items_title">No saved items in this chapter</string>
-    <string name="vault_empty_items_subtitle">Swipe left on any card in Recent to file it here, or tap + Add Note.</string>
+    <string name="vault_empty_subjects_subtitle">Save important screenshots and doubts permanently inside nested folders. Vaulted items are immune to auto-delete.</string>
+    <string name="vault_empty_chapters_title">No folders or items yet</string>
+    <string name="vault_empty_chapters_subtitle">Tap + Add to create a folder, write a note, or import images.</string>
+    <string name="vault_empty_items_title">This folder is empty</string>
+    <string name="vault_empty_items_subtitle">Tap + Add to create a subfolder, add a note, or import images.</string>
 </resources>

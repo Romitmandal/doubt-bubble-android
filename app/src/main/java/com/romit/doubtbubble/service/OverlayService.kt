@@ -110,7 +110,14 @@ class OverlayService : Service() {
     private var pendingSingleTapRunnable: Runnable? = null
     private var pendingArcHoldRunnable: Runnable? = null
     private val actionPillAutoDismissRunnable = Runnable { hideActionPill() }
-    private val captureBarAutoDismissRunnable = Runnable { dismissCaptureBar() }
+    private val captureBarAutoDismissRunnable = Runnable {
+        if (captureBarBinding.layoutDoubtNoteInput.visibility == View.VISIBLE ||
+            captureBarBinding.layoutQNumberInput.visibility == View.VISIBLE
+        ) {
+            return@Runnable
+        }
+        dismissCaptureBar()
+    }
 
     private var lastCapturedItemId: String? = null
     private var lastCaptureNumber: Int = 0
@@ -765,8 +772,15 @@ class OverlayService : Service() {
 
     @SuppressLint("ClickableViewAccessibility")
     private fun setupCaptureBarControls() {
+        val isEditorOpen = {
+            captureBarBinding.layoutDoubtNoteInput.visibility == View.VISIBLE ||
+                captureBarBinding.layoutQNumberInput.visibility == View.VISIBLE
+        }
         val extendChipBarTimer: () -> Unit = {
-            if (isCaptureBarAttached && captureBarBinding.scrollCaptureChips.visibility == View.VISIBLE) {
+            if (isCaptureBarAttached &&
+                captureBarBinding.scrollCaptureChips.visibility == View.VISIBLE &&
+                !isEditorOpen()
+            ) {
                 uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
                 uiHandler.postDelayed(captureBarAutoDismissRunnable, CAPTURE_BAR_INTERACTION_DISMISS_MS)
             }
@@ -793,8 +807,10 @@ class OverlayService : Service() {
                 lastCaptureSection = sec
                 repository.updateQuestionLabel(id, buildCurrentCaptureLabel())
                 captureBarBinding.tvCaptureSaved.text = "Tagged $sec"
-                uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
-                uiHandler.postDelayed(captureBarAutoDismissRunnable, TAGGED_CONFIRM_DISMISS_MS)
+                if (!isEditorOpen()) {
+                    uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
+                    uiHandler.postDelayed(captureBarAutoDismissRunnable, TAGGED_CONFIRM_DISMISS_MS)
+                }
             }
         }
 
@@ -820,8 +836,6 @@ class OverlayService : Service() {
                     imm.showSoftInput(captureBarBinding.etQuickQNumber, InputMethodManager.SHOW_IMPLICIT)
                 }
             }
-            // Safety timeout so focusable overlay can never stay stranded indefinitely
-            uiHandler.postDelayed(captureBarAutoDismissRunnable, Q_INPUT_IDLE_DISMISS_MS)
         }
 
         captureBarBinding.chipAddDoubt.setOnClickListener {
@@ -841,33 +855,7 @@ class OverlayService : Service() {
                     imm.showSoftInput(captureBarBinding.etQuickDoubtNote, InputMethodManager.SHOW_IMPLICIT)
                 }
             }
-            // Same 15s idle safety timeout restores FLAG_NOT_FOCUSABLE safely
-            uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
-            uiHandler.postDelayed(captureBarAutoDismissRunnable, Q_INPUT_IDLE_DISMISS_MS)
         }
-
-        captureBarBinding.etQuickQNumber.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: Editable?) {
-                if (captureBarBinding.layoutQNumberInput.visibility == View.VISIBLE) {
-                    uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
-                    uiHandler.postDelayed(captureBarAutoDismissRunnable, Q_INPUT_IDLE_DISMISS_MS)
-                }
-            }
-        })
-
-        captureBarBinding.etQuickDoubtNote.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: Editable?) {
-                // Reset the idle safety timeout while the user types.
-                if (captureBarBinding.layoutDoubtNoteInput.visibility == View.VISIBLE) {
-                    uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
-                    uiHandler.postDelayed(captureBarAutoDismissRunnable, Q_INPUT_IDLE_DISMISS_MS)
-                }
-            }
-        })
 
         val submitQNumber: () -> Unit = {
             val digits = captureBarBinding.etQuickQNumber.text?.toString()?.trim().orEmpty()
@@ -1103,7 +1091,7 @@ class OverlayService : Service() {
                             HapticFeedbackConstants.LONG_PRESS
                         }
                         bubbleBinding.root.performHapticFeedback(failHaptic)
-                        Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
                         if (result.needsPermission) {
                             pendingVaultAfterProjection = openVaultPickerAfter
                             hasActiveProjection = false
@@ -2022,7 +2010,6 @@ class OverlayService : Service() {
         private const val CAPTURE_BAR_AUTO_DISMISS_MS = 2500L
         private const val CAPTURE_BAR_INTERACTION_DISMISS_MS = 3500L
         private const val TAGGED_CONFIRM_DISMISS_MS = 2200L
-        private const val Q_INPUT_IDLE_DISMISS_MS = 15_000L
 
         @Volatile
         var isRunning: Boolean = false
