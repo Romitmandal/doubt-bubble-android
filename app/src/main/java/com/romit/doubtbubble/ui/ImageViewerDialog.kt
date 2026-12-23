@@ -705,7 +705,7 @@ object ImageViewerDialog {
             val initialText = if (isSolution) currentItem.solutionText else currentItem.content
             if (initialText.isBlank()) {
                 openedEmptyIntoEdit = true
-                enterPanelEditMode(mode, requestFocusKeyboard = true)
+                enterPanelEditMode(mode, true)
             } else {
                 openedEmptyIntoEdit = false
                 renderPanelViewMode(mode)
@@ -933,7 +933,7 @@ object ImageViewerDialog {
 
         binding.btnViewerPanelEdit.setOnClickListener {
             val mode = activePanelMode ?: return@setOnClickListener
-            enterPanelEditMode(mode, requestFocusKeyboard = true)
+            enterPanelEditMode(mode, true)
         }
 
         binding.btnViewerPanelExpand.setOnClickListener {
