@@ -265,8 +265,11 @@ class ScreenCaptureHelper(
                                         TAG,
                                         "Frame #$attemptCount: ${software.width}x${software.height} " +
                                             "fmt=${image.format} crop=${image.cropRect} " +
-                                            "nonBlack=${stats.nonBlackSamples}/${stats.totalSamples} " +
-                                            "maxRgb=${stats.maxChannel} visible=$isCapturedContentVisible"
+                                            "interior=${stats.nonBlackSamples}/${stats.totalSamples} " +
+                                            "activeRows=${stats.activeRows}/${stats.sampledRows} " +
+                                            "interiorMaxRgb=${stats.maxChannel} " +
+                                            "edgeNonBlack=${stats.edgeNonBlackSamples} " +
+                                            "visible=$isCapturedContentVisible"
                                     )
                                 }
                                 if (stats.isBlank) {
@@ -317,10 +320,14 @@ class ScreenCaptureHelper(
                         mainHandler.postDelayed(this, RETRY_INTERVAL_MS)
                     }
                     sawOnlyBlankFrames || !isCapturedContentVisible -> {
+                        val likelyProtectedWithOverlay =
+                            frameStats != null && frameStats.edgeNonBlackSamples > 0 && frameStats.isBlank
                         Log.w(
                             TAG,
                             "Aborted black/protected capture after $attemptCount attempts: " +
-                                "visible=$isCapturedContentVisible lastStats=$frameStats"
+                                "visible=$isCapturedContentVisible " +
+                                "likelyProtectedWithOverlay=$likelyProtectedWithOverlay " +
+                                "lastStats=$frameStats"
                         )
                         deliver(
                             CaptureResult.Error(
@@ -353,10 +360,25 @@ class ScreenCaptureHelper(
         }
 
         buffer.rewind()
+        val initialRemaining = buffer.remaining()
         val rowBytes = width * pixelStride
         val rowPadding = (rowStride - rowBytes).coerceAtLeast(0)
         val rawWidth = width + rowPadding / pixelStride
         val requiredFullBytes = rawWidth.toLong() * height.toLong() * 4L
+
+        val copyPath = when {
+            rowPadding % pixelStride == 0 &&
+                pixelStride == 4 &&
+                initialRemaining.toLong() >= requiredFullBytes -> "fast"
+            pixelStride == 4 -> "row4"
+            else -> "general"
+        }
+        Log.d(
+            TAG,
+            "imageToBitmap: ${width}x${height} fmt=${image.format} " +
+                "pxStride=$pixelStride rowStride=$rowStride rowPad=$rowPadding " +
+                "remaining=$initialRemaining copyPath=$copyPath"
+        )
 
         val uncropped = if (
             rowPadding % pixelStride == 0 &&
@@ -453,7 +475,10 @@ class ScreenCaptureHelper(
     private data class FrameStats(
         val nonBlackSamples: Int,
         val totalSamples: Int,
+        val activeRows: Int,
+        val sampledRows: Int,
         val maxChannel: Int,
+        val edgeNonBlackSamples: Int,
         val isBlank: Boolean
     )
 
@@ -493,43 +518,76 @@ class ScreenCaptureHelper(
     }
 
     /**
-     * Samples 32 evenly spaced full scanlines across the main content region (10%..90% height)
-     * after opaque alpha normalization. Rejects uninitialized all-zero buffers and FLAG_SECURE
-     * black frames (including stray 1-5 pixel edge artifacts) without rejecting genuine
-     * dark-mode screens containing readable text, icons, or formulas.
+     * Samples 48 evenly spaced scanlines across the interior app-content region
+     * (8%..92% width, 10%..88% height) so system UI chrome — status bar, bottom gesture
+     * navigation pill, and left/right OEM Smart Sidebar / Edge Panel handles — cannot
+     * falsely validate a FLAG_SECURE black frame. Edge strips are counted separately
+     * strictly for diagnostic logging.
+     *
+     * Thresholds preserve legitimate dark-mode screens (including `#121212` backgrounds,
+     * multi-line text on pure `#000000`, or a single wide formula across one row) while
+     * rejecting blank/protected interiors and tiny stray overlay artifacts.
      */
     private fun analyzeFrame(bitmap: Bitmap): FrameStats {
         val w = bitmap.width
         val h = bitmap.height
         if (w <= 0 || h <= 0 || bitmap.isRecycled) {
-            return FrameStats(nonBlackSamples = 0, totalSamples = 0, maxChannel = 0, isBlank = true)
+            return FrameStats(
+                nonBlackSamples = 0,
+                totalSamples = 0,
+                activeRows = 0,
+                sampledRows = 0,
+                maxChannel = 0,
+                edgeNonBlackSamples = 0,
+                isBlank = true
+            )
         }
-        val startY = (h * 0.10f).toInt().coerceIn(0, h - 1)
-        val endY = (h * 0.90f).toInt().coerceIn(startY, h - 1)
+        val startX = (w * INTERIOR_LEFT_FRACTION).toInt().coerceIn(0, (w - 1).coerceAtLeast(0))
+        val endX = (w * INTERIOR_RIGHT_FRACTION).toInt().coerceIn(startX + 1, w)
+        val startY = (h * INTERIOR_TOP_FRACTION).toInt().coerceIn(0, h - 1)
+        val endY = (h * INTERIOR_BOTTOM_FRACTION).toInt().coerceIn(startY, h - 1)
         val span = (endY - startY).coerceAtLeast(1)
-        val sampleRows = minOf(32, span + 1)
+        val sampleRows = minOf(SAMPLE_SCANLINES, span + 1)
         val rowPixels = IntArray(w)
-        var nonBlack = 0
-        var total = 0
-        var maxChannel = 0
+        var interiorNonBlack = 0
+        var interiorTotal = 0
+        var activeRows = 0
+        var interiorMaxChannel = 0
+        var edgeNonBlack = 0
         for (i in 0 until sampleRows) {
             val y = if (sampleRows == 1) startY else startY + (span * i) / (sampleRows - 1)
             bitmap.getPixels(rowPixels, 0, w, 0, y, w, 1)
-            total += w
-            for (pixel in rowPixels) {
+            var rowNonBlack = 0
+            for (x in 0 until w) {
+                val pixel = rowPixels[x]
                 val r = (pixel ushr 16) and 0xFF
                 val g = (pixel ushr 8) and 0xFF
                 val b = pixel and 0xFF
                 val ch = maxOf(r, g, b)
-                if (ch > maxChannel) maxChannel = ch
-                if (ch > 3) nonBlack++
+                if (x in startX until endX) {
+                    interiorTotal++
+                    if (ch > interiorMaxChannel) interiorMaxChannel = ch
+                    if (ch > NON_BLACK_CHANNEL_THRESHOLD) {
+                        interiorNonBlack++
+                        rowNonBlack++
+                    }
+                } else if (ch > NON_BLACK_CHANNEL_THRESHOLD) {
+                    edgeNonBlack++
+                }
+            }
+            if (rowNonBlack >= MIN_PIXELS_FOR_ACTIVE_ROW) {
+                activeRows++
             }
         }
-        val isBlank = nonBlack < MIN_NON_BLACK_SAMPLES
+        val isBlank = interiorNonBlack < MIN_INTERIOR_NON_BLACK_SAMPLES ||
+            (activeRows < MIN_ACTIVE_ROWS && interiorNonBlack < MIN_SINGLE_ROW_NON_BLACK_SAMPLES)
         return FrameStats(
-            nonBlackSamples = nonBlack,
-            totalSamples = total,
-            maxChannel = maxChannel,
+            nonBlackSamples = interiorNonBlack,
+            totalSamples = interiorTotal,
+            activeRows = activeRows,
+            sampledRows = sampleRows,
+            maxChannel = interiorMaxChannel,
+            edgeNonBlackSamples = edgeNonBlack,
             isBlank = isBlank
         )
     }
@@ -715,7 +773,16 @@ class ScreenCaptureHelper(
         private const val MAX_WAIT_MS = 1200L
         private const val MAX_WAIT_AFTER_RESIZE_MS = 1800L
         private const val RECENT_SURFACE_RESET_WINDOW_MS = 2000L
-        private const val MIN_NON_BLACK_SAMPLES = 6
+        private const val INTERIOR_LEFT_FRACTION = 0.08f
+        private const val INTERIOR_RIGHT_FRACTION = 0.92f
+        private const val INTERIOR_TOP_FRACTION = 0.10f
+        private const val INTERIOR_BOTTOM_FRACTION = 0.88f
+        private const val SAMPLE_SCANLINES = 48
+        private const val NON_BLACK_CHANNEL_THRESHOLD = 3
+        private const val MIN_PIXELS_FOR_ACTIVE_ROW = 2
+        private const val MIN_ACTIVE_ROWS = 2
+        private const val MIN_INTERIOR_NON_BLACK_SAMPLES = 24
+        private const val MIN_SINGLE_ROW_NON_BLACK_SAMPLES = 48
         private const val OPAQUE_ALPHA_MASK = 0xFF000000.toInt()
         private const val JPEG_QUALITY = 85
     }
