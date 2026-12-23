@@ -1035,6 +1035,21 @@
                     app:iconTint="@color/vault_accent" />
 
                 <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnBulkCopy"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:minWidth="48dp"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="10dp"
+                    android:text="Copy"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp"
+                    app:icon="@drawable/ic_copy"
+                    app:iconSize="16dp"
+                    app:iconTint="@color/text_primary" />
+
+                <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnBulkUnvault"
                     style="@style/Widget.Material3.Button.TextButton"
                     android:layout_width="wrap_content"

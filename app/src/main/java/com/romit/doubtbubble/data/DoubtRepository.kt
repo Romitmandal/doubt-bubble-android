@@ -516,6 +516,154 @@ class DoubtRepository private constructor(context: Context) {
         }
     }
 
+    fun getTrashedDoubts(): List<DoubtItem> {
+        synchronized(lock) {
+            return doubts
+                .filter { it.trashed }
+                .sortedByDescending { it.trashedAt ?: it.createdAtMillis }
+        }
+    }
+
+    fun getTrashedCount(): Int {
+        synchronized(lock) {
+            return doubts.count { it.trashed }
+        }
+    }
+
+    fun restoreAllTrashed(): Int {
+        var count = 0
+        synchronized(lock) {
+            for (i in doubts.indices) {
+                val cur = doubts[i]
+                if (cur.trashed || cur.trashedAt != null) {
+                    doubts[i] = cur.copy(trashed = false, trashedAt = null)
+                    count++
+                }
+            }
+            if (count > 0) saveToDiskLocked()
+        }
+        if (count > 0) notifyListeners()
+        return count
+    }
+
+    fun emptyTrash(): Int {
+        var count = 0
+        val pathsToCheck = mutableListOf<String>()
+        synchronized(lock) {
+            val iterator = doubts.iterator()
+            while (iterator.hasNext()) {
+                val item = iterator.next()
+                if (item.trashed) {
+                    item.imagePath?.let { pathsToCheck.add(it) }
+                    iterator.remove()
+                    count++
+                }
+            }
+            if (count > 0) saveToDiskLocked()
+        }
+        if (pathsToCheck.isNotEmpty()) deleteCaptureFiles(pathsToCheck)
+        if (count > 0) notifyListeners()
+        return count
+    }
+
+    fun purgeExpiredTrashed(olderThanDays: Int, nowMillis: Long = System.currentTimeMillis()): Int {
+        if (olderThanDays <= 0) return 0
+        val retentionMillis = olderThanDays.toLong() * 86_400_000L
+        val cutoffMillis = nowMillis - retentionMillis
+        var count = 0
+        val pathsToCheck = mutableListOf<String>()
+        synchronized(lock) {
+            val iterator = doubts.iterator()
+            while (iterator.hasNext()) {
+                val item = iterator.next()
+                if (!item.trashed) continue
+                val trashedTs = item.trashedAt ?: continue
+                if (trashedTs <= cutoffMillis) {
+                    item.imagePath?.let { pathsToCheck.add(it) }
+                    iterator.remove()
+                    count++
+                }
+            }
+            if (count > 0) saveToDiskLocked()
+        }
+        if (pathsToCheck.isNotEmpty()) deleteCaptureFiles(pathsToCheck)
+        if (count > 0) notifyListeners()
+        return count
+    }
+
+    data class CopyItemsResult(
+        val copiedCount: Int,
+        val missingIds: List<String>,
+        val copiedItems: List<DoubtItem>
+    )
+
+    /**
+     * Copies one or more items (resolved by internal ID or case-insensitive shortCode) into a target
+     * Vault folder (or Recent when [targetSubjectId] is null). Creates new DoubtItem records with new
+     * UUIDs and new shortCodes while sharing the exact same imagePath reference (zero extra disk usage).
+     */
+    fun copyItemsToFolder(
+        refs: List<String>,
+        targetSubjectId: String?,
+        targetChapterId: String?,
+        targetSubjectName: String = ""
+    ): CopyItemsResult {
+        if (refs.isEmpty()) return CopyItemsResult(0, emptyList(), emptyList())
+        val uniqueRefs = refs.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        val cleanSub = targetSubjectId?.takeIf { it.isNotBlank() }
+        val cleanCh = if (cleanSub != null) targetChapterId?.takeIf { it.isNotBlank() } else null
+        val isVaultTarget = cleanSub != null
+        val cleanSubjectName = targetSubjectName.trim()
+        val today = LocalDate.now().toString()
+        val baseTime = System.currentTimeMillis()
+        val foundRefs = mutableSetOf<String>()
+        val copiedSourceIndices = mutableSetOf<Int>()
+        val copiedItems = mutableListOf<DoubtItem>()
+
+        synchronized(lock) {
+            for ((idxOffset, ref) in uniqueRefs.withIndex()) {
+                val srcIdx = resolveItemIndexLocked(ref)
+                if (srcIdx < 0) continue
+                foundRefs.add(ref)
+                if (!copiedSourceIndices.add(srcIdx)) continue
+                val src = doubts[srcIdx]
+                val copy = src.copy(
+                    id = UUID.randomUUID().toString(),
+                    shortCode = allocateShortCodeLocked(),
+                    dateIso = today,
+                    createdAtMillis = baseTime + idxOffset,
+                    subject = if (isVaultTarget && cleanSubjectName.isNotEmpty()) {
+                        cleanSubjectName
+                    } else {
+                        src.subject
+                    },
+                    sessionId = if (isVaultTarget) null else src.sessionId,
+                    sessionLabel = if (isVaultTarget) "" else src.sessionLabel,
+                    sessionStartMillis = if (isVaultTarget) null else src.sessionStartMillis,
+                    sessionEndMillis = if (isVaultTarget) null else src.sessionEndMillis,
+                    vaultSubjectId = cleanSub,
+                    vaultChapterId = cleanCh,
+                    isVaulted = isVaultTarget,
+                    isDirectVaultNote = isVaultTarget,
+                    trashed = false,
+                    trashedAt = null
+                )
+                doubts.add(copy)
+                copiedItems.add(copy)
+            }
+            if (copiedItems.isNotEmpty()) {
+                saveToDiskLocked()
+            }
+        }
+        if (copiedItems.isNotEmpty()) notifyListeners()
+        val missing = uniqueRefs.filterNot { it in foundRefs }
+        return CopyItemsResult(
+            copiedCount = copiedItems.size,
+            missingIds = missing,
+            copiedItems = copiedItems
+        )
+    }
+
     fun getAllDoubts(includeTrashed: Boolean = false): List<DoubtItem> {
         synchronized(lock) {
             return if (includeTrashed) doubts.toList() else doubts.filterNot { it.trashed }
@@ -2219,10 +2367,20 @@ class DoubtRepository private constructor(context: Context) {
     }
 
     private fun deleteCaptureFiles(paths: List<String>) {
+        if (paths.isEmpty()) return
         val dirPrefix = capturesDirCanonicalPrefix()
+        val referencedCanonicalPaths = synchronized(lock) {
+            doubts.mapNotNull { it.imagePath?.takeIf(String::isNotBlank) }
+                .mapNotNull { path -> runCatching { File(path).canonicalPath }.getOrNull() }
+                .toSet()
+        }
+        val deletedCanonical = mutableSetOf<String>()
         for (path in paths) {
             try {
                 val file = File(path)
+                val canonical = runCatching { file.canonicalPath }.getOrNull() ?: continue
+                if (canonical in referencedCanonicalPaths) continue
+                if (!deletedCanonical.add(canonical)) continue
                 if (isInsideCapturesDir(file, dirPrefix) && file.exists()) {
                     file.delete()
                 }

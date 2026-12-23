@@ -43,6 +43,7 @@ class DoubtAdapter(
     private val onDeleteClick: (DoubtItem) -> Unit,
     private val onDoubtNoteClick: (DoubtItem) -> Unit = onItemClick,
     private val onSaveToVaultClick: (DoubtItem) -> Unit = {},
+    private val onCopyToFolderClick: (DoubtItem) -> Unit = {},
     private val onRemoveFromVaultClick: (DoubtItem) -> Unit = {},
     private val onChangeMetaClick: (DoubtItem) -> Unit = {},
     private val onItemLongClick: (DoubtItem, String?) -> Unit = { _, _ -> },
@@ -711,16 +712,18 @@ class DoubtAdapter(
                 popup.menu.add(0, MENU_EDIT, 0, editLabel)
                 popup.menu.add(0, MENU_META, 1, "Change Category / Tags")
                 popup.menu.add(0, MENU_VAULT, 2, if (item.isVaulted) "Move in Vault" else "Save to Vault")
+                popup.menu.add(0, MENU_COPY_TO_FOLDER, 3, "Copy to Folder…")
                 if (item.isVaulted) {
-                    popup.menu.add(0, MENU_UNVAULT, 3, "Remove from Vault")
+                    popup.menu.add(0, MENU_UNVAULT, 4, "Remove from Vault")
                 }
-                popup.menu.add(0, MENU_MOVE_SESSION, 4, "Move to Session")
-                popup.menu.add(0, MENU_DELETE, 5, "Delete")
+                popup.menu.add(0, MENU_MOVE_SESSION, 5, "Move to Session")
+                popup.menu.add(0, MENU_DELETE, 6, "Delete")
                 popup.setOnMenuItemClickListener { menuItem ->
                     when (menuItem.itemId) {
                         MENU_EDIT -> onItemClick(item)
                         MENU_META -> onChangeMetaClick(item)
                         MENU_VAULT -> onSaveToVaultClick(item)
+                        MENU_COPY_TO_FOLDER -> onCopyToFolderClick(item)
                         MENU_UNVAULT -> onRemoveFromVaultClick(item)
                         MENU_MOVE_SESSION -> onMoveClick(item)
                         MENU_DELETE -> onDeleteClick(item)
@@ -739,6 +742,7 @@ class DoubtAdapter(
         private const val MENU_UNVAULT = 4
         private const val MENU_MOVE_SESSION = 5
         private const val MENU_DELETE = 6
+        private const val MENU_COPY_TO_FOLDER = 7
         private const val VIEW_TYPE_DAY_HEADER = 0
         private const val VIEW_TYPE_SESSION_HEADER = 1
         private const val VIEW_TYPE_DOUBT = 2

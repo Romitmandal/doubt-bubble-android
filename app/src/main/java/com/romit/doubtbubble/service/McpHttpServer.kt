@@ -420,6 +420,14 @@ class McpHttpServer(
             }
         }
 
+        // /api/items/copy (matched BEFORE /api/items/{id})
+        if (segments.size == 3 && segments[0] == "api" && segments[1] == "items" && segments[2] == "copy") {
+            return when (method) {
+                "POST" -> handleCopyItems(req.body)
+                else -> errorResponse(405, "Method Not Allowed", "Method $method not allowed for $path")
+            }
+        }
+
         // /api/items/{id}/restore
         if (segments.size == 4 && segments[0] == "api" && segments[1] == "items" && segments[3] == "restore") {
             val id = decodePathSegment(segments[2])
@@ -881,6 +889,61 @@ class McpHttpServer(
         )
     }
 
+    private fun handleCopyItems(rawBody: String): HttpResponse {
+        val json = parseJsonBody(rawBody)
+        val idsArr = json.optJSONArray("itemIds")
+            ?: return errorResponse(400, "Bad Request", "Missing 'itemIds' array")
+        val ids = mutableListOf<String>()
+        for (i in 0 until idsArr.length()) {
+            val id = idsArr.optString(i, "").trim()
+            if (id.isNotEmpty()) ids.add(id)
+        }
+        if (ids.isEmpty()) {
+            return errorResponse(400, "Bad Request", "'itemIds' array cannot be empty")
+        }
+
+        val rawTarget = optNullableString(json, "targetFolderId")?.trim()
+        val copyResult = synchronized(RepoLock.LOCK) {
+            var targetSubjectId: String? = null
+            var targetChapterId: String? = null
+            var targetSubjectName = ""
+            if (!rawTarget.isNullOrEmpty() &&
+                !rawTarget.equals("recent", ignoreCase = true) &&
+                !rawTarget.equals("unfiled", ignoreCase = true)
+            ) {
+                val targetSubject = vaultRepo.getSubjectById(rawTarget)
+                val targetChapter = if (targetSubject == null) vaultRepo.getChapterById(rawTarget) else null
+                when {
+                    targetSubject != null -> {
+                        targetSubjectId = targetSubject.id
+                        targetChapterId = null
+                        targetSubjectName = targetSubject.name
+                    }
+                    targetChapter != null -> {
+                        targetSubjectId = targetChapter.subjectId
+                        targetChapterId = targetChapter.id
+                        targetSubjectName = vaultRepo.getSubjectById(targetChapter.subjectId)?.name.orEmpty()
+                    }
+                    else -> return errorResponse(404, "Not Found", "Target folder not found")
+                }
+            }
+            doubtRepo.copyItemsToFolder(ids, targetSubjectId, targetChapterId, targetSubjectName)
+        }
+
+        val copiedArr = JSONArray()
+        for (item in copyResult.copiedItems) {
+            copiedArr.put(itemToJson(item))
+        }
+        return okResponse(
+            JSONObject().apply {
+                put("ok", true)
+                put("copiedCount", copyResult.copiedCount)
+                put("missingIds", JSONArray(copyResult.missingIds))
+                put("items", copiedArr)
+            }
+        )
+    }
+
     private fun handleUpdateItem(id: String, rawBody: String): HttpResponse {
         val json = parseJsonBody(rawBody)
 
@@ -1086,6 +1149,6 @@ class McpHttpServer(
         private const val SOCKET_TIMEOUT_MS = 10_000
         private const val MAX_HEADER_BYTES = 64 * 1024
         private const val MAX_BODY_BYTES = 5 * 1024 * 1024
-        private const val FALLBACK_VERSION = "2.6.0"
+        private const val FALLBACK_VERSION = "2.7.0"
     }
 }

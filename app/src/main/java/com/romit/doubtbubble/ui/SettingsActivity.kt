@@ -117,6 +117,7 @@ class SettingsActivity : AppCompatActivity() {
         super.onResume()
         updateStorageStatsUi()
         updateOcrStatsUi()
+        updateTrashSummaryUi()
         updateMcpBridgeUi(McpBridgeService.isRunning)
         updateBatteryStatusUi()
     }
@@ -238,6 +239,11 @@ class SettingsActivity : AppCompatActivity() {
     private fun bindStorageSection() {
         updateStorageStatsUi()
         updateOcrStatsUi()
+        updateTrashSummaryUi()
+
+        binding.rowSettingsTrashBin.setOnClickListener {
+            startActivity(TrashActivity.createIntent(this))
+        }
 
         binding.btnSettingsScanOcr.setOnClickListener {
             val missing = repository.getItemsMissingOcr().size
@@ -318,6 +324,15 @@ class SettingsActivity : AppCompatActivity() {
             } else {
                 Toast.makeText(this, "Storage is already tidy", Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+
+    private fun updateTrashSummaryUi() {
+        val count = repository.getTrashedCount()
+        binding.tvSettingsTrashSummary.text = when (count) {
+            0 -> "Trash is empty"
+            1 -> "1 item in Trash"
+            else -> "$count items in Trash"
         }
     }
 

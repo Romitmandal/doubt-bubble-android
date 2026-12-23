@@ -586,6 +586,40 @@ object VaultDialogs {
         )
     }
 
+    fun showCopyToFolderPickerForItems(
+        context: Context,
+        vaultRepo: VaultRepository,
+        doubtRepo: DoubtRepository,
+        items: List<DoubtItem>,
+        pickerTitle: String = if (items.size == 1) {
+            items.first().questionLabel?.takeIf { it.isNotBlank() } ?: items.first().title
+        } else {
+            "${items.size} items"
+        },
+        onCopied: (VaultSubject, VaultChapter?, Int) -> Unit = { _, _, _ -> }
+    ) {
+        if (items.isEmpty()) return
+        showVaultFolderBottomSheet(
+            context = context,
+            vaultRepo = vaultRepo,
+            title = "Copy to Folder",
+            subtitle = "Copies \"$pickerTitle\" — shares images with zero extra space",
+            onDismissed = null
+        ) { subject, chapter ->
+            val result = doubtRepo.copyItemsToFolder(
+                refs = items.map { it.id },
+                targetSubjectId = subject.id,
+                targetChapterId = chapter?.id,
+                targetSubjectName = subject.name
+            )
+            vaultRepo.recordLastUsed(subject.id, chapter?.id)
+            val path = vaultRepo.formatBreadcrumbPath(subject.id, chapter?.id).ifBlank { subject.name }
+            val word = if (result.copiedCount == 1) "item" else "items"
+            Toast.makeText(context, "Copied ${result.copiedCount} $word to $path", Toast.LENGTH_SHORT).show()
+            onCopied(subject, chapter, result.copiedCount)
+        }
+    }
+
     private fun showVaultFolderBottomSheet(
         context: Context,
         vaultRepo: VaultRepository,

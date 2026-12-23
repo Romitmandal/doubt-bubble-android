@@ -295,6 +295,10 @@ class MainActivity : AppCompatActivity() {
         if (autoDeleteDays > 0) {
             repository.purgeOldDoubts(autoDeleteDays)
         }
+        val trashAutoDeleteDays = sessionPrefs.trashAutoDeleteMode.days
+        if (trashAutoDeleteDays > 0) {
+            repository.purgeExpiredTrashed(trashAutoDeleteDays)
+        }
 
         if (savedInstanceState != null) {
             currentTab = runCatching {
@@ -555,6 +559,9 @@ class MainActivity : AppCompatActivity() {
             onSaveToVaultClick = { item ->
                 VaultDialogs.showSaveToVaultPicker(this, vaultRepo, repository, item)
             },
+            onCopyToFolderClick = { item ->
+                VaultDialogs.showCopyToFolderPickerForItems(this, vaultRepo, repository, listOf(item))
+            },
             onRemoveFromVaultClick = { item ->
                 val snap = DoubtRepository.VaultSnapshot(
                     vaultSubjectId = item.vaultSubjectId,
@@ -749,6 +756,9 @@ class MainActivity : AppCompatActivity() {
             },
             onSaveToVaultClick = { item ->
                 VaultDialogs.showSaveToVaultPicker(this, vaultRepo, repository, item)
+            },
+            onCopyToFolderClick = { item ->
+                VaultDialogs.showCopyToFolderPickerForItems(this, vaultRepo, repository, listOf(item))
             },
             onRemoveFromVaultClick = { item ->
                 val snap = DoubtRepository.VaultSnapshot(
@@ -1880,6 +1890,18 @@ class MainActivity : AppCompatActivity() {
                 onFiled = { _, _ -> exitSelectionMode(animate = true) }
             )
         }
+        binding.btnBulkCopy.setOnClickListener {
+            val items = getSelectedItems()
+            if (items.isEmpty()) return@setOnClickListener
+            VaultDialogs.showCopyToFolderPickerForItems(
+                context = this,
+                vaultRepo = vaultRepo,
+                doubtRepo = repository,
+                items = items,
+                pickerTitle = "${items.size} selected items",
+                onCopied = { _, _, _ -> exitSelectionMode(animate = true) }
+            )
+        }
         binding.btnBulkUnvault.setOnClickListener {
             val items = getSelectedItems()
             if (items.isEmpty()) return@setOnClickListener
@@ -2720,15 +2742,16 @@ class MainActivity : AppCompatActivity() {
         popup.menu.add(0, SESS_MENU_ADD_IMAGE, 2, "Add Image / Screenshot")
         popup.menu.add(0, SESS_MENU_MOVE_ALL, 3, "Move All to Session")
         popup.menu.add(0, SESS_MENU_VAULT_ALL, 4, "Save All to Vault")
-        popup.menu.add(0, SESS_MENU_TAG_ALL, 5, "Tag / Category All")
+        popup.menu.add(0, SESS_MENU_COPY_ALL, 5, "Copy Session to Folder…")
+        popup.menu.add(0, SESS_MENU_TAG_ALL, 6, "Tag / Category All")
         popup.menu.add(
             0,
             SESS_MENU_SOLVED_ALL,
-            6,
+            7,
             if (allSolved) "Mark All Unsolved" else "Mark All Solved"
         )
-        popup.menu.add(0, SESS_MENU_SELECT, 7, "Select Items")
-        popup.menu.add(0, SESS_MENU_CLEAR, 8, "Clear Session")
+        popup.menu.add(0, SESS_MENU_SELECT, 8, "Select Items")
+        popup.menu.add(0, SESS_MENU_CLEAR, 9, "Clear Session")
         popup.setOnMenuItemClickListener { menuItem ->
             when (menuItem.itemId) {
                 SESS_MENU_RENAME -> showRenameSessionDialog(session)
@@ -2751,6 +2774,19 @@ class MainActivity : AppCompatActivity() {
                         Toast.makeText(this, "No items in this session", Toast.LENGTH_SHORT).show()
                     } else {
                         VaultDialogs.showSaveToVaultPickerForItems(
+                            context = this,
+                            vaultRepo = vaultRepo,
+                            doubtRepo = repository,
+                            items = fullItems,
+                            pickerTitle = session.title
+                        )
+                    }
+                }
+                SESS_MENU_COPY_ALL -> {
+                    if (fullItems.isEmpty()) {
+                        Toast.makeText(this, "No items in this session", Toast.LENGTH_SHORT).show()
+                    } else {
+                        VaultDialogs.showCopyToFolderPickerForItems(
                             context = this,
                             vaultRepo = vaultRepo,
                             doubtRepo = repository,
@@ -3844,6 +3880,7 @@ class MainActivity : AppCompatActivity() {
         private const val SESS_MENU_SOLVED_ALL = 7
         private const val SESS_MENU_SELECT = 8
         private const val SESS_MENU_CLEAR = 9
+        private const val SESS_MENU_COPY_ALL = 10
 
         private const val MAX_IMPORT_DIM_PX = 2048
         private const val IMPORT_JPEG_QUALITY = 80

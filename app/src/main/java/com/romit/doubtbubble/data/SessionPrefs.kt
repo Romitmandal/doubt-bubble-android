@@ -48,6 +48,17 @@ class SessionPrefs private constructor(context: Context) {
         }
     }
 
+    enum class TrashAutoDeleteMode(val days: Int) {
+        OFF(0),
+        DAYS_7(7),
+        DAYS_30(30);
+
+        companion object {
+            fun fromDays(days: Int): TrashAutoDeleteMode =
+                entries.firstOrNull { it.days == days } ?: DAYS_30
+        }
+    }
+
     enum class OpenPromptBehavior {
         NONE,
         AUTO_30M,
@@ -143,6 +154,13 @@ class SessionPrefs private constructor(context: Context) {
         get() = AutoDeleteMode.fromDays(prefs.getInt(KEY_AUTO_DELETE_DAYS, 0))
         set(value) {
             prefs.edit().putInt(KEY_AUTO_DELETE_DAYS, value.days).apply()
+            notifyListeners()
+        }
+
+    var trashAutoDeleteMode: TrashAutoDeleteMode
+        get() = TrashAutoDeleteMode.fromDays(prefs.getInt(KEY_TRASH_AUTO_DELETE_DAYS, TrashAutoDeleteMode.DAYS_30.days))
+        set(value) {
+            prefs.edit().putInt(KEY_TRASH_AUTO_DELETE_DAYS, value.days).apply()
             notifyListeners()
         }
 
@@ -375,6 +393,7 @@ class SessionPrefs private constructor(context: Context) {
         private const val KEY_QUICK_DURATION = "setting_quick_duration"
         private const val KEY_ASK_CLEAR_AFTER_COPY = "setting_ask_clear_after_copy"
         private const val KEY_AUTO_DELETE_DAYS = "setting_auto_delete_days"
+        private const val KEY_TRASH_AUTO_DELETE_DAYS = "setting_trash_auto_delete_days"
         private const val KEY_CHAPTER_SORT_ORDER = "setting_chapter_sort_order"
 
         private val timeFormatter = DateTimeFormatter.ofPattern("hh:mm a", Locale.getDefault())

@@ -47,6 +47,11 @@
             android:exported="false"
             android:theme="@style/Theme.DoubtBubble" />
 
+        <activity
+            android:name=".ui.TrashActivity"
+            android:exported="false"
+            android:theme="@style/Theme.DoubtBubble" />
+
         <service
             android:name=".service.OverlayService"
             android:exported="false"

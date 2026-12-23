@@ -454,16 +454,11 @@ object DoubtEditorDialogs {
         item: DoubtItem
     ) {
         val displayTitle = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
-        val msg = if (!item.imagePath.isNullOrBlank()) {
-            "This item and its private screenshot will be permanently deleted."
-        } else {
-            "This doubt will be permanently removed from offline storage."
-        }
         MaterialAlertDialogBuilder(context)
-            .setTitle("Delete \"$displayTitle\"?")
-            .setMessage(msg)
-            .setPositiveButton("Delete") { _, _ ->
-                repository.deleteDoubt(item.id)
+            .setTitle("Move \"$displayTitle\" to Trash?")
+            .setMessage("You can restore it or delete it permanently from Settings → Trash Bin.")
+            .setPositiveButton("Move to Trash") { _, _ ->
+                repository.softDeleteDoubt(item.id)
             }
             .setNegativeButton("Cancel", null)
             .show()
