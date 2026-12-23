@@ -1,6 +1,9 @@
 package com.romit.doubtbubble.ui
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -17,9 +20,12 @@ import androidx.core.content.ContextCompat
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.romit.doubtbubble.R
 import com.romit.doubtbubble.data.DoubtRepository
+import com.romit.doubtbubble.data.McpBridgePrefs
 import com.romit.doubtbubble.data.SessionPrefs
 import com.romit.doubtbubble.data.VaultRepository
 import com.romit.doubtbubble.databinding.ActivitySettingsBinding
+import com.romit.doubtbubble.service.McpBridgeService
+import com.romit.doubtbubble.service.McpHttpServer
 import java.io.InputStreamReader
 import java.time.LocalDate
 import java.util.Locale
@@ -34,6 +40,30 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var repository: DoubtRepository
     private lateinit var vaultRepo: VaultRepository
     private val backupExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private var suppressMcpSwitchCallback = false
+    private var pendingStartMcpAfterNotif = false
+
+    private val mcpBridgeRunningListener: (Boolean) -> Unit = { running ->
+        if (!isFinishing && !isDestroyed) {
+            updateMcpBridgeUi(running)
+        }
+    }
+
+    private val mcpNotificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (pendingStartMcpAfterNotif) {
+            pendingStartMcpAfterNotif = false
+            if (!granted) {
+                Toast.makeText(
+                    this,
+                    "Notification permission denied — starting MCP Bridge anyway",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            startMcpBridgeService()
+        }
+    }
 
     private val createBackupLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -68,12 +98,24 @@ class SettingsActivity : AppCompatActivity() {
         bindSessionSection()
         bindBehaviourSection()
         bindStorageSection()
+        bindMcpBridgeSection()
         bindDeviceAndHelpSection()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        McpBridgeService.addRunningListener(mcpBridgeRunningListener)
+    }
+
+    override fun onStop() {
+        McpBridgeService.removeRunningListener(mcpBridgeRunningListener)
+        super.onStop()
     }
 
     override fun onResume() {
         super.onResume()
         updateStorageStatsUi()
+        updateMcpBridgeUi(McpBridgeService.isRunning)
         updateBatteryStatusUi()
     }
 
@@ -233,6 +275,105 @@ class SettingsActivity : AppCompatActivity() {
             } else {
                 Toast.makeText(this, "Storage is already tidy", Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+
+    private fun bindMcpBridgeSection() {
+        updateMcpBridgeUi(McpBridgeService.isRunning)
+
+        binding.switchMcpBridge.setOnCheckedChangeListener { _, checked ->
+            if (suppressMcpSwitchCallback) return@setOnCheckedChangeListener
+            if (checked) {
+                requestStartMcpBridge()
+            } else {
+                stopMcpBridgeService()
+            }
+        }
+        binding.rowMcpBridgeToggle.setOnClickListener {
+            binding.switchMcpBridge.toggle()
+        }
+
+        binding.btnMcpCopyToken.setOnClickListener {
+            val token = McpBridgePrefs.getOrCreateToken(this)
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("DoubtBubble MCP Token", token))
+            Toast.makeText(this, "MCP token copied to clipboard", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnMcpRegenerateToken.setOnClickListener {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Regenerate MCP Token?")
+                .setMessage("Any connected client using the previous token will get 401 Unauthorized until updated.")
+                .setPositiveButton("Regenerate") { _, _ ->
+                    val newToken = McpBridgePrefs.regenerateToken(this)
+                    binding.tvMcpTokenPreview.text = McpBridgePrefs.maskToken(newToken)
+                    Toast.makeText(this, "New MCP token generated", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
+    private fun requestStartMcpBridge() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                pendingStartMcpAfterNotif = true
+                mcpNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
+        }
+        startMcpBridgeService()
+    }
+
+    private fun startMcpBridgeService() {
+        try {
+            ContextCompat.startForegroundService(this, McpBridgeService.startIntent(this))
+            binding.tvMcpBridgeStatus.text = "Starting on ${McpHttpServer.DEFAULT_HOST}:${McpHttpServer.DEFAULT_PORT}…"
+        } catch (e: Exception) {
+            updateMcpBridgeUi(false)
+            Toast.makeText(
+                this,
+                "Could not start MCP Bridge: ${e.message ?: "unknown error"}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun stopMcpBridgeService() {
+        try {
+            startService(McpBridgeService.stopIntent(this))
+        } catch (_: Exception) {
+            stopService(McpBridgeService.stopIntent(this))
+        }
+        updateMcpBridgeUi(false)
+    }
+
+    private fun updateMcpBridgeUi(running: Boolean) {
+        suppressMcpSwitchCallback = true
+        binding.switchMcpBridge.isChecked = running
+        suppressMcpSwitchCallback = false
+
+        val token = McpBridgePrefs.getOrCreateToken(this)
+        binding.tvMcpTokenPreview.text = McpBridgePrefs.maskToken(token)
+
+        if (running) {
+            binding.tvMcpBridgeStatus.text = "Running on ${McpHttpServer.DEFAULT_HOST}:${McpHttpServer.DEFAULT_PORT}"
+            binding.tvMcpStatusPill.text = "Running"
+            binding.tvMcpStatusPill.setBackgroundResource(R.drawable.bg_status_pill_ok)
+            binding.tvMcpStatusPill.setTextColor(ContextCompat.getColor(this, R.color.success))
+            binding.bgMcpIcon.backgroundTintList = ContextCompat.getColorStateList(this, R.color.settings_bg_green)
+            binding.ivMcpIcon.imageTintList = ContextCompat.getColorStateList(this, R.color.settings_tint_green)
+        } else {
+            binding.tvMcpBridgeStatus.text = "Stopped"
+            binding.tvMcpStatusPill.text = "Stopped"
+            binding.tvMcpStatusPill.setBackgroundResource(R.drawable.bg_status_pill_neutral)
+            binding.tvMcpStatusPill.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            binding.bgMcpIcon.backgroundTintList = ContextCompat.getColorStateList(this, R.color.settings_bg_teal)
+            binding.ivMcpIcon.imageTintList = ContextCompat.getColorStateList(this, R.color.settings_tint_teal)
         }
     }
 

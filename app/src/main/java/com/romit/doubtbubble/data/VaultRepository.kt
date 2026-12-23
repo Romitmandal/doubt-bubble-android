@@ -19,7 +19,7 @@ class VaultRepository private constructor(context: Context) {
     private val storageFile = File(appContext.filesDir, STORAGE_FILE_NAME)
     private val prefs: SharedPreferences =
         appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val lock = Any()
+    private val lock = RepoLock.LOCK
     private val mainHandler = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
 
@@ -366,6 +366,123 @@ class VaultRepository private constructor(context: Context) {
         }
         if (changed) notifyListeners()
         return changed
+    }
+
+    sealed class ChapterUpdateResult {
+        data class Success(val chapter: VaultChapter, val movedCrossSubjectIds: Set<String>) : ChapterUpdateResult()
+        data object NotFound : ChapterUpdateResult()
+        data object ParentNotFound : ChapterUpdateResult()
+        data class InvalidRequest(val message: String) : ChapterUpdateResult()
+    }
+
+    /**
+     * Atomically renames and/or moves a Vault folder (chapter).
+     * Guards against self-parenting and cycles. When moved to a different subject,
+     * returns all chapter IDs in the moved subtree so DoubtRepository can update their
+     * vaultSubjectId under the shared RepoLock.
+     */
+    fun updateChapter(
+        id: String,
+        newName: String? = null,
+        updateParent: Boolean = false,
+        newParentId: String? = null
+    ): ChapterUpdateResult {
+        val movedSubtreeIds = linkedSetOf<String>()
+        var updated: VaultChapter? = null
+        var changed = false
+
+        synchronized(lock) {
+            val idx = chapters.indexOfFirst { it.id == id }
+            if (idx < 0) return ChapterUpdateResult.NotFound
+            val cur = chapters[idx]
+
+            val finalName = if (newName != null) {
+                val clean = sanitizeName(newName)
+                if (clean.isEmpty()) {
+                    return ChapterUpdateResult.InvalidRequest("Folder name cannot be empty")
+                }
+                clean
+            } else {
+                cur.name
+            }
+
+            var targetSubjectId = cur.subjectId
+            var targetParentChapterId = cur.parentChapterId
+
+            if (updateParent) {
+                val cleanParent = newParentId?.takeIf { it.isNotBlank() }
+                if (cleanParent == null) {
+                    targetParentChapterId = null
+                } else if (cleanParent == cur.id) {
+                    return ChapterUpdateResult.InvalidRequest("Cannot move a folder into itself")
+                } else {
+                    val parentSubject = subjects.firstOrNull { it.id == cleanParent }
+                    val parentChapter = chapters.firstOrNull { it.id == cleanParent }
+                    when {
+                        parentSubject != null -> {
+                            targetSubjectId = parentSubject.id
+                            targetParentChapterId = null
+                        }
+                        parentChapter != null -> {
+                            val subtree = getDescendantChapterIds(cur.id, includeSelf = true)
+                            if (cleanParent in subtree) {
+                                return ChapterUpdateResult.InvalidRequest("Cannot move a folder into its own subfolder")
+                            }
+                            targetSubjectId = parentChapter.subjectId
+                            targetParentChapterId = parentChapter.id
+                        }
+                        else -> return ChapterUpdateResult.ParentNotFound
+                    }
+                }
+            }
+
+            val crossSubject = targetSubjectId != cur.subjectId
+            if (crossSubject) {
+                movedSubtreeIds.addAll(getDescendantChapterIds(cur.id, includeSelf = true))
+            }
+
+            val nextOrder = if (updateParent &&
+                (targetSubjectId != cur.subjectId || targetParentChapterId != cur.parentChapterId)
+            ) {
+                (chapters
+                    .filter {
+                        it.id != cur.id &&
+                            it.subjectId == targetSubjectId &&
+                            effectiveParentIdLocked(it) == targetParentChapterId
+                    }
+                    .maxOfOrNull { it.sortOrder } ?: -1) + 1
+            } else {
+                cur.sortOrder
+            }
+
+            val next = cur.copy(
+                subjectId = targetSubjectId,
+                name = finalName,
+                parentChapterId = targetParentChapterId,
+                sortOrder = nextOrder
+            )
+
+            if (next != cur) {
+                chapters[idx] = next
+                changed = true
+            }
+            if (crossSubject && movedSubtreeIds.isNotEmpty()) {
+                for (i in chapters.indices) {
+                    val ch = chapters[i]
+                    if (ch.id != cur.id && ch.id in movedSubtreeIds && ch.subjectId != targetSubjectId) {
+                        chapters[i] = ch.copy(subjectId = targetSubjectId)
+                        changed = true
+                    }
+                }
+            }
+            if (changed) {
+                saveToDiskLocked()
+            }
+            updated = next
+        }
+
+        if (changed) notifyListeners()
+        return ChapterUpdateResult.Success(updated!!, movedSubtreeIds)
     }
 
     /**

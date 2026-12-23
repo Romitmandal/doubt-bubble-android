@@ -37,12 +37,16 @@
     <string name="settings_section_prompt">SESSION PREFERENCES</string>
     <string name="settings_section_behaviour">APP BEHAVIOUR</string>
     <string name="settings_section_storage">DATA &amp; STORAGE</string>
+    <string name="settings_section_mcp">LOCAL MCP BRIDGE</string>
     <string name="settings_section_device">DEVICE &amp; HELP</string>
     <string name="settings_section_cleanup">CLEANUP &amp; SAFETY</string>
     <string name="settings_section_tools">TOOLS</string>
     <string name="notification_channel_name">Floating Doubt Bubble</string>
     <string name="notification_title">DoubtBubble is active</string>
     <string name="notification_text">Double-tap for OR • Tap for menu • Hold for arc wheel</string>
+    <string name="mcp_notification_channel_name">Local MCP Bridge</string>
+    <string name="mcp_notification_title">DoubtBubble MCP Bridge</string>
+    <string name="mcp_notification_text">DoubtBubble MCP Bridge active on 127.0.0.1:8765</string>
     <string name="action_new_doubt">New Doubt</string>
     <string name="action_stop">Stop</string>
     <string name="tab_recent">Recent</string>
