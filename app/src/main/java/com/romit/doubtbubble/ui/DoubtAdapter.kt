@@ -48,6 +48,7 @@ class DoubtAdapter(
     private val onRemoveFromVaultClick: (DoubtItem) -> Unit = {},
     private val onChangeMetaClick: (DoubtItem) -> Unit = {},
     private val onItemLongClick: (DoubtItem, String?, View) -> Unit = { _, _, _ -> },
+    private val onThumbnailLongClick: (DoubtItem, String?, View) -> Unit = onItemLongClick,
     private val onToggleSelect: (DoubtItem) -> Unit = {},
     private val showVaultBadge: Boolean = true,
     private val resolveVaultSubjectName: (String?) -> String? = { null },
@@ -592,10 +593,24 @@ class DoubtAdapter(
                 binding.tvCustomTagsLine.text = ""
             }
 
+            val triggerCardMultiSelectLongClick = View.OnLongClickListener { v ->
+                v.performHapticFeedback(
+                    HapticFeedbackConstants.CLOCK_TICK,
+                    HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
+                )
+                if (inSelectionMode) {
+                    onToggleSelect(item)
+                } else {
+                    onItemLongClick(item, sectionKey, v)
+                }
+                true
+            }
+
             // Borderless cards relying on subtle surface elevation; crisp border only when selected
             if (inSelectionMode) {
                 binding.cbSolved.visibility = View.GONE
                 binding.cbSolved.setOnCheckedChangeListener(null)
+                binding.cbSolved.setOnLongClickListener(null)
                 binding.layoutSelectCheck.visibility = View.VISIBLE
                 if (isSelected) {
                     binding.ivSelectCheck.background = AppThemeManager.pillDrawable(accent)
@@ -624,6 +639,7 @@ class DoubtAdapter(
                 binding.cbSolved.setOnCheckedChangeListener { buttonView, checked ->
                     onSetSolved(item, checked, buttonView)
                 }
+                binding.cbSolved.setOnLongClickListener(triggerCardMultiSelectLongClick)
                 AppThemeManager.applyCardChrome(binding.cardDoubtRoot, palette)
             }
 
@@ -648,11 +664,15 @@ class DoubtAdapter(
                     if (inSelectionMode) onToggleSelect(item) else onThumbnailClick(item, thumb)
                 }
                 binding.cardThumbnail.setOnLongClickListener { v ->
-                    v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                     if (inSelectionMode) {
+                        v.performHapticFeedback(
+                            HapticFeedbackConstants.CLOCK_TICK,
+                            HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
+                        )
                         onToggleSelect(item)
                     } else {
-                        onItemLongClick(item, sectionKey, v)
+                        v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        onThumbnailLongClick(item, sectionKey, v)
                     }
                     true
                 }
@@ -686,15 +706,7 @@ class DoubtAdapter(
             binding.root.setOnClickListener {
                 if (inSelectionMode) onToggleSelect(item) else onItemClick(item)
             }
-            binding.root.setOnLongClickListener { v ->
-                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                if (inSelectionMode) {
-                    onToggleSelect(item)
-                } else {
-                    onItemLongClick(item, sectionKey, v)
-                }
-                true
-            }
+            binding.root.setOnLongClickListener(triggerCardMultiSelectLongClick)
             binding.btnShare.isEnabled = !inSelectionMode
             binding.btnMore.isEnabled = !inSelectionMode
             binding.btnShare.alpha = if (inSelectionMode) 0.35f else 1f

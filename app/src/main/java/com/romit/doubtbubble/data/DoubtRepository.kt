@@ -537,9 +537,9 @@ class DoubtRepository private constructor(context: Context) {
             if (changed) {
                 saveToDiskLocked()
             }
-        }
-        if (pathsToDelete.isNotEmpty()) {
-            deleteCaptureFiles(pathsToDelete)
+            if (pathsToDelete.isNotEmpty()) {
+                deleteCaptureFilesLocked(pathsToDelete)
+            }
         }
         if (changed) {
             notifyListeners()
@@ -590,8 +590,8 @@ class DoubtRepository private constructor(context: Context) {
                 }
             }
             if (count > 0) saveToDiskLocked()
+            if (pathsToCheck.isNotEmpty()) deleteCaptureFilesLocked(pathsToCheck)
         }
-        if (pathsToCheck.isNotEmpty()) deleteCaptureFiles(pathsToCheck)
         if (count > 0) notifyListeners()
         return count
     }
@@ -615,8 +615,8 @@ class DoubtRepository private constructor(context: Context) {
                 }
             }
             if (count > 0) saveToDiskLocked()
+            if (pathsToCheck.isNotEmpty()) deleteCaptureFilesLocked(pathsToCheck)
         }
-        if (pathsToCheck.isNotEmpty()) deleteCaptureFiles(pathsToCheck)
         if (count > 0) notifyListeners()
         return count
     }
@@ -1087,19 +1087,21 @@ class DoubtRepository private constructor(context: Context) {
 
     fun getDoubtsForVaultChapterIds(
         chapterIds: Set<String>,
-        unsolvedOnly: Boolean = false
+        unsolvedOnly: Boolean = false,
+        filter: DoubtFilter = DoubtFilter.ALL,
+        extraPredicate: ((DoubtItem) -> Boolean)? = null,
+        sortOrder: ChapterSortOrder = ChapterSortOrder.OLDEST
     ): List<DoubtItem> {
         if (chapterIds.isEmpty()) return emptyList()
         synchronized(lock) {
-            return doubts
-                .filter {
-                    !it.trashed &&
-                        it.isVaulted &&
-                        it.vaultChapterId != null &&
-                        it.vaultChapterId in chapterIds &&
-                        (!unsolvedOnly || !it.isEffectivelySolved)
-                }
-                .sortedBy { it.createdAtMillis }
+            val source = doubts.filter {
+                !it.trashed &&
+                    it.isVaulted &&
+                    it.vaultChapterId != null &&
+                    it.vaultChapterId in chapterIds &&
+                    (!unsolvedOnly || !it.isEffectivelySolved)
+            }
+            return filterAndSortVaultDoubts(source, filter, extraPredicate, sortOrder)
         }
     }
 
@@ -1174,16 +1176,21 @@ class DoubtRepository private constructor(context: Context) {
         }
     }
 
-    fun getDoubtsForVaultSubject(subjectId: String, unsolvedOnly: Boolean = false): List<DoubtItem> {
+    fun getDoubtsForVaultSubject(
+        subjectId: String,
+        unsolvedOnly: Boolean = false,
+        filter: DoubtFilter = DoubtFilter.ALL,
+        extraPredicate: ((DoubtItem) -> Boolean)? = null,
+        sortOrder: ChapterSortOrder = ChapterSortOrder.OLDEST
+    ): List<DoubtItem> {
         synchronized(lock) {
-            return doubts
-                .filter {
-                    !it.trashed &&
-                        it.isVaulted &&
-                        it.vaultSubjectId == subjectId &&
-                        (!unsolvedOnly || !it.isEffectivelySolved)
-                }
-                .sortedBy { it.createdAtMillis }
+            val source = doubts.filter {
+                !it.trashed &&
+                    it.isVaulted &&
+                    it.vaultSubjectId == subjectId &&
+                    (!unsolvedOnly || !it.isEffectivelySolved)
+            }
+            return filterAndSortVaultDoubts(source, filter, extraPredicate, sortOrder)
         }
     }
 
@@ -1355,8 +1362,8 @@ class DoubtRepository private constructor(context: Context) {
                 }
             }
             if (count > 0) saveToDiskLocked()
+            if (pathsToDelete.isNotEmpty()) deleteCaptureFilesLocked(pathsToDelete)
         }
-        if (pathsToDelete.isNotEmpty()) deleteCaptureFiles(pathsToDelete)
         if (count > 0) notifyListeners()
         return count
     }
@@ -1378,8 +1385,8 @@ class DoubtRepository private constructor(context: Context) {
                 }
             }
             if (count > 0) saveToDiskLocked()
+            if (pathsToDelete.isNotEmpty()) deleteCaptureFilesLocked(pathsToDelete)
         }
-        if (pathsToDelete.isNotEmpty()) deleteCaptureFiles(pathsToDelete)
         if (count > 0) notifyListeners()
         return count
     }
@@ -2105,9 +2112,9 @@ class DoubtRepository private constructor(context: Context) {
             if (count > 0) {
                 saveToDiskLocked()
             }
-        }
-        if (pathsToDelete.isNotEmpty()) {
-            deleteCaptureFiles(pathsToDelete)
+            if (pathsToDelete.isNotEmpty()) {
+                deleteCaptureFilesLocked(pathsToDelete)
+            }
         }
         if (count > 0) notifyListeners()
         return count
@@ -2148,9 +2155,9 @@ class DoubtRepository private constructor(context: Context) {
             if (count > 0) {
                 saveToDiskLocked()
             }
-        }
-        if (pathsToDelete.isNotEmpty()) {
-            deleteCaptureFiles(pathsToDelete)
+            if (pathsToDelete.isNotEmpty()) {
+                deleteCaptureFilesLocked(pathsToDelete)
+            }
         }
         if (count > 0) {
             notifyListeners()
@@ -2184,9 +2191,9 @@ class DoubtRepository private constructor(context: Context) {
             if (count > 0) {
                 saveToDiskLocked()
             }
-        }
-        if (pathsToDelete.isNotEmpty()) {
-            deleteCaptureFiles(pathsToDelete)
+            if (pathsToDelete.isNotEmpty()) {
+                deleteCaptureFilesLocked(pathsToDelete)
+            }
         }
         if (count > 0) {
             notifyListeners()
@@ -2237,7 +2244,12 @@ class DoubtRepository private constructor(context: Context) {
             val root = JSONObject(trimmed)
             doubtsArr = root.optJSONArray("doubts")
                 ?: throw IllegalArgumentException("Missing \"doubts\" array in backup JSON")
-            vaultObj = root.optJSONObject("vault")
+            vaultObj = if (root.has("vault") && !root.isNull("vault")) {
+                root.optJSONObject("vault")
+                    ?: throw IllegalArgumentException("Invalid \"vault\" section in backup JSON")
+            } else {
+                null
+            }
         } else if (trimmed.startsWith("[")) {
             doubtsArr = JSONArray(trimmed)
             vaultObj = null
@@ -2245,59 +2257,89 @@ class DoubtRepository private constructor(context: Context) {
             throw IllegalArgumentException("Unsupported JSON format")
         }
 
-        val vaultImport = vaultRepo.importFromJsonObject(vaultObj)
-        var importedSubs = vaultImport.importedSubjects
-        var importedChs = vaultImport.importedChapters
-        var importedDoubts = 0
-        var skippedDuplicates = 0
-
-        val parsedItems = mutableListOf<DoubtItem>()
+        // Stage and validate Vault data and every doubt record BEFORE mutating any repository.
+        vaultRepo.validateImportJson(vaultObj)
+        val parsedItems = ArrayList<DoubtItem>(doubtsArr.length())
         for (i in 0 until doubtsArr.length()) {
-            val obj = doubtsArr.optJSONObject(i) ?: continue
+            val obj = doubtsArr.optJSONObject(i)
+                ?: throw IllegalArgumentException("Invalid doubt entry at index $i")
             parsedItems.add(parseDoubtJson(obj, validateLocalImageExists = true))
         }
+
+        var importedSubs = 0
+        var importedChs = 0
+        var importedDoubts = 0
+        var skippedDuplicates = 0
 
         synchronized(lock) {
             val existingIds = doubts.map { it.id }.toMutableSet()
             val existingCodes = doubts
                 .mapNotNull { it.shortCode.trim().takeIf(String::isNotEmpty)?.lowercase(Locale.ROOT) }
                 .toMutableSet()
+
+            var nextShortCodeCandidate = refPrefs.getInt(KEY_NEXT_SHORT_CODE, 1).coerceAtLeast(1)
+            val maxExistingCode = doubts.mapNotNull { DoubtItem.parseShortCodeNumber(it.shortCode) }.maxOrNull() ?: 0
+            if (maxExistingCode >= nextShortCodeCandidate) {
+                nextShortCodeCandidate = maxExistingCode + 1
+            }
+            val initialShortCodeCounter = refPrefs.getInt(KEY_NEXT_SHORT_CODE, 1)
+
+            val stagedItems = mutableListOf<DoubtItem>()
             for (item in parsedItems) {
                 if (!existingIds.add(item.id)) {
                     skippedDuplicates++
                     continue
                 }
-                if (item.isVaulted && !item.vaultSubjectId.isNullOrBlank()) {
-                    val (addedSub, addedCh) = vaultRepo.ensureFolderExistsForImport(
-                        subjectId = item.vaultSubjectId,
-                        chapterId = item.vaultChapterId,
-                        subjectNameHint = item.subject
-                    )
-                    importedSubs += addedSub
-                    importedChs += addedCh
-                }
                 val candidateCode = item.shortCode.trim()
                 val finalItem = if (candidateCode.isBlank() ||
                     !existingCodes.add(candidateCode.lowercase(Locale.ROOT))
                 ) {
-                    val fresh = allocateShortCodeLocked()
-                    existingCodes.add(fresh.lowercase(Locale.ROOT))
+                    var fresh: String
+                    do {
+                        fresh = DoubtItem.formatShortCode(nextShortCodeCandidate++)
+                    } while (!existingCodes.add(fresh.lowercase(Locale.ROOT)))
                     item.copy(shortCode = fresh)
                 } else {
                     val parsedNum = DoubtItem.parseShortCodeNumber(candidateCode)
-                    if (parsedNum != null) {
-                        val stored = refPrefs.getInt(KEY_NEXT_SHORT_CODE, 1)
-                        if (parsedNum >= stored) {
-                            refPrefs.edit().putInt(KEY_NEXT_SHORT_CODE, parsedNum + 1).commit()
-                        }
+                    if (parsedNum != null && parsedNum >= nextShortCodeCandidate) {
+                        nextShortCodeCandidate = parsedNum + 1
                     }
                     item
                 }
-                doubts.add(finalItem)
-                importedDoubts++
+                stagedItems.add(finalItem)
             }
-            if (importedDoubts > 0) {
-                saveToDiskLocked()
+
+            // Commit phase: apply Vault import and doubts together while holding RepoLock.
+            val vaultImport = vaultRepo.importFromJsonObject(vaultObj)
+            importedSubs = vaultImport.importedSubjects
+            importedChs = vaultImport.importedChapters
+
+            val prevDoubtsSize = doubts.size
+            try {
+                for (item in stagedItems) {
+                    if (item.isVaulted && !item.vaultSubjectId.isNullOrBlank()) {
+                        val (addedSub, addedCh) = vaultRepo.ensureFolderExistsForImport(
+                            subjectId = item.vaultSubjectId,
+                            chapterId = item.vaultChapterId,
+                            subjectNameHint = item.subject
+                        )
+                        importedSubs += addedSub
+                        importedChs += addedCh
+                    }
+                    doubts.add(item)
+                }
+                if (stagedItems.isNotEmpty()) {
+                    saveToDiskLocked()
+                    importedDoubts = stagedItems.size
+                    if (nextShortCodeCandidate != initialShortCodeCounter) {
+                        refPrefs.edit().putInt(KEY_NEXT_SHORT_CODE, nextShortCodeCandidate).commit()
+                    }
+                }
+            } catch (e: Exception) {
+                if (doubts.size > prevDoubtsSize) {
+                    doubts.subList(prevDoubtsSize, doubts.size).clear()
+                }
+                throw e
             }
         }
         if (importedDoubts > 0) {
@@ -2417,36 +2459,95 @@ class DoubtRepository private constructor(context: Context) {
         )
     }
 
+    /**
+     * Copy-on-write helper for screenshot edits (rotate/crop).
+     * Returns the item's existing imagePath when only 1 item (active or trashed) references the file;
+     * if 2+ items share it, copies to a new unique file inside capturesDir, updates only [itemId],
+     * persists the change, and returns the new path.
+     */
+    fun getWritableImagePath(itemId: String): String? {
+        var changed = false
+        val resultPath: String? = synchronized(lock) {
+            val idx = doubts.indexOfFirst { it.id == itemId }
+            if (idx < 0) return null
+            val target = doubts[idx]
+            val currentPath = target.imagePath?.takeIf { it.isNotBlank() } ?: return null
+            val srcFile = File(currentPath)
+            if (!srcFile.exists()) return null
+            val targetCanonical = runCatching { srcFile.canonicalPath }.getOrNull() ?: return null
+            val refCount = doubts.count { item ->
+                val p = item.imagePath?.takeIf(String::isNotBlank) ?: return@count false
+                val c = runCatching { File(p).canonicalPath }.getOrNull() ?: return@count false
+                c == targetCanonical
+            }
+            if (refCount <= 1) {
+                return currentPath
+            }
+            val dir = capturesDir()
+            val ext = srcFile.extension.takeIf { it.isNotBlank() } ?: "jpg"
+            val newFile = File(
+                dir,
+                "edit_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.$ext"
+            )
+            val tmpFile = File(dir, "${newFile.name}.tmp")
+            try {
+                srcFile.copyTo(tmpFile, overwrite = true)
+                if (!tmpFile.renameTo(newFile)) {
+                    tmpFile.copyTo(newFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                if (!newFile.exists() || newFile.length() <= 0L) {
+                    runCatching { tmpFile.delete() }
+                    runCatching { newFile.delete() }
+                    return null
+                }
+                doubts[idx] = target.copy(imagePath = newFile.absolutePath)
+                saveToDiskLocked()
+                changed = true
+                newFile.absolutePath
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to copy shared screenshot for CoW edit: $currentPath", e)
+                runCatching { tmpFile.delete() }
+                runCatching { newFile.delete() }
+                null
+            }
+        }
+        if (changed) {
+            notifyListeners()
+        }
+        return resultPath
+    }
+
     fun cleanOrphanCaptureFiles(): Int {
-        if (!capturesDir.exists()) return 0
-        val dirPrefix = capturesDirCanonicalPrefix()
-        val referencedCanonicalPaths = synchronized(lock) {
-            doubts.mapNotNull { it.imagePath?.takeIf(String::isNotBlank) }
+        synchronized(lock) {
+            if (!capturesDir.exists()) return 0
+            val dirPrefix = capturesDirCanonicalPrefix()
+            val referencedCanonicalPaths = doubts
+                .mapNotNull { it.imagePath?.takeIf(String::isNotBlank) }
                 .mapNotNull { path ->
                     runCatching { File(path).canonicalPath }.getOrNull()
                 }
                 .toSet()
-        }
-        val files = capturesDir.listFiles() ?: return 0
-        var deletedCount = 0
-        for (file in files) {
-            if (!file.isFile || !isInsideCapturesDir(file, dirPrefix)) continue
-            val canonical = runCatching { file.canonicalPath }.getOrNull() ?: continue
-            if (canonical !in referencedCanonicalPaths && file.delete()) {
-                deletedCount++
+            val files = capturesDir.listFiles() ?: return 0
+            var deletedCount = 0
+            for (file in files) {
+                if (!file.isFile || !isInsideCapturesDir(file, dirPrefix)) continue
+                val canonical = runCatching { file.canonicalPath }.getOrNull() ?: continue
+                if (canonical !in referencedCanonicalPaths && file.delete()) {
+                    deletedCount++
+                }
             }
+            return deletedCount
         }
-        return deletedCount
     }
 
-    private fun deleteCaptureFiles(paths: List<String>) {
+    private fun deleteCaptureFilesLocked(paths: List<String>) {
         if (paths.isEmpty()) return
         val dirPrefix = capturesDirCanonicalPrefix()
-        val referencedCanonicalPaths = synchronized(lock) {
-            doubts.mapNotNull { it.imagePath?.takeIf(String::isNotBlank) }
-                .mapNotNull { path -> runCatching { File(path).canonicalPath }.getOrNull() }
-                .toSet()
-        }
+        val referencedCanonicalPaths = doubts
+            .mapNotNull { it.imagePath?.takeIf(String::isNotBlank) }
+            .mapNotNull { path -> runCatching { File(path).canonicalPath }.getOrNull() }
+            .toSet()
         val deletedCanonical = mutableSetOf<String>()
         for (path in paths) {
             try {

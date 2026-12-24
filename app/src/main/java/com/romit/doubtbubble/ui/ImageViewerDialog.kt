@@ -908,11 +908,11 @@ object ImageViewerDialog {
         binding.actionViewerRotate.setOnClickListener {
             if (isClosing || isProcessing || imageExecutor.isShutdown) return@setOnClickListener
             val targetPath = currentItem.imagePath ?: return@setOnClickListener
-            val targetFile = File(targetPath)
-            if (!targetFile.exists()) {
+            if (!File(targetPath).exists()) {
                 Toast.makeText(context, "Screenshot file not found", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
+            val itemId = currentItem.id
             val targetIndex = currentIndex
             isProcessing = true
             binding.actionViewerRotate.isEnabled = false
@@ -921,7 +921,13 @@ object ImageViewerDialog {
             binding.actionViewerEditCrop.alpha = 0.5f
             try {
                 imageExecutor.execute {
-                    val rotated = rotateImageFileClockwise90(targetFile)
+                    val writablePath = repository.getWritableImagePath(itemId)
+                    val writableFile = writablePath?.let { File(it) }
+                    val rotated = if (writableFile != null && writableFile.exists()) {
+                        rotateImageFileClockwise90(writableFile)
+                    } else {
+                        null
+                    }
                     mainHandler.post {
                         isProcessing = false
                         val hostAlive = context !is Activity || (!context.isFinishing && !context.isDestroyed)
@@ -932,12 +938,18 @@ object ImageViewerDialog {
                         binding.actionViewerRotate.alpha = if (isDockExpanded) 1f else 0f
                         binding.actionViewerEditCrop.isEnabled = isDockExpanded
                         binding.actionViewerEditCrop.alpha = if (isDockExpanded) 1f else 0f
-                        if (rotated != null) {
-                            evictCacheForPath(targetFile.absolutePath)
-                            val newKey = cacheKeyForFile(targetFile)
+                        if (rotated != null && writableFile != null) {
+                            val newPath = writableFile.absolutePath
+                            val updatedItem = pageItems[targetIndex].copy(imagePath = newPath)
+                            pageItems[targetIndex] = updatedItem
+                            if (currentIndex == targetIndex) {
+                                currentItem = updatedItem
+                            }
+                            evictCacheForPath(newPath)
+                            val newKey = cacheKeyForFile(writableFile)
                             bitmapCache.put(newKey, rotated)
                             pagerAdapter.notifyItemChanged(targetIndex)
-                            onImageRotated?.invoke(targetFile.absolutePath)
+                            onImageRotated?.invoke(newPath)
                         } else {
                             Toast.makeText(context, "Could not rotate screenshot", Toast.LENGTH_SHORT).show()
                         }
@@ -998,8 +1010,7 @@ object ImageViewerDialog {
         binding.btnViewerCropSave.setOnClickListener {
             if (isClosing || isProcessing || imageExecutor.isShutdown) return@setOnClickListener
             val targetPath = currentItem.imagePath ?: return@setOnClickListener
-            val targetFile = File(targetPath)
-            if (!targetFile.exists()) {
+            if (!File(targetPath).exists()) {
                 Toast.makeText(context, "Screenshot file not found", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
@@ -1008,13 +1019,20 @@ object ImageViewerDialog {
                 Toast.makeText(context, "Adjust crop box first", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
+            val itemId = currentItem.id
             val targetIndex = currentIndex
             isProcessing = true
             binding.btnViewerCropSave.isEnabled = false
             binding.btnViewerCropCancel.isEnabled = false
             try {
                 imageExecutor.execute {
-                    val cropped = cropImageFileNormalized(targetFile, normRect)
+                    val writablePath = repository.getWritableImagePath(itemId)
+                    val writableFile = writablePath?.let { File(it) }
+                    val cropped = if (writableFile != null && writableFile.exists()) {
+                        cropImageFileNormalized(writableFile, normRect)
+                    } else {
+                        null
+                    }
                     mainHandler.post {
                         isProcessing = false
                         val hostAlive = context !is Activity || (!context.isFinishing && !context.isDestroyed)
@@ -1023,13 +1041,19 @@ object ImageViewerDialog {
                         }
                         binding.btnViewerCropSave.isEnabled = true
                         binding.btnViewerCropCancel.isEnabled = true
-                        if (cropped != null) {
-                            evictCacheForPath(targetFile.absolutePath)
-                            val newKey = cacheKeyForFile(targetFile)
+                        if (cropped != null && writableFile != null) {
+                            val newPath = writableFile.absolutePath
+                            val updatedItem = pageItems[targetIndex].copy(imagePath = newPath)
+                            pageItems[targetIndex] = updatedItem
+                            if (currentIndex == targetIndex) {
+                                currentItem = updatedItem
+                            }
+                            evictCacheForPath(newPath)
+                            val newKey = cacheKeyForFile(writableFile)
                             bitmapCache.put(newKey, cropped)
                             setCropMode(false)
                             pagerAdapter.notifyItemChanged(targetIndex)
-                            onImageRotated?.invoke(targetFile.absolutePath)
+                            onImageRotated?.invoke(newPath)
                             Toast.makeText(context, "Screenshot cropped", Toast.LENGTH_SHORT).show()
                         } else {
                             Toast.makeText(context, "Could not crop screenshot", Toast.LENGTH_SHORT).show()

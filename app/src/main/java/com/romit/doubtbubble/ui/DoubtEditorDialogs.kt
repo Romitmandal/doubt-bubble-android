@@ -11,6 +11,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.ImageView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.google.android.material.chip.Chip
@@ -73,14 +74,29 @@ object DoubtEditorDialogs {
         val dialog = MaterialAlertDialogBuilder(activity)
             .setTitle("Add Note • ${session.title}")
             .setView(dialogBinding.root)
-            .setPositiveButton("Add") { _, _ ->
+            .setPositiveButton("Add", null)
+            .setNegativeButton("Cancel", null)
+            .create()
+
+        dialog.setCanceledOnTouchOutside(false)
+
+        dialog.window?.setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        )
+        dialog.setOnShowListener {
+            AppThemeManager.styleAlertDialog(dialog, palette)
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val title = dialogBinding.etEditTitle.text?.toString()?.trim().orEmpty()
                 val content = dialogBinding.etEditContent.text?.toString()?.trim().orEmpty()
                 val solutionText = dialogBinding.etEditSolution.text?.toString()?.trim().orEmpty()
                 if (title.isEmpty() && content.isEmpty() && solutionText.isEmpty()) {
+                    dialogBinding.tilEditContent.error = "Enter a title or note first"
                     Toast.makeText(activity, "Enter a title or note first", Toast.LENGTH_SHORT).show()
-                    return@setPositiveButton
+                    dialogBinding.etEditContent.requestFocus()
+                    return@setOnClickListener
                 }
+                dialogBinding.tilEditContent.error = null
                 val pendingTag = dialogBinding.etEditNewTag.text?.toString().orEmpty()
                 val normalizedPending = DoubtItem.normalizeTag(pendingTag)
                 val isDuplicatePending = normalizedPending.isNotEmpty() &&
@@ -124,18 +140,8 @@ object DoubtEditorDialogs {
                     solutionText = solutionText
                 )
                 Toast.makeText(activity, "Added note to ${session.title}", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
             }
-            .setNegativeButton("Cancel", null)
-            .create()
-
-        dialog.setCanceledOnTouchOutside(false)
-
-        dialog.window?.setSoftInputMode(
-            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
-                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-        )
-        dialog.setOnShowListener {
-            AppThemeManager.styleAlertDialog(dialog, palette)
             dialogBinding.etEditContent.requestFocus()
             dialogBinding.etEditContent.post {
                 val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager

@@ -421,6 +421,7 @@ class ReviseActivity : AppCompatActivity() {
                     ) { shareItem(it) }
                 },
                 onImageRotated = { rotatedPath ->
+                    refreshCurrentCardMetadata()
                     val active = queue.firstOrNull()
                     if (active?.imagePath == rotatedPath) {
                         binding.ivReviseThumb.tag = rotatedPath

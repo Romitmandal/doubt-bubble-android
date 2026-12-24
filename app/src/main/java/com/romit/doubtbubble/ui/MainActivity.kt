@@ -71,10 +71,8 @@ import com.romit.doubtbubble.model.VaultSubject
 import com.romit.doubtbubble.service.OcrHelper
 import com.romit.doubtbubble.service.OverlayService
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStreamReader
-import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -616,6 +614,13 @@ class MainActivity : AppCompatActivity() {
                 if (isSelectionMode) {
                     toggleItemSelection(item.id)
                 } else {
+                    enterSelectionMode(initialIds = setOf(item.id), scopeSessionKey = sectionKey)
+                }
+            },
+            onThumbnailLongClick = { item, sectionKey, _ ->
+                if (isSelectionMode) {
+                    toggleItemSelection(item.id)
+                } else {
                     showPeekPreview(item, sectionKey)
                 }
             },
@@ -830,6 +835,13 @@ class MainActivity : AppCompatActivity() {
                 DoubtEditorDialogs.showBulkTagDialog(this, repository, listOf(item), label, ::showUndoPill)
             },
             onItemLongClick = { item, _, _ ->
+                if (isSelectionMode) {
+                    toggleItemSelection(item.id)
+                } else {
+                    enterSelectionMode(initialIds = setOf(item.id), scopeSessionKey = null)
+                }
+            },
+            onThumbnailLongClick = { item, _, _ ->
                 if (isSelectionMode) {
                     toggleItemSelection(item.id)
                 } else {
@@ -1637,20 +1649,25 @@ class MainActivity : AppCompatActivity() {
                         DoubtShareHelper.showShareCategoryDialog(this, allItems, folderBreadcrumb)
                     }
                     2 -> {
-                        val directItems = repository.getDoubtsForVaultFolder(
-                            subjectId = subject.id,
-                            chapterId = chapter?.id,
-                            filter = currentVaultFilter,
-                            extraPredicate = buildVaultChapterExtraPredicate(selectedVaultTagFilter),
-                            sortOrder = sessionPrefs.chapterSortOrder
-                        )
-                        val items = if (directItems.isNotEmpty()) {
-                            directItems
-                        } else if (chapter != null) {
+                        val extraPred = buildVaultChapterExtraPredicate(selectedVaultTagFilter)
+                        val items = if (chapter != null) {
                             val subtreeIds = vaultRepo.getDescendantChapterIds(chapter.id, includeSelf = true)
-                            repository.getDoubtsForVaultChapterIds(subtreeIds, unsolvedOnly = false)
+                                .ifEmpty { setOf(chapter.id) }
+                            repository.getDoubtsForVaultChapterIds(
+                                chapterIds = subtreeIds,
+                                unsolvedOnly = false,
+                                filter = currentVaultFilter,
+                                extraPredicate = extraPred,
+                                sortOrder = sessionPrefs.chapterSortOrder
+                            )
                         } else {
-                            repository.getDoubtsForVaultSubject(subject.id, unsolvedOnly = false)
+                            repository.getDoubtsForVaultSubject(
+                                subjectId = subject.id,
+                                unsolvedOnly = false,
+                                filter = currentVaultFilter,
+                                extraPredicate = extraPred,
+                                sortOrder = sessionPrefs.chapterSortOrder
+                            )
                         }
                         if (items.isEmpty()) {
                             Toast.makeText(this, "No items to copy in this folder", Toast.LENGTH_SHORT).show()
@@ -3259,48 +3276,57 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, "Importing ${uris.size} images…", Toast.LENGTH_SHORT).show()
         try {
             imageImportExecutor.execute {
-                val existingHashesBySize = collectExistingImageHashesBySize(target)
                 val destDir = repository.capturesDir()
                 val savedPaths = mutableListOf<String>()
-                var skippedDuplicates = 0
                 var failedCount = 0
+                val failureReasons = linkedSetOf<String>()
 
-                for (uri in uris) {
-                    val tempFile = copyAndCompressImageToTemp(uri, destDir)
+                uris.forEachIndexed { idx, uri ->
+                    var errorReason: String? = null
+                    val tempFile = copyAndCompressImageToTemp(uri, destDir) { reason ->
+                        errorReason = reason
+                    }
                     if (tempFile == null) {
+                        val reason = errorReason ?: "Could not decode image"
+                        Log.w(TAG, "Batch import failed for [$idx] $uri: $reason")
+                        failureReasons.add(reason)
                         failedCount++
-                        continue
+                        return@forEachIndexed
                     }
                     val size = tempFile.length()
                     if (size <= 0L) {
                         tempFile.delete()
+                        val reason = "Encoded image was empty"
+                        Log.w(TAG, "Batch import failed for [$idx] $uri: $reason")
+                        failureReasons.add(reason)
                         failedCount++
-                        continue
-                    }
-                    val hash = computeFileSha256(tempFile)
-                    val knownHashes = existingHashesBySize.getOrPut(size) { mutableSetOf() }
-                    if (hash != null && !knownHashes.add(hash)) {
-                        tempFile.delete()
-                        skippedDuplicates++
-                        continue
+                        return@forEachIndexed
                     }
                     val finalFile = File(
                         destDir,
-                        "import_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.jpg"
+                        "import_${System.currentTimeMillis()}_${idx}_${UUID.randomUUID().toString().take(8)}.jpg"
                     )
                     val renamed = tempFile.renameTo(finalFile) || run {
                         try {
                             tempFile.copyTo(finalFile, overwrite = true)
                             tempFile.delete()
                             true
-                        } catch (_: Exception) {
+                        } catch (e: Exception) {
                             tempFile.delete()
+                            val reason = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                            Log.w(TAG, "Batch import save failed for [$idx] $uri: $reason", e)
+                            failureReasons.add(reason)
                             false
                         }
                     }
                     if (!renamed || !finalFile.exists() || finalFile.length() <= 0L) {
+                        if (renamed) {
+                            val reason = "Saved file missing or empty"
+                            Log.w(TAG, "Batch import failed for [$idx] $uri: $reason")
+                            failureReasons.add(reason)
+                        }
                         failedCount++
-                        continue
+                        return@forEachIndexed
                     }
                     savedPaths.add(finalFile.absolutePath)
                 }
@@ -3353,59 +3379,18 @@ class MainActivity : AppCompatActivity() {
                         } else {
                             append("No new images imported")
                         }
-                        if (skippedDuplicates > 0) {
-                            append(" ($skippedDuplicates duplicate${if (skippedDuplicates == 1) "" else "s"} skipped)")
-                        }
                         if (failedCount > 0) {
                             append(" • $failedCount failed")
+                            val firstReason = failureReasons.firstOrNull()?.take(80)
+                            if (!firstReason.isNullOrBlank()) {
+                                append(" ($firstReason)")
+                            }
                         }
                     }
                     Toast.makeText(this, summary, Toast.LENGTH_LONG).show()
                 }
             }
         } catch (_: RejectedExecutionException) {
-        }
-    }
-
-    private fun collectExistingImageHashesBySize(target: PendingImageTarget): MutableMap<Long, MutableSet<String>> {
-        val existingItems = when (target) {
-            is PendingImageTarget.VaultTarget -> repository.getDoubtsForVaultFolder(
-                subjectId = target.subjectId,
-                chapterId = target.chapterId,
-                filter = DoubtFilter.ALL
-            )
-            is PendingImageTarget.SessionTarget -> repository.getDoubtsBySession(
-                dateIso = target.dateIso,
-                sessionId = target.sessionId
-            )
-        }
-        val map = mutableMapOf<Long, MutableSet<String>>()
-        for (item in existingItems) {
-            val path = item.imagePath?.takeIf { it.isNotBlank() } ?: continue
-            val file = File(path)
-            if (!file.exists() || !file.isFile) continue
-            val len = file.length()
-            if (len <= 0L) continue
-            val hash = computeFileSha256(file) ?: continue
-            map.getOrPut(len) { mutableSetOf() }.add(hash)
-        }
-        return map
-    }
-
-    private fun computeFileSha256(file: File): String? {
-        return try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            FileInputStream(file).use { input ->
-                val buf = ByteArray(8192)
-                while (true) {
-                    val read = input.read(buf)
-                    if (read < 0) break
-                    digest.update(buf, 0, read)
-                }
-            }
-            digest.digest().joinToString("") { "%02x".format(it) }
-        } catch (_: Exception) {
-            null
         }
     }
 
@@ -3428,22 +3413,33 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun copyAndCompressImageToTemp(uri: Uri, destDir: File): File? {
+    private fun copyAndCompressImageToTemp(
+        uri: Uri,
+        destDir: File,
+        onError: ((String) -> Unit)? = null
+    ): File? {
         val tmpFile = File(destDir, "tmp_import_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.jpg.tmp")
         var rawRef: Bitmap? = null
         var preparedRef: Bitmap? = null
         return try {
             val decoded = decodeGalleryBitmapWithImageDecoder(uri)
                 ?: decodeGalleryBitmapWithFactory(uri)
-                ?: return null
+                ?: run {
+                    onError?.invoke("Could not decode image")
+                    return null
+                }
             rawRef = decoded
-            if (decoded.width <= 0 || decoded.height <= 0) return null
+            if (decoded.width <= 0 || decoded.height <= 0) {
+                onError?.invoke("Invalid image dimensions")
+                return null
+            }
 
             val ready = prepareBitmapForJpeg(decoded)
             rawRef = null // ownership transferred or recycled inside prepareBitmapForJpeg
             preparedRef = ready
             FileOutputStream(tmpFile).use { out ->
                 if (!ready.compress(Bitmap.CompressFormat.JPEG, IMPORT_JPEG_QUALITY, out)) {
+                    onError?.invoke("JPEG encode failed")
                     tmpFile.delete()
                     return null
                 }
@@ -3452,12 +3448,15 @@ class MainActivity : AppCompatActivity() {
             val checkBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(tmpFile.absolutePath, checkBounds)
             if (!tmpFile.exists() || tmpFile.length() <= 0L || checkBounds.outWidth <= 0 || checkBounds.outHeight <= 0) {
+                onError?.invoke("Encoded image invalid or empty")
                 tmpFile.delete()
                 return null
             }
             tmpFile
         } catch (t: Throwable) {
-            Log.w(TAG, "Failed to import gallery image: $uri", t)
+            val reason = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+            onError?.invoke(reason)
+            Log.w(TAG, "Failed to import gallery image: $uri ($reason)", t)
             if (tmpFile.exists()) tmpFile.delete()
             null
         } finally {

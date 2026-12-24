@@ -26,8 +26,11 @@ import java.net.SocketException
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 class McpHttpServer(
@@ -61,9 +64,15 @@ class McpHttpServer(
                 bind(InetSocketAddress(bindAddress, port), 50)
             }
             serverSocket = socket
-            val pool = Executors.newFixedThreadPool(MAX_WORKERS) { runnable ->
-                Thread(runnable, "McpBridgeWorker").apply { isDaemon = true }
-            }
+            val pool = ThreadPoolExecutor(
+                CORE_WORKERS,
+                MAX_WORKERS,
+                WORKER_KEEP_ALIVE_SECONDS,
+                TimeUnit.SECONDS,
+                ArrayBlockingQueue(MAX_QUEUED_REQUESTS),
+                { runnable -> Thread(runnable, "McpBridgeWorker").apply { isDaemon = true } },
+                ThreadPoolExecutor.AbortPolicy()
+            )
             workerPool = pool
 
             val thread = Thread({
@@ -112,11 +121,20 @@ class McpHttpServer(
 
             try {
                 pool.execute { handleClient(client) }
+            } catch (_: RejectedExecutionException) {
+                runCatching { client.close() }
             } catch (_: Exception) {
                 runCatching { client.close() }
             }
         }
     }
+
+    private data class RequestHead(
+        val method: String,
+        val path: String,
+        val query: Map<String, String>,
+        val headers: Map<String, String>
+    )
 
     private data class HttpRequest(
         val method: String,
@@ -139,11 +157,26 @@ class McpHttpServer(
             val output = s.getOutputStream()
 
             val response = try {
-                val request = parseRequest(input)
-                if (request == null) {
+                val head = parseRequestHead(input)
+                if (head == null) {
                     errorResponse(400, "Bad Request", "Malformed HTTP request")
                 } else {
-                    route(request)
+                    val isHealthCheck = head.method == "GET" && head.path == "/api/health"
+                    if (!isHealthCheck && !isAuthorized(head.headers)) {
+                        errorResponse(401, "Unauthorized", "Missing or invalid bearer token")
+                    } else {
+                        val bodyBytes = readRequestBody(input, head.headers)
+                        val bodyText = String(bodyBytes, StandardCharsets.UTF_8)
+                        route(
+                            HttpRequest(
+                                method = head.method,
+                                path = head.path,
+                                query = head.query,
+                                headers = head.headers,
+                                body = bodyText
+                            )
+                        )
+                    }
                 }
             } catch (e: HttpProtocolException) {
                 errorResponse(e.statusCode, e.reason, e.message ?: e.reason)
@@ -166,7 +199,7 @@ class McpHttpServer(
         message: String
     ) : Exception(message)
 
-    private fun parseRequest(input: BufferedInputStream): HttpRequest? {
+    private fun parseRequestHead(input: BufferedInputStream): RequestHead? {
         val headerBytes = readHeaderBlock(input) ?: return null
         if (headerBytes.isEmpty()) return null
 
@@ -197,15 +230,11 @@ class McpHttpServer(
             headers[name] = value
         }
 
-        val bodyBytes = readRequestBody(input, headers)
-        val bodyText = String(bodyBytes, StandardCharsets.UTF_8)
-
-        return HttpRequest(
+        return RequestHead(
             method = method,
             path = normalizedPath,
             query = queryParams,
-            headers = headers,
-            body = bodyText
+            headers = headers
         )
     }
 
@@ -263,6 +292,7 @@ class McpHttpServer(
 
     private fun readChunkedBody(input: BufferedInputStream): ByteArray {
         val out = ByteArrayOutputStream()
+        var chunkCount = 0
         while (true) {
             val sizeLine = readAsciiLine(input)
                 ?: throw HttpProtocolException(400, "Bad Request", "Malformed chunked encoding")
@@ -274,11 +304,18 @@ class McpHttpServer(
             }
             if (chunkSize == 0) {
                 // Consume trailing CRLF/headers until blank line
+                var trailerLines = 0
                 while (true) {
                     val trailer = readAsciiLine(input) ?: break
                     if (trailer.isEmpty()) break
+                    if (++trailerLines > MAX_TRAILER_LINES) {
+                        throw HttpProtocolException(431, "Request Header Fields Too Large", "Too many chunk trailers")
+                    }
                 }
                 break
+            }
+            if (++chunkCount > MAX_CHUNKS) {
+                throw HttpProtocolException(413, "Payload Too Large", "Too many chunks in request body")
             }
             if (out.size() + chunkSize > MAX_BODY_BYTES) {
                 throw HttpProtocolException(413, "Payload Too Large", "Chunked request body exceeds limit")
@@ -1155,10 +1192,15 @@ class McpHttpServer(
         private const val TAG = "McpHttpServer"
         const val DEFAULT_HOST = "127.0.0.1"
         const val DEFAULT_PORT = 8765
+        private const val CORE_WORKERS = 2
         private const val MAX_WORKERS = 4
+        private const val WORKER_KEEP_ALIVE_SECONDS = 30L
+        private const val MAX_QUEUED_REQUESTS = 32
         private const val SOCKET_TIMEOUT_MS = 10_000
         private const val MAX_HEADER_BYTES = 64 * 1024
         private const val MAX_BODY_BYTES = 5 * 1024 * 1024
-        private const val FALLBACK_VERSION = "3.1.0"
+        private const val MAX_CHUNKS = 2048
+        private const val MAX_TRAILER_LINES = 64
+        private const val FALLBACK_VERSION = "3.1.1"
     }
 }

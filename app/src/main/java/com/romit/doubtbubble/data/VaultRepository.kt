@@ -543,6 +543,26 @@ class VaultRepository private constructor(context: Context) {
         val importedChapters: Int
     )
 
+    fun validateImportJson(root: JSONObject?) {
+        if (root == null) return
+        if (root.has("subjects") && !root.isNull("subjects")) {
+            val subArr = root.optJSONArray("subjects")
+                ?: throw IllegalArgumentException("Invalid \"subjects\" array in backup vault section")
+            for (i in 0 until subArr.length()) {
+                subArr.optJSONObject(i)
+                    ?: throw IllegalArgumentException("Invalid vault subject entry at index $i")
+            }
+        }
+        if (root.has("chapters") && !root.isNull("chapters")) {
+            val chArr = root.optJSONArray("chapters")
+                ?: throw IllegalArgumentException("Invalid \"chapters\" array in backup vault section")
+            for (i in 0 until chArr.length()) {
+                chArr.optJSONObject(i)
+                    ?: throw IllegalArgumentException("Invalid vault chapter entry at index $i")
+            }
+        }
+    }
+
     fun importFromJsonObject(root: JSONObject?): VaultImportResult {
         if (root == null) return VaultImportResult(0, 0)
         var addedSubjects = 0

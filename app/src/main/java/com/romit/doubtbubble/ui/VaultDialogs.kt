@@ -14,6 +14,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -298,22 +299,7 @@ object VaultDialogs {
         val dialog = MaterialAlertDialogBuilder(context)
             .setTitle("Add Note • $targetLabel")
             .setView(binding.root)
-            .setPositiveButton("Save") { _, _ ->
-                val title = binding.etVaultNoteTitle.text?.toString().orEmpty()
-                val content = binding.etVaultNoteContent.text?.toString().orEmpty()
-                if (title.isBlank() && content.isBlank()) {
-                    Toast.makeText(context, "Enter a title or note first", Toast.LENGTH_SHORT).show()
-                    return@setPositiveButton
-                }
-                doubtRepo.addVaultNote(
-                    rawTitle = title,
-                    content = content,
-                    subjectId = subject.id,
-                    chapterId = chapter?.id,
-                    subjectName = subject.name
-                )
-                Toast.makeText(context, "Saved to $destPath", Toast.LENGTH_SHORT).show()
-            }
+            .setPositiveButton("Save", null)
             .setNegativeButton("Cancel", null)
             .create()
 
@@ -322,6 +308,27 @@ object VaultDialogs {
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         )
         dialog.setOnShowListener {
+            val contentLayout = binding.etVaultNoteContent.parent?.parent as? com.google.android.material.textfield.TextInputLayout
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val title = binding.etVaultNoteTitle.text?.toString().orEmpty()
+                val content = binding.etVaultNoteContent.text?.toString().orEmpty()
+                if (title.isBlank() && content.isBlank()) {
+                    contentLayout?.error = "Enter a title or note first"
+                    Toast.makeText(context, "Enter a title or note first", Toast.LENGTH_SHORT).show()
+                    binding.etVaultNoteContent.requestFocus()
+                    return@setOnClickListener
+                }
+                contentLayout?.error = null
+                doubtRepo.addVaultNote(
+                    rawTitle = title,
+                    content = content,
+                    subjectId = subject.id,
+                    chapterId = chapter?.id,
+                    subjectName = subject.name
+                )
+                Toast.makeText(context, "Saved to $destPath", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
+            }
             binding.etVaultNoteContent.requestFocus()
             binding.etVaultNoteContent.post {
                 val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
