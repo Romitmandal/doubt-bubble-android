@@ -1201,6 +1201,6 @@ class McpHttpServer(
         private const val MAX_BODY_BYTES = 5 * 1024 * 1024
         private const val MAX_CHUNKS = 2048
         private const val MAX_TRAILER_LINES = 64
-        private const val FALLBACK_VERSION = "3.1.1"
+        private const val FALLBACK_VERSION = "3.1.2"
     }
 }

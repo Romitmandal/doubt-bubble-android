@@ -455,6 +455,19 @@ object AppThemeManager {
     }
 
     /**
+     * Creates, styles, and shows a MaterialAlertDialog matching all 4 base themes and the active accent.
+     */
+    fun showStyledDialog(
+        builder: com.google.android.material.dialog.MaterialAlertDialogBuilder,
+        palette: Palette
+    ): androidx.appcompat.app.AlertDialog {
+        return builder.create().also { dialog ->
+            dialog.setOnShowListener { styleAlertDialog(dialog, palette) }
+            dialog.show()
+        }
+    }
+
+    /**
      * Styles a BottomSheetDialog container to match the active base theme surface.
      */
     fun styleBottomSheet(dialog: com.google.android.material.bottomsheet.BottomSheetDialog, palette: Palette) {

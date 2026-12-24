@@ -170,7 +170,7 @@ class TrashAdapter(
             }
 
             val imgPath = item.imagePath?.takeIf { it.isNotBlank() }
-            if (imgPath != null) {
+            if (imgPath != null && File(imgPath).exists()) {
                 binding.cardTrashThumb.visibility = View.VISIBLE
                 binding.ivTrashThumb.tag = imgPath
                 loadThumbnailAsync(imgPath, binding.ivTrashThumb)

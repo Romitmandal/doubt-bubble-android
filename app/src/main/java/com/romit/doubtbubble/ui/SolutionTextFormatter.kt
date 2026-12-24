@@ -91,8 +91,10 @@ object SolutionTextFormatter {
      */
     fun wrapSelection(editText: EditText, prefix: String, suffix: String) {
         val editable = editText.text ?: return
-        val rawStart = editText.selectionStart.coerceAtLeast(0)
-        val rawEnd = editText.selectionEnd.coerceAtLeast(0)
+        val selStartRaw = editText.selectionStart
+        val selEndRaw = editText.selectionEnd
+        val rawStart = if (selStartRaw < 0 || selEndRaw < 0) editable.length else selStartRaw.coerceAtLeast(0)
+        val rawEnd = if (selStartRaw < 0 || selEndRaw < 0) editable.length else selEndRaw.coerceAtLeast(0)
         val start = minOf(rawStart, rawEnd).coerceIn(0, editable.length)
         val end = maxOf(rawStart, rawEnd).coerceIn(start, editable.length)
 
@@ -162,17 +164,16 @@ object SolutionTextFormatter {
 
         var searchFrom = 0
         while (searchFrom < ssb.length) {
-            val lower = ssb.toString().lowercase(Locale.ROOT)
-            val openIdx = lower.indexOf(openToken, searchFrom)
+            val openIdx = indexOfAsciiIgnoreCase(ssb, openToken, searchFrom)
             if (openIdx < 0) break
 
             // Support nesting of identical tags by tracking open/close depth
             var depth = 1
             var scan = openIdx + openLen
             var matchCloseIdx = -1
-            while (scan < lower.length) {
-                val nextOpen = lower.indexOf(openToken, scan)
-                val nextClose = lower.indexOf(closeToken, scan)
+            while (scan < ssb.length) {
+                val nextOpen = indexOfAsciiIgnoreCase(ssb, openToken, scan)
+                val nextClose = indexOfAsciiIgnoreCase(ssb, closeToken, scan)
                 if (nextClose < 0) break
                 if (nextOpen in 0 until nextClose) {
                     depth++
@@ -211,6 +212,25 @@ object SolutionTextFormatter {
                 searchFrom = matchCloseIdx + closeLen
             }
         }
+    }
+
+    private fun indexOfAsciiIgnoreCase(text: CharSequence, tokenLower: String, fromIndex: Int): Int {
+        val tokenLen = tokenLower.length
+        val lastStart = text.length - tokenLen
+        if (fromIndex > lastStart || tokenLen == 0) return -1
+        for (i in fromIndex.coerceAtLeast(0)..lastStart) {
+            var matched = true
+            for (j in 0 until tokenLen) {
+                val ch = text[i + j]
+                val folded = if (ch in 'A'..'Z') (ch.code + 32).toChar() else ch
+                if (folded != tokenLower[j]) {
+                    matched = false
+                    break
+                }
+            }
+            if (matched) return i
+        }
+        return -1
     }
 
     private fun applyDelimitedSpan(

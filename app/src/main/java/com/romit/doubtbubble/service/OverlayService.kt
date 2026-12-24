@@ -222,6 +222,8 @@ class OverlayService : Service() {
                             Toast.LENGTH_SHORT
                         ).show()
                     }
+                } else {
+                    pendingVaultAfterProjection = false
                 }
             }
         }
@@ -476,6 +478,7 @@ class OverlayService : Service() {
         setupCardControls()
         setupCardImeAndBackSync()
         setupDialControls()
+        applyCardThemeColors()
         restoreDraft()
     }
 

@@ -114,6 +114,8 @@ object SettingsDialog {
             }
         }
 
+        val palette = AppThemeManager.palette(context)
+        dialog.setOnShowListener { AppThemeManager.styleAlertDialog(dialog, palette) }
         dialog.show()
     }
 
@@ -128,10 +130,13 @@ object SettingsDialog {
 
     fun showGestureGuideDialog(context: Context) {
         val guideBinding = DialogGestureGuideBinding.inflate(LayoutInflater.from(context))
-        MaterialAlertDialogBuilder(context)
-            .setTitle("Gesture & Shortcut Guide")
-            .setView(guideBinding.root)
-            .setPositiveButton("Got It", null)
-            .show()
+        val palette = AppThemeManager.palette(context)
+        AppThemeManager.showStyledDialog(
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Gesture & Shortcut Guide")
+                .setView(guideBinding.root)
+                .setPositiveButton("Got It", null),
+            palette
+        )
     }
 }

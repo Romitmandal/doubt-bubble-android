@@ -236,6 +236,9 @@ class ReviseCardView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         MotionTokens.cancelAllSprings(this)
+        isAnimatingOut = false
+        isDragging = false
+        crossedThreshold = false
         velocityTracker?.recycle()
         velocityTracker = null
         super.onDetachedFromWindow()

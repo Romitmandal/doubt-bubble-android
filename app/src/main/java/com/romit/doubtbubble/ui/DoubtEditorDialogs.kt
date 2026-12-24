@@ -533,14 +533,16 @@ object DoubtEditorDialogs {
         item: DoubtItem
     ) {
         val displayTitle = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
-        MaterialAlertDialogBuilder(context)
-            .setTitle("Move \"$displayTitle\" to Trash?")
-            .setMessage("You can restore it or delete it permanently from Settings → Trash Bin.")
-            .setPositiveButton("Move to Trash") { _, _ ->
-                repository.softDeleteDoubt(item.id)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        AppThemeManager.showStyledDialog(
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Move \"$displayTitle\" to Trash?")
+                .setMessage("You can restore it or delete it permanently from Settings → Trash Bin.")
+                .setPositiveButton("Move to Trash") { _, _ ->
+                    repository.softDeleteDoubt(item.id)
+                }
+                .setNegativeButton("Cancel", null),
+            AppThemeManager.palette(context)
+        )
     }
 
     private fun wireSymbolsStrip(dialogBinding: DialogEditDoubtBinding) {

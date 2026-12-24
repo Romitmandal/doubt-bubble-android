@@ -361,7 +361,12 @@ object ImageViewerDialog {
         val cropSaveInk = AppThemeManager.contrastInkFor(viewerAccent)
         binding.btnViewerCropSave.setTextColor(cropSaveInk)
         binding.btnViewerCropSave.iconTint = ColorStateList.valueOf(cropSaveInk)
-        binding.ivViewerDockHubIcon.imageTintList = ColorStateList.valueOf(viewerAccent)
+        val viewerAccentTint = ColorStateList.valueOf(viewerAccent)
+        binding.ivViewerDockHubIcon.imageTintList = viewerAccentTint
+        binding.btnViewerSubCrop.iconTint = viewerAccentTint
+        binding.btnViewerSubDetails.iconTint = viewerAccentTint
+        binding.ivViewerDoubtIcon.imageTintList = viewerAccentTint
+        binding.ivViewerShareIcon.imageTintList = viewerAccentTint
         binding.tvViewerEditCropLabel.text = if (onEditClick != null) "Edit / Crop" else "Crop"
         binding.symbolsStripViewer.setDarkGlassStyle(true)
         binding.symbolsStripViewer.attachTarget(binding.etViewerPanelText)
@@ -682,12 +687,14 @@ object ImageViewerDialog {
                 }
                 if (currentText != panelOriginalText) {
                     val label = if (mode == NotePanelMode.SOLUTION) "solution" else "doubt note"
-                    MaterialAlertDialogBuilder(context)
-                        .setTitle("Discard changes?")
-                        .setMessage("Your unsaved edits to this $label will be lost.")
-                        .setPositiveButton("Discard") { _, _ -> exitAction() }
-                        .setNegativeButton("Keep Editing", null)
-                        .show()
+                    AppThemeManager.showStyledDialog(
+                        MaterialAlertDialogBuilder(context)
+                            .setTitle("Discard changes?")
+                            .setMessage("Your unsaved edits to this $label will be lost.")
+                            .setPositiveButton("Discard") { _, _ -> exitAction() }
+                            .setNegativeButton("Keep Editing", null),
+                        viewerPalette
+                    )
                 } else {
                     exitAction()
                 }

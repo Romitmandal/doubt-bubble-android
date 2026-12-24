@@ -169,45 +169,51 @@ class TrashActivity : AppCompatActivity() {
     private fun confirmDeleteForever(item: DoubtItem) {
         val label = item.shortCode.takeIf { it.isNotBlank() }?.let { "$it • " }.orEmpty() +
             (item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title)
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Delete permanently?")
-            .setMessage("\"$label\" will be removed forever. Shared screenshots used by other doubts are kept safe.")
-            .setPositiveButton("Delete Forever") { _, _ ->
-                repository.deleteDoubt(item.id)
-                Toast.makeText(this, "Deleted permanently", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        AppThemeManager.showStyledDialog(
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Delete permanently?")
+                .setMessage("\"$label\" will be removed forever. Shared screenshots used by other doubts are kept safe.")
+                .setPositiveButton("Delete Forever") { _, _ ->
+                    repository.deleteDoubt(item.id)
+                    Toast.makeText(this, "Deleted permanently", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Cancel", null),
+            activePalette
+        )
     }
 
     private fun confirmRestoreAll() {
         val count = repository.getTrashedCount()
         if (count == 0) return
         val word = if (count == 1) "item" else "items"
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Restore all $count $word?")
-            .setMessage("All items in Trash will return to their original folders and sessions.")
-            .setPositiveButton("Restore All") { _, _ ->
-                val restored = repository.restoreAllTrashed()
-                Toast.makeText(this, "Restored $restored $word", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        AppThemeManager.showStyledDialog(
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Restore all $count $word?")
+                .setMessage("All items in Trash will return to their original folders and sessions.")
+                .setPositiveButton("Restore All") { _, _ ->
+                    val restored = repository.restoreAllTrashed()
+                    Toast.makeText(this, "Restored $restored $word", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Cancel", null),
+            activePalette
+        )
     }
 
     private fun confirmEmptyTrash() {
         val count = repository.getTrashedCount()
         if (count == 0) return
         val word = if (count == 1) "item" else "items"
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Empty Trash ($count $word)?")
-            .setMessage("This permanently deletes all items in Trash. Screenshots still used by active doubts will not be deleted.")
-            .setPositiveButton("Empty Trash") { _, _ ->
-                val removed = repository.emptyTrash()
-                Toast.makeText(this, "Permanently deleted $removed $word", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        AppThemeManager.showStyledDialog(
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Empty Trash ($count $word)?")
+                .setMessage("This permanently deletes all items in Trash. Screenshots still used by active doubts will not be deleted.")
+                .setPositiveButton("Empty Trash") { _, _ ->
+                    val removed = repository.emptyTrash()
+                    Toast.makeText(this, "Permanently deleted $removed $word", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Cancel", null),
+            activePalette
+        )
     }
 
     private fun applySegmentSelection(vararg options: Pair<TextView, Boolean>) {

@@ -685,6 +685,7 @@ class MainActivity : AppCompatActivity() {
                 currentVaultFilter = DoubtFilter.ALL
                 selectedVaultTagFilter = null
                 binding.chipGroupVaultFilter.check(R.id.chipVaultAll)
+                if (currentTab == MainTab.VAULT && !isSelectionMode) resetFabVisibility(extend = true)
                 refreshVaultView()
             },
             onSubjectRename = { subject ->
@@ -708,6 +709,7 @@ class MainActivity : AppCompatActivity() {
                 currentVaultFilter = DoubtFilter.ALL
                 selectedVaultTagFilter = null
                 binding.chipGroupVaultFilter.check(R.id.chipVaultAll)
+                if (currentTab == MainTab.VAULT && !isSelectionMode) resetFabVisibility(extend = true)
                 refreshVaultView()
             },
             onChapterRename = { chapter ->
@@ -968,6 +970,8 @@ class MainActivity : AppCompatActivity() {
         val searchView = binding.layoutSearchExpanded
         val defaultBar = binding.layoutTopBarDefault
 
+        MotionTokens.cancelViewSprings(searchView, DynamicAnimation.SCALE_X, DynamicAnimation.ALPHA)
+        MotionTokens.cancelViewSprings(defaultBar, DynamicAnimation.ALPHA)
         searchView.visibility = View.VISIBLE
         if (MotionTokens.isReducedMotion(this)) {
             defaultBar.visibility = View.INVISIBLE
@@ -1035,16 +1039,22 @@ class MainActivity : AppCompatActivity() {
         searchQuery = ""
         refreshAllViews()
 
+        MotionTokens.cancelViewSprings(searchView, DynamicAnimation.SCALE_X, DynamicAnimation.ALPHA)
+        MotionTokens.cancelViewSprings(defaultBar, DynamicAnimation.ALPHA)
         defaultBar.visibility = View.VISIBLE
         if (MotionTokens.isReducedMotion(this)) {
             defaultBar.alpha = 1f
+            searchView.scaleX = 1f
             searchView.visibility = View.GONE
             return
         }
 
         MotionTokens.springFade(defaultBar, 1f)
         MotionTokens.springFade(searchView, 0f) {
-            if (!isSearchExpanded) searchView.visibility = View.GONE
+            if (!isSearchExpanded) {
+                searchView.scaleX = 1f
+                searchView.visibility = View.GONE
+            }
         }
         MotionTokens.springTo(
             view = searchView,
@@ -1269,21 +1279,23 @@ class MainActivity : AppCompatActivity() {
             val idx = availableTags.indexOfFirst { it.equals(activeTag, ignoreCase = true) }
             if (idx >= 0) idx + 1 else 0
         }
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Filter by Tag")
-            .setSingleChoiceItems(options, checkedIndex) { dialog, which ->
-                val chosen = if (which == 0) null else availableTags.getOrNull(which - 1)
-                if (forVault) {
-                    selectedVaultTagFilter = chosen
-                    refreshVaultView()
-                } else {
-                    selectedTagFilter = chosen
-                    refreshDoubts()
+        AppThemeManager.showStyledDialog(
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Filter by Tag")
+                .setSingleChoiceItems(options, checkedIndex) { dialog, which ->
+                    val chosen = if (which == 0) null else availableTags.getOrNull(which - 1)
+                    if (forVault) {
+                        selectedVaultTagFilter = chosen
+                        refreshVaultView()
+                    } else {
+                        selectedTagFilter = chosen
+                        refreshDoubts()
+                    }
+                    dialog.dismiss()
                 }
-                dialog.dismiss()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+                .setNegativeButton("Cancel", null),
+            activePalette
+        )
     }
 
     private fun updateTagFilterUi(
@@ -1468,26 +1480,28 @@ class MainActivity : AppCompatActivity() {
                 "Move All (${allUnfiled.size}) to Session",
                 "Save All (${allUnfiled.size}) to Vault"
             )
-            MaterialAlertDialogBuilder(this)
-                .setTitle("Organize ${allUnfiled.size} unfiled capture(s)")
-                .setItems(options) { _, which ->
-                    when (which) {
-                        0 -> showRenameSessionDialog(primary)
-                        1 -> showMoveItemsDialog(
-                            items = allUnfiled,
-                            sourceSessionKey = null,
-                            sourceDateIso = primary.dateIso,
-                            sourceSessionId = primary.sessionId,
-                            excludedSessionKeys = unfiledSessions.map { it.sectionKey }.toSet()
-                        )
-                        2 -> openSaveToVaultWithUndo(
-                            items = allUnfiled,
-                            pickerTitle = "Unfiled captures"
-                        )
+            AppThemeManager.showStyledDialog(
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Organize ${allUnfiled.size} unfiled capture(s)")
+                    .setItems(options) { _, which ->
+                        when (which) {
+                            0 -> showRenameSessionDialog(primary)
+                            1 -> showMoveItemsDialog(
+                                items = allUnfiled,
+                                sourceSessionKey = null,
+                                sourceDateIso = primary.dateIso,
+                                sourceSessionId = primary.sessionId,
+                                excludedSessionKeys = unfiledSessions.map { it.sectionKey }.toSet()
+                            )
+                            2 -> openSaveToVaultWithUndo(
+                                items = allUnfiled,
+                                pickerTitle = "Unfiled captures"
+                            )
+                        }
                     }
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
+                    .setNegativeButton("Cancel", null),
+                activePalette
+            )
         }
     }
 
@@ -1711,17 +1725,19 @@ class MainActivity : AppCompatActivity() {
                 MotionTokens.popView(binding.fabVaultAdd, 0.9f)
                 val targetSession = buildRecentAddTargetSession()
                 val options = arrayOf("Add Note", "Add Image / Screenshot")
-                MaterialAlertDialogBuilder(this)
-                    .setTitle("Add to ${targetSession.title}")
-                    .setItems(options) { _, which ->
-                        if (which == 0) {
-                            DoubtEditorDialogs.showAddNoteToSessionDialog(this, repository, targetSession)
-                        } else {
-                            launchImagePickerForSession(targetSession)
+                AppThemeManager.showStyledDialog(
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle("Add to ${targetSession.title}")
+                        .setItems(options) { _, which ->
+                            if (which == 0) {
+                                DoubtEditorDialogs.showAddNoteToSessionDialog(this, repository, targetSession)
+                            } else {
+                                launchImagePickerForSession(targetSession)
+                            }
                         }
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
+                        .setNegativeButton("Cancel", null),
+                    activePalette
+                )
                 return@setOnClickListener
             }
             val subject = vaultRepo.getSubjectById(selectedVaultSubjectId)
@@ -1962,15 +1978,17 @@ class MainActivity : AppCompatActivity() {
         val modes = DoubtRepository.ChapterSortOrder.entries
         val labels = modes.map { it.label }.toTypedArray()
         val currentIdx = modes.indexOf(sessionPrefs.chapterSortOrder).coerceAtLeast(0)
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Sort Chapter Items")
-            .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
-                sessionPrefs.chapterSortOrder = modes[which]
-                refreshVaultView()
-                dialog.dismiss()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        AppThemeManager.showStyledDialog(
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Sort Chapter Items")
+                .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
+                    sessionPrefs.chapterSortOrder = modes[which]
+                    refreshVaultView()
+                    dialog.dismiss()
+                }
+                .setNegativeButton("Cancel", null),
+            activePalette
+        )
     }
 
     private fun navigateVaultUp(): Boolean {
@@ -1984,6 +2002,7 @@ class MainActivity : AppCompatActivity() {
                 currentVaultFilter = DoubtFilter.ALL
                 selectedVaultTagFilter = null
                 binding.chipGroupVaultFilter.check(R.id.chipVaultAll)
+                if (currentTab == MainTab.VAULT && !isSelectionMode) resetFabVisibility(extend = true)
                 refreshVaultView()
                 true
             }
@@ -1992,6 +2011,7 @@ class MainActivity : AppCompatActivity() {
                 currentVaultFilter = DoubtFilter.ALL
                 selectedVaultTagFilter = null
                 binding.chipGroupVaultFilter.check(R.id.chipVaultAll)
+                if (currentTab == MainTab.VAULT && !isSelectionMode) resetFabVisibility(extend = true)
                 refreshVaultView()
                 true
             }
@@ -2329,6 +2349,11 @@ class MainActivity : AppCompatActivity() {
         pendingRecentFilterCascade = false
         recentAdapter.submitGroups(groups) {
             binding.railRecentJump.refreshAvailability(!isSelectionMode)
+            if (currentTab == MainTab.RECENT && !isSelectionMode && isFabTuckedAway &&
+                (groups.isEmpty() || !binding.rvDoubts.canScrollVertically(-1))
+            ) {
+                resetFabVisibility(extend = true)
+            }
             if (shouldCascade) {
                 hasRunInitialRecentCascade = true
                 MotionTokens.runStaggerCascade(binding.rvDoubts)
@@ -2368,7 +2393,11 @@ class MainActivity : AppCompatActivity() {
         binding.btnExportAll.alpha = 1f
         if (currentTab == MainTab.RECENT && !isSelectionMode) {
             binding.fabVaultAdd.text = "Add"
-            binding.fabVaultAdd.visibility = View.VISIBLE
+            if (groups.isEmpty()) {
+                resetFabVisibility(extend = true)
+            } else {
+                binding.fabVaultAdd.visibility = View.VISIBLE
+            }
         }
     }
 
@@ -2631,6 +2660,11 @@ class MainActivity : AppCompatActivity() {
         val maybeCascade = {
             if (committedFolder && committedItems) {
                 binding.railVaultJump.refreshAvailability(!isSelectionMode)
+                if (currentTab == MainTab.VAULT && !isSelectionMode && isFabTuckedAway &&
+                    (!hasContent || !binding.rvVault.canScrollVertically(-1))
+                ) {
+                    resetFabVisibility(extend = true)
+                }
                 if (shouldCascade) {
                     lastVaultCascadeLevel = levelKey
                     MotionTokens.runStaggerCascade(binding.rvVault)
@@ -2649,6 +2683,9 @@ class MainActivity : AppCompatActivity() {
         binding.rvVault.visibility = if (!hasContent) View.GONE else View.VISIBLE
         binding.rvVault.alpha = 1f
         binding.layoutVaultEmpty.visibility = if (!hasContent) View.VISIBLE else View.GONE
+        if (!hasContent && currentTab == MainTab.VAULT && !isSelectionMode) {
+            resetFabVisibility(extend = true)
+        }
         binding.tvVaultEmptyTitle.text = when {
             !vaultTag.isNullOrBlank() -> "No items tagged \"$vaultTag\""
             searchQuery.isNotBlank() -> "No matches for \"$searchQuery\""
@@ -2720,6 +2757,7 @@ class MainActivity : AppCompatActivity() {
             currentVaultFilter = DoubtFilter.ALL
             selectedVaultTagFilter = null
             binding.chipGroupVaultFilter.check(R.id.chipVaultAll)
+            if (currentTab == MainTab.VAULT && !isSelectionMode) resetFabVisibility(extend = true)
             refreshVaultView()
         }
         addSeparator()
@@ -2730,6 +2768,7 @@ class MainActivity : AppCompatActivity() {
             currentVaultFilter = DoubtFilter.ALL
             selectedVaultTagFilter = null
             binding.chipGroupVaultFilter.check(R.id.chipVaultAll)
+            if (currentTab == MainTab.VAULT && !isSelectionMode) resetFabVisibility(extend = true)
             refreshVaultView()
         }
         ancestors.forEachIndexed { idx, anc ->
@@ -2744,6 +2783,7 @@ class MainActivity : AppCompatActivity() {
                     currentVaultFilter = DoubtFilter.ALL
                     selectedVaultTagFilter = null
                     binding.chipGroupVaultFilter.check(R.id.chipVaultAll)
+                    if (currentTab == MainTab.VAULT && !isSelectionMode) resetFabVisibility(extend = true)
                     refreshVaultView()
                 }
             }
@@ -3088,18 +3128,7 @@ class MainActivity : AppCompatActivity() {
         val dialog = MaterialAlertDialogBuilder(this)
             .setTitle("Rename Session")
             .setView(dialogBinding.root)
-            .setPositiveButton("Save") { _, _ ->
-                val newName = dialogBinding.etRenameSession.text?.toString().orEmpty()
-                val clean = SessionPrefs.sanitizeRenameLabel(newName)
-                if (clean.isEmpty()) {
-                    Toast.makeText(this, "Enter a session name", Toast.LENGTH_SHORT).show()
-                    return@setPositiveButton
-                }
-                val updated = repository.renameSession(session.dateIso, session.sessionId, clean)
-                if (updated > 0) {
-                    Toast.makeText(this, "Renamed to \"$clean\"", Toast.LENGTH_SHORT).show()
-                }
-            }
+            .setPositiveButton("Save", null)
             .setNegativeButton("Cancel", null)
             .create()
 
@@ -3108,6 +3137,23 @@ class MainActivity : AppCompatActivity() {
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         )
         dialog.setOnShowListener {
+            AppThemeManager.styleAlertDialog(dialog, activePalette)
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val newName = dialogBinding.etRenameSession.text?.toString().orEmpty()
+                val clean = SessionPrefs.sanitizeRenameLabel(newName)
+                if (clean.isEmpty()) {
+                    dialogBinding.tilRenameSession.error = "Enter a session name"
+                    Toast.makeText(this, "Enter a session name", Toast.LENGTH_SHORT).show()
+                    dialogBinding.etRenameSession.requestFocus()
+                    return@setOnClickListener
+                }
+                dialogBinding.tilRenameSession.error = null
+                val updated = repository.renameSession(session.dateIso, session.sessionId, clean)
+                if (updated > 0) {
+                    Toast.makeText(this, "Renamed to \"$clean\"", Toast.LENGTH_SHORT).show()
+                }
+                dialog.dismiss()
+            }
             dialogBinding.etRenameSession.requestFocus()
             dialogBinding.etRenameSession.post {
                 val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
@@ -3213,11 +3259,17 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, "Importing image…", Toast.LENGTH_SHORT).show()
         try {
             imageImportExecutor.execute {
-                val savedPath = copyAndCompressImage(uri)
+                var importError: String? = null
+                val savedPath = copyAndCompressImage(uri) { reason -> importError = reason }
                 if (savedPath == null) {
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed) {
-                            Toast.makeText(this, "Could not import selected image", Toast.LENGTH_SHORT).show()
+                            val msg = if (!importError.isNullOrBlank()) {
+                                "Could not import selected image (${importError!!.take(80)})"
+                            } else {
+                                "Could not import selected image"
+                            }
+                            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                         }
                     }
                     return@execute
@@ -3394,9 +3446,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun copyAndCompressImage(uri: Uri): String? {
+    private fun copyAndCompressImage(
+        uri: Uri,
+        onError: ((String) -> Unit)? = null
+    ): String? {
         val destDir = repository.capturesDir()
-        val tmpFile = copyAndCompressImageToTemp(uri, destDir) ?: return null
+        val tmpFile = copyAndCompressImageToTemp(uri, destDir, onError) ?: return null
         val finalFile = File(
             destDir,
             "import_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.jpg"
@@ -3406,9 +3461,15 @@ class MainActivity : AppCompatActivity() {
                 tmpFile.copyTo(finalFile, overwrite = true)
                 tmpFile.delete()
             }
-            if (finalFile.exists() && finalFile.length() > 0L) finalFile.absolutePath else null
-        } catch (_: Exception) {
+            if (finalFile.exists() && finalFile.length() > 0L) {
+                finalFile.absolutePath
+            } else {
+                onError?.invoke("Saved file missing or empty")
+                null
+            }
+        } catch (e: Exception) {
             if (tmpFile.exists()) tmpFile.delete()
+            onError?.invoke(e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
             null
         }
     }
@@ -4501,21 +4562,23 @@ class MainActivity : AppCompatActivity() {
         pendingStartAfterPermissions = true
         if (!Settings.canDrawOverlays(this)) {
             binding.switchBubble.isChecked = false
-            MaterialAlertDialogBuilder(this)
-                .setTitle("Allow Display Over Other Apps")
-                .setMessage("DoubtBubble needs overlay permission so the floating bubble can stay visible over sample papers and quiz apps.")
-                .setPositiveButton("Open Settings") { _, _ ->
-                    val intent = Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName")
-                    )
-                    overlayPermissionLauncher.launch(intent)
-                }
-                .setNegativeButton("Cancel") { _, _ ->
-                    pendingStartAfterPermissions = false
-                    updateBubbleStatusUi()
-                }
-                .show()
+            AppThemeManager.showStyledDialog(
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Allow Display Over Other Apps")
+                    .setMessage("DoubtBubble needs overlay permission so the floating bubble can stay visible over sample papers and quiz apps.")
+                    .setPositiveButton("Open Settings") { _, _ ->
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")
+                        )
+                        overlayPermissionLauncher.launch(intent)
+                    }
+                    .setNegativeButton("Cancel") { _, _ ->
+                        pendingStartAfterPermissions = false
+                        updateBubbleStatusUi()
+                    },
+                activePalette
+            )
             return
         }
         continueStartOverlayFlow()
@@ -4571,28 +4634,30 @@ class MainActivity : AppCompatActivity() {
             ).show()
             return
         }
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Keep Floating Bubble Alive")
-            .setMessage("To prevent your phone (especially Vivo/OEM battery savers) from killing the floating bubble mid-paper, allow unrestricted background battery usage.")
-            .setPositiveButton("Allow") { _, _ ->
-                try {
-                    val intent = Intent(
-                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                        Uri.parse("package:$packageName")
-                    )
-                    batteryOptimizationLauncher.launch(intent)
-                } catch (_: Exception) {
+        AppThemeManager.showStyledDialog(
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Keep Floating Bubble Alive")
+                .setMessage("To prevent your phone (especially Vivo/OEM battery savers) from killing the floating bubble mid-paper, allow unrestricted background battery usage.")
+                .setPositiveButton("Allow") { _, _ ->
+                    try {
+                        val intent = Intent(
+                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            Uri.parse("package:$packageName")
+                        )
+                        batteryOptimizationLauncher.launch(intent)
+                    } catch (_: Exception) {
+                        if (pendingStartAfterPermissions) {
+                            requestMediaProjection(projectionOnly = false)
+                        }
+                    }
+                }
+                .setNegativeButton("Not Now") { _, _ ->
                     if (pendingStartAfterPermissions) {
                         requestMediaProjection(projectionOnly = false)
                     }
-                }
-            }
-            .setNegativeButton("Not Now") { _, _ ->
-                if (pendingStartAfterPermissions) {
-                    requestMediaProjection(projectionOnly = false)
-                }
-            }
-            .show()
+                },
+            activePalette
+        )
     }
 
     private fun launchOverlayService(projectionResultCode: Int?, projectionData: Intent?) {

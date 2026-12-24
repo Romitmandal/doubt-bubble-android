@@ -656,7 +656,7 @@ class DoubtAdapter(
             }
 
             val imgPath = item.imagePath?.takeIf { it.isNotBlank() }
-            if (imgPath != null) {
+            if (imgPath != null && File(imgPath).exists()) {
                 binding.cardThumbnail.visibility = View.VISIBLE
                 binding.ivThumbnail.tag = imgPath
                 loadThumbnailAsync(imgPath, binding.ivThumbnail)

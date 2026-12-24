@@ -100,42 +100,49 @@ object DoubtShareHelper {
         copyText(context, plainDoubts, "Copied $count ${if (count == 1) "item" else "items"}")
 
         if (sessionPrefs.askToClearAfterCopyAll) {
+            val palette = AppThemeManager.palette(context)
             val vaultedCount = repository.countVaultedInSession(session.dateIso, session.sessionId)
             val nonVaulted = (count - vaultedCount).coerceAtLeast(0)
             if (vaultedCount > 0 && nonVaulted == 0) {
-                MaterialAlertDialogBuilder(context)
-                    .setTitle("Clear Copied Session?")
-                    .setMessage("All $count item(s) in \"${session.title}\" are saved in your Vault. Delete them permanently or keep them?")
-                    .setPositiveButton("Delete All ($count)") { _, _ ->
-                        repository.deleteSessionDoubts(session.dateIso, session.sessionId, skipVaulted = false)
-                        Toast.makeText(context, "Session cleared", Toast.LENGTH_SHORT).show()
-                    }
-                    .setNegativeButton("Keep", null)
-                    .show()
+                AppThemeManager.showStyledDialog(
+                    MaterialAlertDialogBuilder(context)
+                        .setTitle("Clear Copied Session?")
+                        .setMessage("All $count item(s) in \"${session.title}\" are saved in your Vault. Delete them permanently or keep them?")
+                        .setPositiveButton("Delete All ($count)") { _, _ ->
+                            repository.deleteSessionDoubts(session.dateIso, session.sessionId, skipVaulted = false)
+                            Toast.makeText(context, "Session cleared", Toast.LENGTH_SHORT).show()
+                        }
+                        .setNegativeButton("Keep", null),
+                    palette
+                )
             } else if (vaultedCount > 0) {
-                MaterialAlertDialogBuilder(context)
-                    .setTitle("Clear Copied Session?")
-                    .setMessage("$vaultedCount item(s) are saved in your Vault. Clear only non-vaulted items ($nonVaulted) or delete everything?")
-                    .setPositiveButton("Keep Vaulted ($nonVaulted)") { _, _ ->
-                        repository.deleteSessionDoubts(session.dateIso, session.sessionId, skipVaulted = true)
-                        Toast.makeText(context, "Cleared $nonVaulted item(s) • Vaulted kept safe", Toast.LENGTH_SHORT).show()
-                    }
-                    .setNeutralButton("Delete All ($count)") { _, _ ->
-                        repository.deleteSessionDoubts(session.dateIso, session.sessionId, skipVaulted = false)
-                        Toast.makeText(context, "Session cleared", Toast.LENGTH_SHORT).show()
-                    }
-                    .setNegativeButton("Keep", null)
-                    .show()
+                AppThemeManager.showStyledDialog(
+                    MaterialAlertDialogBuilder(context)
+                        .setTitle("Clear Copied Session?")
+                        .setMessage("$vaultedCount item(s) are saved in your Vault. Clear only non-vaulted items ($nonVaulted) or delete everything?")
+                        .setPositiveButton("Keep Vaulted ($nonVaulted)") { _, _ ->
+                            repository.deleteSessionDoubts(session.dateIso, session.sessionId, skipVaulted = true)
+                            Toast.makeText(context, "Cleared $nonVaulted item(s) • Vaulted kept safe", Toast.LENGTH_SHORT).show()
+                        }
+                        .setNeutralButton("Delete All ($count)") { _, _ ->
+                            repository.deleteSessionDoubts(session.dateIso, session.sessionId, skipVaulted = false)
+                            Toast.makeText(context, "Session cleared", Toast.LENGTH_SHORT).show()
+                        }
+                        .setNegativeButton("Keep", null),
+                    palette
+                )
             } else {
-                MaterialAlertDialogBuilder(context)
-                    .setTitle("Clear Copied Session?")
-                    .setMessage("Remove all $count item(s) from \"${session.title}\"?")
-                    .setPositiveButton("Clear") { _, _ ->
-                        repository.deleteSessionDoubts(session.dateIso, session.sessionId)
-                        Toast.makeText(context, "Session cleared", Toast.LENGTH_SHORT).show()
-                    }
-                    .setNegativeButton("Keep", null)
-                    .show()
+                AppThemeManager.showStyledDialog(
+                    MaterialAlertDialogBuilder(context)
+                        .setTitle("Clear Copied Session?")
+                        .setMessage("Remove all $count item(s) from \"${session.title}\"?")
+                        .setPositiveButton("Clear") { _, _ ->
+                            repository.deleteSessionDoubts(session.dateIso, session.sessionId)
+                            Toast.makeText(context, "Session cleared", Toast.LENGTH_SHORT).show()
+                        }
+                        .setNegativeButton("Keep", null),
+                    palette
+                )
             }
         }
     }
@@ -145,55 +152,62 @@ object DoubtShareHelper {
         repository: DoubtRepository,
         session: SessionGroup
     ) {
+        val palette = AppThemeManager.palette(context)
         val count = session.doubts.size
         val vaultedCount = repository.countVaultedInSession(session.dateIso, session.sessionId)
         val nonVaulted = (count - vaultedCount).coerceAtLeast(0)
         if (vaultedCount > 0 && nonVaulted == 0) {
-            MaterialAlertDialogBuilder(context)
-                .setTitle("Clear Section?")
-                .setMessage("All $count item(s) in \"${session.title}\" are saved in your Vault. Delete them permanently?")
-                .setPositiveButton("Delete All ($count)") { _, _ ->
-                    repository.deleteSessionDoubts(
-                        session.dateIso,
-                        session.sessionId,
-                        skipVaulted = false
-                    )
-                    Toast.makeText(context, "Cleared $count item(s)", Toast.LENGTH_SHORT).show()
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
+            AppThemeManager.showStyledDialog(
+                MaterialAlertDialogBuilder(context)
+                    .setTitle("Clear Section?")
+                    .setMessage("All $count item(s) in \"${session.title}\" are saved in your Vault. Delete them permanently?")
+                    .setPositiveButton("Delete All ($count)") { _, _ ->
+                        repository.deleteSessionDoubts(
+                            session.dateIso,
+                            session.sessionId,
+                            skipVaulted = false
+                        )
+                        Toast.makeText(context, "Cleared $count item(s)", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("Cancel", null),
+                palette
+            )
         } else if (vaultedCount > 0) {
-            MaterialAlertDialogBuilder(context)
-                .setTitle("Clear Section?")
-                .setMessage("$vaultedCount of $count item(s) are saved in your Vault. Keep vaulted items safe?")
-                .setPositiveButton("Keep Vaulted ($nonVaulted)") { _, _ ->
-                    val removed = repository.deleteSessionDoubts(
-                        session.dateIso,
-                        session.sessionId,
-                        skipVaulted = true
-                    )
-                    Toast.makeText(context, "Cleared $removed item(s) • $vaultedCount kept in Vault", Toast.LENGTH_SHORT).show()
-                }
-                .setNeutralButton("Delete All ($count)") { _, _ ->
-                    repository.deleteSessionDoubts(
-                        session.dateIso,
-                        session.sessionId,
-                        skipVaulted = false
-                    )
-                    Toast.makeText(context, "Cleared $count item(s)", Toast.LENGTH_SHORT).show()
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
+            AppThemeManager.showStyledDialog(
+                MaterialAlertDialogBuilder(context)
+                    .setTitle("Clear Section?")
+                    .setMessage("$vaultedCount of $count item(s) are saved in your Vault. Keep vaulted items safe?")
+                    .setPositiveButton("Keep Vaulted ($nonVaulted)") { _, _ ->
+                        val removed = repository.deleteSessionDoubts(
+                            session.dateIso,
+                            session.sessionId,
+                            skipVaulted = true
+                        )
+                        Toast.makeText(context, "Cleared $removed item(s) • $vaultedCount kept in Vault", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNeutralButton("Delete All ($count)") { _, _ ->
+                        repository.deleteSessionDoubts(
+                            session.dateIso,
+                            session.sessionId,
+                            skipVaulted = false
+                        )
+                        Toast.makeText(context, "Cleared $count item(s)", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("Cancel", null),
+                palette
+            )
         } else {
-            MaterialAlertDialogBuilder(context)
-                .setTitle("Clear Section?")
-                .setMessage("Delete $count item(s) in \"${session.title}\"? Other sessions will not be affected.")
-                .setPositiveButton("Clear") { _, _ ->
-                    repository.deleteSessionDoubts(session.dateIso, session.sessionId)
-                    Toast.makeText(context, "Cleared $count item(s)", Toast.LENGTH_SHORT).show()
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
+            AppThemeManager.showStyledDialog(
+                MaterialAlertDialogBuilder(context)
+                    .setTitle("Clear Section?")
+                    .setMessage("Delete $count item(s) in \"${session.title}\"? Other sessions will not be affected.")
+                    .setPositiveButton("Clear") { _, _ ->
+                        repository.deleteSessionDoubts(session.dateIso, session.sessionId)
+                        Toast.makeText(context, "Cleared $count item(s)", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("Cancel", null),
+                palette
+            )
         }
     }
 
@@ -232,27 +246,29 @@ object DoubtShareHelper {
             "All (Screenshots + Doubts) (${allItems.size})"
         )
 
-        MaterialAlertDialogBuilder(context)
-            .setTitle("Share All • $title")
-            .setItems(options) { _, which ->
-                if (which == 4) {
-                    shareAllWithDoubts(context, allItems, title)
-                    return@setItems
+        AppThemeManager.showStyledDialog(
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Share All • $title")
+                .setItems(options) { _, which ->
+                    if (which == 4) {
+                        shareAllWithDoubts(context, allItems, title)
+                        return@setItems
+                    }
+                    val (selected, emptyLabel) = when (which) {
+                        0 -> screenshots to "No screenshot images in this section"
+                        1 -> skippedOr to "No Skipped / OR screenshots in this section"
+                        2 -> doubts to "No Doubt screenshots in this section"
+                        else -> unsolved to "No unsolved screenshots in this section"
+                    }
+                    if (selected.isEmpty()) {
+                        Toast.makeText(context, emptyLabel, Toast.LENGTH_SHORT).show()
+                        return@setItems
+                    }
+                    shareScreenshotItems(context, selected, title)
                 }
-                val (selected, emptyLabel) = when (which) {
-                    0 -> screenshots to "No screenshot images in this section"
-                    1 -> skippedOr to "No Skipped / OR screenshots in this section"
-                    2 -> doubts to "No Doubt screenshots in this section"
-                    else -> unsolved to "No unsolved screenshots in this section"
-                }
-                if (selected.isEmpty()) {
-                    Toast.makeText(context, emptyLabel, Toast.LENGTH_SHORT).show()
-                    return@setItems
-                }
-                shareScreenshotItems(context, selected, title)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+                .setNegativeButton("Cancel", null),
+            AppThemeManager.palette(context)
+        )
     }
 
     /**
@@ -523,6 +539,7 @@ object DoubtShareHelper {
             copyText(context, repository.exportAllAsText(), "Copied all doubts to clipboard")
         })
 
+        val palette = AppThemeManager.palette(context)
         val density = context.resources.displayMetrics.density
         val padH = (24 * density).toInt()
         val padTop = (20 * density).toInt()
@@ -535,7 +552,7 @@ object DoubtShareHelper {
                     text = "Export / Backup Doubts"
                     textSize = 18f
                     setTypeface(typeface, android.graphics.Typeface.BOLD)
-                    setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+                    setTextColor(palette.textPrimary)
                 }
             )
             addView(
@@ -543,19 +560,21 @@ object DoubtShareHelper {
                     text = "Screenshot JPEGs stay private inside app storage; JSON backs up all metadata, notes, tags & Vault folders."
                     textSize = 12f
                     setPadding(0, (4 * density).toInt(), 0, 0)
-                    setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
+                    setTextColor(palette.textSecondary)
                 }
             )
         }
 
         val labels = actions.map { it.first }.toTypedArray()
-        MaterialAlertDialogBuilder(context)
-            .setCustomTitle(header)
-            .setItems(labels) { _, which ->
-                actions.getOrNull(which)?.second?.invoke()
-            }
-            .setNegativeButton("Close", null)
-            .show()
+        AppThemeManager.showStyledDialog(
+            MaterialAlertDialogBuilder(context)
+                .setCustomTitle(header)
+                .setItems(labels) { _, which ->
+                    actions.getOrNull(which)?.second?.invoke()
+                }
+                .setNegativeButton("Close", null),
+            palette
+        )
     }
 
     fun shareText(context: Context, content: String, subject: String) {
@@ -568,7 +587,11 @@ object DoubtShareHelper {
             putExtra(Intent.EXTRA_SUBJECT, subject)
             putExtra(Intent.EXTRA_TEXT, content)
         }
-        context.startActivity(Intent.createChooser(intent, subject))
+        try {
+            context.startActivity(Intent.createChooser(intent, subject))
+        } catch (_: Exception) {
+            Toast.makeText(context, "Unable to share text", Toast.LENGTH_SHORT).show()
+        }
     }
 
     fun copyText(context: Context, text: String, toastMessage: String) {

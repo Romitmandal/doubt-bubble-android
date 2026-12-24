@@ -480,8 +480,10 @@ class SymbolsStripView @JvmOverloads constructor(
     private fun insertSymbol(symbol: String) {
         val target = targetProvider?.invoke() ?: attachedTarget ?: return
         val editable = target.text ?: return
-        val start = target.selectionStart.coerceAtLeast(0)
-        val end = target.selectionEnd.coerceAtLeast(0)
+        val rawStart = target.selectionStart
+        val rawEnd = target.selectionEnd
+        val start = if (rawStart < 0 || rawEnd < 0) editable.length else rawStart.coerceAtLeast(0)
+        val end = if (rawStart < 0 || rawEnd < 0) editable.length else rawEnd.coerceAtLeast(0)
         val minIdx = minOf(start, end).coerceIn(0, editable.length)
         val maxIdx = maxOf(start, end).coerceIn(minIdx, editable.length)
         editable.replace(minIdx, maxIdx, symbol)

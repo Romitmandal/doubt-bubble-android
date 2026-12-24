@@ -1,6 +1,7 @@
 package com.romit.doubtbubble.ui
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -48,6 +49,7 @@ object VaultDialogs {
 
         var selectedColor = existing?.colorHex ?: VaultRepository.SUBJECT_COLORS.first()
         val density = context.resources.displayMetrics.density
+        val palette = AppThemeManager.palette(context)
 
         // Quick-add suggestion chips when creating a new subject
         if (existing == null) {
@@ -57,11 +59,12 @@ object VaultDialogs {
                     text = preset
                     isClickable = true
                     isCheckable = false
-                    setChipBackgroundColorResource(R.color.chip_bg)
-                    setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+                    chipBackgroundColor = ColorStateList.valueOf(palette.chipBg)
+                    setTextColor(palette.textPrimary)
                     setOnClickListener {
                         binding.etFolderName.setText(preset)
                         binding.etFolderName.setSelection(preset.length)
+                        binding.tilFolderName.error = null
                         MotionTokens.popView(this, 0.92f)
                     }
                 }
@@ -81,7 +84,7 @@ object VaultDialogs {
                     if (isSelected) {
                         setStroke(
                             (3f * density).toInt(),
-                            ContextCompat.getColor(context, R.color.text_primary)
+                            palette.textPrimary
                         )
                     }
                 }
@@ -115,16 +118,24 @@ object VaultDialogs {
         }
         renderDots()
 
-        MaterialAlertDialogBuilder(context)
+        val dialog = MaterialAlertDialogBuilder(context)
             .setTitle(if (existing == null) "New Subject" else "Edit Subject")
             .setView(binding.root)
-            .setPositiveButton(if (existing == null) "Create" else "Save") { _, _ ->
+            .setPositiveButton(if (existing == null) "Create" else "Save", null)
+            .setNegativeButton("Cancel", null)
+            .create()
+        dialog.setOnShowListener {
+            AppThemeManager.styleAlertDialog(dialog, palette)
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val rawName = binding.etFolderName.text?.toString().orEmpty()
                 val clean = VaultRepository.sanitizeName(rawName)
                 if (clean.isEmpty()) {
+                    binding.tilFolderName.error = "Enter a subject name"
                     Toast.makeText(context, "Enter a subject name", Toast.LENGTH_SHORT).show()
-                    return@setPositiveButton
+                    binding.etFolderName.requestFocus()
+                    return@setOnClickListener
                 }
+                binding.tilFolderName.error = null
                 if (existing == null) {
                     val dupe = vaultRepo.findSubjectByName(clean)
                     if (dupe != null) {
@@ -138,9 +149,10 @@ object VaultDialogs {
                     vaultRepo.renameSubject(existing.id, clean, selectedColor)
                     onSaved(existing.copy(name = clean, colorHex = selectedColor))
                 }
+                dialog.dismiss()
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
+        dialog.show()
     }
 
     fun showCreateOrRenameChapterDialog(
@@ -152,6 +164,7 @@ object VaultDialogs {
         onSaved: (VaultChapter) -> Unit
     ) {
         val binding = DialogVaultFolderBinding.inflate(LayoutInflater.from(context))
+        val palette = AppThemeManager.palette(context)
         val effectiveParent = if (existing != null) existing.parentChapterId else parentChapterId
         binding.tilFolderName.hint = when {
             existing != null -> "Folder name"
@@ -166,16 +179,24 @@ object VaultDialogs {
             effectiveParent != null -> "New Subfolder"
             else -> "New Folder"
         }
-        MaterialAlertDialogBuilder(context)
+        val dialog = MaterialAlertDialogBuilder(context)
             .setTitle(title)
             .setView(binding.root)
-            .setPositiveButton(if (existing == null) "Create" else "Save") { _, _ ->
+            .setPositiveButton(if (existing == null) "Create" else "Save", null)
+            .setNegativeButton("Cancel", null)
+            .create()
+        dialog.setOnShowListener {
+            AppThemeManager.styleAlertDialog(dialog, palette)
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val rawName = binding.etFolderName.text?.toString().orEmpty()
                 val clean = VaultRepository.sanitizeName(rawName)
                 if (clean.isEmpty()) {
+                    binding.tilFolderName.error = "Enter a folder name"
                     Toast.makeText(context, "Enter a folder name", Toast.LENGTH_SHORT).show()
-                    return@setPositiveButton
+                    binding.etFolderName.requestFocus()
+                    return@setOnClickListener
                 }
+                binding.tilFolderName.error = null
                 if (existing == null) {
                     val dupe = vaultRepo.findChildChapterByName(subjectId, effectiveParent, clean)
                     if (dupe != null) {
@@ -188,9 +209,10 @@ object VaultDialogs {
                     vaultRepo.renameChapter(existing.id, clean)
                     onSaved(existing.copy(name = clean))
                 }
+                dialog.dismiss()
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
+        dialog.show()
     }
 
     fun showDeleteSubjectDialog(
@@ -200,37 +222,42 @@ object VaultDialogs {
         subject: VaultSubject,
         onDeleted: () -> Unit
     ) {
+        val palette = AppThemeManager.palette(context)
         val (_, total) = doubtRepo.getSubjectStats(subject.id)
         if (total == 0) {
-            MaterialAlertDialogBuilder(context)
-                .setTitle("Delete \"${subject.name}\"?")
-                .setMessage("This subject and its chapters will be removed.")
-                .setPositiveButton("Delete") { _, _ ->
-                    vaultRepo.deleteSubject(subject.id)
-                    onDeleted()
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
+            AppThemeManager.showStyledDialog(
+                MaterialAlertDialogBuilder(context)
+                    .setTitle("Delete \"${subject.name}\"?")
+                    .setMessage("This subject and its chapters will be removed.")
+                    .setPositiveButton("Delete") { _, _ ->
+                        vaultRepo.deleteSubject(subject.id)
+                        onDeleted()
+                    }
+                    .setNegativeButton("Cancel", null),
+                palette
+            )
             return
         }
 
-        MaterialAlertDialogBuilder(context)
-            .setTitle("Delete \"${subject.name}\"?")
-            .setMessage("This subject contains $total saved item(s). Keep them safely in Recent or delete them permanently?")
-            .setPositiveButton("Keep in Recent") { _, _ ->
-                doubtRepo.unvaultBySubject(subject.id)
-                vaultRepo.deleteSubject(subject.id)
-                Toast.makeText(context, "Removed folder • items kept in Recent", Toast.LENGTH_SHORT).show()
-                onDeleted()
-            }
-            .setNeutralButton("Delete All") { _, _ ->
-                doubtRepo.deleteItemsBySubject(subject.id)
-                vaultRepo.deleteSubject(subject.id)
-                Toast.makeText(context, "Deleted subject and $total item(s)", Toast.LENGTH_SHORT).show()
-                onDeleted()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        AppThemeManager.showStyledDialog(
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Delete \"${subject.name}\"?")
+                .setMessage("This subject contains $total saved item(s). Keep them safely in Recent or delete them permanently?")
+                .setPositiveButton("Keep in Recent") { _, _ ->
+                    doubtRepo.unvaultBySubject(subject.id)
+                    vaultRepo.deleteSubject(subject.id)
+                    Toast.makeText(context, "Removed folder • items kept in Recent", Toast.LENGTH_SHORT).show()
+                    onDeleted()
+                }
+                .setNeutralButton("Delete All") { _, _ ->
+                    doubtRepo.deleteItemsBySubject(subject.id)
+                    vaultRepo.deleteSubject(subject.id)
+                    Toast.makeText(context, "Deleted subject and $total item(s)", Toast.LENGTH_SHORT).show()
+                    onDeleted()
+                }
+                .setNegativeButton("Cancel", null),
+            palette
+        )
     }
 
     fun showDeleteChapterDialog(
@@ -248,41 +275,46 @@ object VaultDialogs {
             1 -> "1 subfolder and "
             else -> "$subfolderCount subfolders and "
         }
+        val palette = AppThemeManager.palette(context)
         if (total == 0) {
             val emptyMsg = if (subfolderCount > 0) {
                 "This folder and its $subfolderCount subfolder(s) will be removed."
             } else {
                 "This empty folder will be removed."
             }
-            MaterialAlertDialogBuilder(context)
-                .setTitle("Delete \"${chapter.name}\"?")
-                .setMessage(emptyMsg)
-                .setPositiveButton("Delete") { _, _ ->
-                    vaultRepo.deleteFolderSubtree(chapter.id)
-                    onDeleted()
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
+            AppThemeManager.showStyledDialog(
+                MaterialAlertDialogBuilder(context)
+                    .setTitle("Delete \"${chapter.name}\"?")
+                    .setMessage(emptyMsg)
+                    .setPositiveButton("Delete") { _, _ ->
+                        vaultRepo.deleteFolderSubtree(chapter.id)
+                        onDeleted()
+                    }
+                    .setNegativeButton("Cancel", null),
+                palette
+            )
             return
         }
 
-        MaterialAlertDialogBuilder(context)
-            .setTitle("Delete \"${chapter.name}\"?")
-            .setMessage("This folder contains $subfolderNote$total saved item(s). Keep them safely in Recent or delete them permanently?")
-            .setPositiveButton("Keep in Recent") { _, _ ->
-                doubtRepo.unvaultByChapters(subtreeIds)
-                vaultRepo.deleteFolderSubtree(chapter.id)
-                Toast.makeText(context, "Removed folder • items kept in Recent", Toast.LENGTH_SHORT).show()
-                onDeleted()
-            }
-            .setNeutralButton("Delete All") { _, _ ->
-                doubtRepo.deleteItemsByChapters(subtreeIds)
-                vaultRepo.deleteFolderSubtree(chapter.id)
-                Toast.makeText(context, "Deleted folder and $total item(s)", Toast.LENGTH_SHORT).show()
-                onDeleted()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        AppThemeManager.showStyledDialog(
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Delete \"${chapter.name}\"?")
+                .setMessage("This folder contains $subfolderNote$total saved item(s). Keep them safely in Recent or delete them permanently?")
+                .setPositiveButton("Keep in Recent") { _, _ ->
+                    doubtRepo.unvaultByChapters(subtreeIds)
+                    vaultRepo.deleteFolderSubtree(chapter.id)
+                    Toast.makeText(context, "Removed folder • items kept in Recent", Toast.LENGTH_SHORT).show()
+                    onDeleted()
+                }
+                .setNeutralButton("Delete All") { _, _ ->
+                    doubtRepo.deleteItemsByChapters(subtreeIds)
+                    vaultRepo.deleteFolderSubtree(chapter.id)
+                    Toast.makeText(context, "Deleted folder and $total item(s)", Toast.LENGTH_SHORT).show()
+                    onDeleted()
+                }
+                .setNegativeButton("Cancel", null),
+            palette
+        )
     }
 
     fun showAddVaultNoteDialog(
@@ -308,6 +340,7 @@ object VaultDialogs {
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         )
         dialog.setOnShowListener {
+            AppThemeManager.styleAlertDialog(dialog, AppThemeManager.palette(context))
             val contentLayout = binding.etVaultNoteContent.parent?.parent as? com.google.android.material.textfield.TextInputLayout
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val title = binding.etVaultNoteTitle.text?.toString().orEmpty()
@@ -480,21 +513,23 @@ object VaultDialogs {
         }
         renderActiveTags()
 
-        MaterialAlertDialogBuilder(context)
-            .setTitle("Import $imageCount Images")
-            .setView(binding.root)
-            .setPositiveButton("Import ($imageCount)") { _, _ ->
-                val pending = binding.etMultiNewTag.text?.toString().orEmpty()
-                val normalizedPending = DoubtItem.normalizeTag(pending)
-                if (normalizedPending.isNotEmpty() &&
-                    activeTags.none { it.equals(normalizedPending, ignoreCase = true) }
-                ) {
-                    addNormalized(normalizedPending)
+        AppThemeManager.showStyledDialog(
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Import $imageCount Images")
+                .setView(binding.root)
+                .setPositiveButton("Import ($imageCount)") { _, _ ->
+                    val pending = binding.etMultiNewTag.text?.toString().orEmpty()
+                    val normalizedPending = DoubtItem.normalizeTag(pending)
+                    if (normalizedPending.isNotEmpty() &&
+                        activeTags.none { it.equals(normalizedPending, ignoreCase = true) }
+                    ) {
+                        addNormalized(normalizedPending)
+                    }
+                    onConfirm(DoubtItem.normalizeTags(activeTags), chosenSubject, chosenChapter)
                 }
-                onConfirm(DoubtItem.normalizeTags(activeTags), chosenSubject, chosenChapter)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+                .setNegativeButton("Cancel", null),
+            AppThemeManager.palette(context)
+        )
     }
 
     private sealed class PickerRow {

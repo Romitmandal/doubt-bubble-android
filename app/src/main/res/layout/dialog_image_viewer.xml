@@ -211,6 +211,7 @@
                     android:background="@drawable/bg_viewer_dock_item">
 
                     <ImageView
+                        android:id="@+id/ivViewerDoubtIcon"
                         android:layout_width="20dp"
                         android:layout_height="20dp"
                         android:layout_gravity="center"
@@ -402,6 +403,7 @@
                     android:background="@drawable/bg_viewer_dock_item">
 
                     <ImageView
+                        android:id="@+id/ivViewerShareIcon"
                         android:layout_width="20dp"
                         android:layout_height="20dp"
                         android:layout_gravity="center"

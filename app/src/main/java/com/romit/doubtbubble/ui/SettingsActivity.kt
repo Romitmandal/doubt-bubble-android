@@ -311,8 +311,12 @@ class SettingsActivity : AppCompatActivity() {
             MotionTokens.attachPressFeedback(entry.card, pressedScale = 0.96f, haptic = true)
             entry.card.setOnClickListener {
                 if (sessionPrefs.baseTheme != entry.theme) {
+                    val nightModeChanged = sessionPrefs.baseTheme.isDark != entry.theme.isDark
                     sessionPrefs.baseTheme = entry.theme
-                    switchThemeWithRecreate()
+                    // Dark <-> Light flips AppCompatDelegate night mode which already recreates the Activity.
+                    if (!nightModeChanged) {
+                        switchThemeWithRecreate()
+                    }
                 }
             }
         }
@@ -589,16 +593,18 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         binding.btnMcpRegenerateToken.setOnClickListener {
-            MaterialAlertDialogBuilder(this)
-                .setTitle("Regenerate MCP Token?")
-                .setMessage("Any connected client using the previous token will get 401 Unauthorized until updated.")
-                .setPositiveButton("Regenerate") { _, _ ->
-                    val newToken = McpBridgePrefs.regenerateToken(this)
-                    binding.tvMcpTokenPreview.text = McpBridgePrefs.maskToken(newToken)
-                    Toast.makeText(this, "New MCP token generated", Toast.LENGTH_SHORT).show()
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
+            AppThemeManager.showStyledDialog(
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Regenerate MCP Token?")
+                    .setMessage("Any connected client using the previous token will get 401 Unauthorized until updated.")
+                    .setPositiveButton("Regenerate") { _, _ ->
+                        val newToken = McpBridgePrefs.regenerateToken(this)
+                        binding.tvMcpTokenPreview.text = McpBridgePrefs.maskToken(newToken)
+                        Toast.makeText(this, "New MCP token generated", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("Cancel", null),
+                activePalette
+            )
         }
     }
 
@@ -728,22 +734,24 @@ class SettingsActivity : AppCompatActivity() {
             ).show()
             return
         }
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Keep Floating Bubble Alive")
-            .setMessage("To prevent your phone (especially Vivo/OEM battery savers) from killing the floating bubble mid-paper, allow unrestricted background battery usage.")
-            .setPositiveButton("Allow") { _, _ ->
-                try {
-                    val intent = Intent(
-                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                        Uri.parse("package:$packageName")
-                    )
-                    batteryOptimizationLauncher.launch(intent)
-                } catch (_: Exception) {
-                    Toast.makeText(this, "Could not open battery settings on this device", Toast.LENGTH_SHORT).show()
+        AppThemeManager.showStyledDialog(
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Keep Floating Bubble Alive")
+                .setMessage("To prevent your phone (especially Vivo/OEM battery savers) from killing the floating bubble mid-paper, allow unrestricted background battery usage.")
+                .setPositiveButton("Allow") { _, _ ->
+                    try {
+                        val intent = Intent(
+                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            Uri.parse("package:$packageName")
+                        )
+                        batteryOptimizationLauncher.launch(intent)
+                    } catch (_: Exception) {
+                        Toast.makeText(this, "Could not open battery settings on this device", Toast.LENGTH_SHORT).show()
+                    }
                 }
-            }
-            .setNegativeButton("Not Now", null)
-            .show()
+                .setNegativeButton("Not Now", null),
+            activePalette
+        )
     }
 
     private fun applySegmentSelection(vararg options: Pair<TextView, Boolean>) {
