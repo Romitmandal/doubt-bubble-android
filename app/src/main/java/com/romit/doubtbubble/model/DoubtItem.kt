@@ -1,5 +1,7 @@
 package com.romit.doubtbubble.model
 
+import java.util.Locale
+
 data class DoubtItem(
     val id: String,
     val title: String,
@@ -45,6 +47,7 @@ data class DoubtItem(
         val PRESET_TAGS = listOf("MCQ", "PYQ", "Hard", "Formula", "Silly Mistake", "Revise")
 
         private val TRAILING_TAG_REGEX = Regex("\\s*•\\s*(?:OR|DOUBT|NOTE)\\s*$", RegexOption.IGNORE_CASE)
+        private val LEADING_BRACKET_PREFIX_REGEX = Regex("^\\s*(\\[[^\\]]+\\]\\s*)+")
         private val CAPTURE_LABEL_REGEX = Regex("^#\\d+\\b|\\s*•\\s*(?:OR|DOUBT)\\s*$", RegexOption.IGNORE_CASE)
         private val SHORT_CODE_REGEX = Regex("^DB-(\\d+)$", RegexOption.IGNORE_CASE)
         private val WHITESPACE_REGEX = Regex("\\s+")
@@ -87,6 +90,14 @@ data class DoubtItem(
 
         fun isCaptureLikeLabel(label: String): Boolean =
             CAPTURE_LABEL_REGEX.containsMatchIn(label.trim())
+
+        fun normalizeQuestionTitle(title: String): String {
+            return title
+                .replace(LEADING_BRACKET_PREFIX_REGEX, "")
+                .trim()
+                .lowercase(Locale.ROOT)
+                .replace(WHITESPACE_REGEX, " ")
+        }
 
         fun normalizeTag(raw: String): String {
             return raw.trim()

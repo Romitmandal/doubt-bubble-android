@@ -538,9 +538,10 @@ class McpHttpServer(
         val directCount = activeDoubts.count {
             it.isVaulted && it.vaultSubjectId == subject.id && it.vaultChapterId.isNullOrBlank()
         }
-        val totalCount = activeDoubts.count {
+        val subjectItems = activeDoubts.filter {
             it.isVaulted && it.vaultSubjectId == subject.id
         }
+        val totalCount = DoubtRepository.deduplicateAggregatedItems(subjectItems).size
         return JSONObject().apply {
             put("id", subject.id)
             put("name", subject.name)
@@ -568,8 +569,13 @@ class McpHttpServer(
         val directCount = activeDoubts.count {
             it.isVaulted && it.vaultChapterId == chapter.id
         }
-        val totalCount = activeDoubts.count {
+        val subtreeItems = activeDoubts.filter {
             it.isVaulted && it.vaultChapterId != null && it.vaultChapterId in subtreeIds
+        }
+        val totalCount = if (subtreeIds.size > 1) {
+            DoubtRepository.deduplicateAggregatedItems(subtreeItems).size
+        } else {
+            subtreeItems.size
         }
         val effParent = vaultRepo.getEffectiveParentId(chapter.id) ?: subjectId
         return JSONObject().apply {

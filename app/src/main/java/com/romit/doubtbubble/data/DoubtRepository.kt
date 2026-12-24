@@ -1094,13 +1094,18 @@ class DoubtRepository private constructor(context: Context) {
     ): List<DoubtItem> {
         if (chapterIds.isEmpty()) return emptyList()
         synchronized(lock) {
-            val source = doubts.filter {
+            val inSubtree = doubts.filter {
                 !it.trashed &&
                     it.isVaulted &&
                     it.vaultChapterId != null &&
-                    it.vaultChapterId in chapterIds &&
-                    (!unsolvedOnly || !it.isEffectivelySolved)
+                    it.vaultChapterId in chapterIds
             }
+            val canonical = if (chapterIds.size > 1) {
+                deduplicateAggregatedItems(inSubtree)
+            } else {
+                inSubtree
+            }
+            val source = if (unsolvedOnly) canonical.filterNot { it.isEffectivelySolved } else canonical
             return filterAndSortVaultDoubts(source, filter, extraPredicate, sortOrder)
         }
     }
@@ -1132,22 +1137,19 @@ class DoubtRepository private constructor(context: Context) {
 
     fun getVaultOverviewStats(): Triple<Int, Int, Int> {
         synchronized(lock) {
-            var total = 0
-            var solved = 0
-            for (item in doubts) {
-                if (!item.trashed && item.isVaulted) {
-                    total++
-                    if (item.isEffectivelySolved) solved++
-                }
-            }
+            val vaulted = doubts.filter { !it.trashed && it.isVaulted }
+            val unique = deduplicateAggregatedItems(vaulted)
+            val total = unique.size
+            val solved = unique.count { it.isEffectivelySolved }
             return Triple(total, solved, (total - solved).coerceAtLeast(0))
         }
     }
 
     fun getAllUnsolvedVaultedDoubts(): List<DoubtItem> {
         synchronized(lock) {
-            return doubts
-                .filter { !it.trashed && it.isVaulted && !it.isEffectivelySolved }
+            val vaulted = doubts.filter { !it.trashed && it.isVaulted }
+            return deduplicateAggregatedItems(vaulted)
+                .filterNot { it.isEffectivelySolved }
                 .sortedBy { it.createdAtMillis }
         }
     }
@@ -1184,12 +1186,13 @@ class DoubtRepository private constructor(context: Context) {
         sortOrder: ChapterSortOrder = ChapterSortOrder.OLDEST
     ): List<DoubtItem> {
         synchronized(lock) {
-            val source = doubts.filter {
+            val inSubject = doubts.filter {
                 !it.trashed &&
                     it.isVaulted &&
-                    it.vaultSubjectId == subjectId &&
-                    (!unsolvedOnly || !it.isEffectivelySolved)
+                    it.vaultSubjectId == subjectId
             }
+            val unique = deduplicateAggregatedItems(inSubject)
+            val source = if (unsolvedOnly) unique.filterNot { it.isEffectivelySolved } else unique
             return filterAndSortVaultDoubts(source, filter, extraPredicate, sortOrder)
         }
     }
@@ -1200,18 +1203,17 @@ class DoubtRepository private constructor(context: Context) {
 
     /**
      * Returns (solved, total) across all given folder IDs (used for nested folder rollup stats).
+     * Deduplicates across subfolders when aggregating more than one folder ID.
      */
     fun getFolderSubtreeStats(chapterIds: Set<String>): Pair<Int, Int> {
         if (chapterIds.isEmpty()) return 0 to 0
         synchronized(lock) {
-            var total = 0
-            var solved = 0
-            for (item in doubts) {
-                if (!item.trashed && item.isVaulted && item.vaultChapterId != null && item.vaultChapterId in chapterIds) {
-                    total++
-                    if (item.isEffectivelySolved) solved++
-                }
+            val inSubtree = doubts.filter {
+                !it.trashed && it.isVaulted && it.vaultChapterId != null && it.vaultChapterId in chapterIds
             }
+            val counted = if (chapterIds.size > 1) deduplicateAggregatedItems(inSubtree) else inSubtree
+            val total = counted.size
+            val solved = counted.count { it.isEffectivelySolved }
             return solved to total
         }
     }
@@ -1226,18 +1228,20 @@ class DoubtRepository private constructor(context: Context) {
     fun getFolderSubtreeCounts(chapterIds: Set<String>): FolderSubtreeCounts {
         if (chapterIds.isEmpty()) return FolderSubtreeCounts(0, 0, 0, 0)
         synchronized(lock) {
+            val inSubtree = doubts.filter {
+                !it.trashed && it.isVaulted && it.vaultChapterId != null && it.vaultChapterId in chapterIds
+            }
+            val counted = if (chapterIds.size > 1) deduplicateAggregatedItems(inSubtree) else inSubtree
             var total = 0
             var solved = 0
             var orCount = 0
             var doubtCount = 0
-            for (item in doubts) {
-                if (!item.trashed && item.isVaulted && item.vaultChapterId != null && item.vaultChapterId in chapterIds) {
-                    total++
-                    if (item.isEffectivelySolved) solved++
-                    when (item.category) {
-                        DoubtItem.CATEGORY_SKIPPED_OR -> orCount++
-                        DoubtItem.CATEGORY_DOUBT -> doubtCount++
-                    }
+            for (item in counted) {
+                total++
+                if (item.isEffectivelySolved) solved++
+                when (item.category) {
+                    DoubtItem.CATEGORY_SKIPPED_OR -> orCount++
+                    DoubtItem.CATEGORY_DOUBT -> doubtCount++
                 }
             }
             return FolderSubtreeCounts(solved, total, orCount, doubtCount)
@@ -1246,15 +1250,11 @@ class DoubtRepository private constructor(context: Context) {
 
     fun getSubjectStats(subjectId: String): Pair<Int, Int> {
         synchronized(lock) {
-            var total = 0
-            var solved = 0
-            for (item in doubts) {
-                if (!item.trashed && item.isVaulted && item.vaultSubjectId == subjectId) {
-                    total++
-                    if (item.isEffectivelySolved) solved++
-                }
+            val inSubject = doubts.filter {
+                !it.trashed && it.isVaulted && it.vaultSubjectId == subjectId
             }
-            return solved to total
+            val unique = deduplicateAggregatedItems(inSubject)
+            return unique.count { it.isEffectivelySolved } to unique.size
         }
     }
 
@@ -2903,6 +2903,78 @@ class DoubtRepository private constructor(context: Context) {
 
         @Volatile
         private var instance: DoubtRepository? = null
+
+        /**
+         * Unified deduplication helper for aggregated Vault views (subjects, parent folder trees,
+         * overview counts, and Play/Revise queues). Never deletes or alters stored user data.
+         *
+         * Rules (scoped per `vaultSubjectId` among non-trashed items):
+         * 1. Existing `imagePath` deduplication: keeps a single canonical item when multiple items
+         *    in the same subject share the same non-blank `imagePath` (preferring non-copy,
+         *    DOUBT/SKIPPED_OR over NOTE, earliest `createdAtMillis`).
+         * 2. Text-only copied NOTE deduplication: excludes a `NOTE` with no image when another
+         *    non-trashed item in the same `vaultSubjectId` has `type == DOUBT` (or a non-blank
+         *    `imagePath`) with the same `DoubtItem.normalizeQuestionTitle(title)`.
+         */
+        fun deduplicateAggregatedItems(items: List<DoubtItem>): List<DoubtItem> {
+            val active = items.filterNot { it.trashed }
+            if (active.size <= 1) return active
+
+            val canonicalTitleKeys = mutableSetOf<Pair<String, String>>()
+            val bestByImagePath = mutableMapOf<Pair<String, String>, DoubtItem>()
+
+            for (item in active) {
+                val subjectKey = item.vaultSubjectId?.trim().orEmpty()
+                val hasImage = !item.imagePath.isNullOrBlank()
+                if (item.category == DoubtItem.CATEGORY_DOUBT || hasImage) {
+                    val normTitle = DoubtItem.normalizeQuestionTitle(item.title)
+                    if (normTitle.isNotEmpty()) {
+                        canonicalTitleKeys.add(subjectKey to normTitle)
+                    }
+                }
+                if (hasImage) {
+                    val imgKey = subjectKey to item.imagePath!!.trim()
+                    val existing = bestByImagePath[imgKey]
+                    if (existing == null || isBetterCanonical(item, existing)) {
+                        bestByImagePath[imgKey] = item
+                    }
+                }
+            }
+
+            val canonicalIdsByImage = bestByImagePath.values.mapTo(mutableSetOf()) { it.id }
+
+            return active.filter { item ->
+                val subjectKey = item.vaultSubjectId?.trim().orEmpty()
+                val hasImage = !item.imagePath.isNullOrBlank()
+                if (hasImage && item.id !in canonicalIdsByImage) {
+                    return@filter false
+                }
+                if (item.category == DoubtItem.CATEGORY_NOTE && !hasImage) {
+                    val normTitle = DoubtItem.normalizeQuestionTitle(item.title)
+                    if (normTitle.isNotEmpty() && (subjectKey to normTitle) in canonicalTitleKeys) {
+                        return@filter false
+                    }
+                }
+                true
+            }
+        }
+
+        private fun isBetterCanonical(candidate: DoubtItem, current: DoubtItem): Boolean {
+            if (candidate.isCopy != current.isCopy) return !candidate.isCopy
+            val candHasImage = !candidate.imagePath.isNullOrBlank()
+            val curHasImage = !current.imagePath.isNullOrBlank()
+            if (candHasImage != curHasImage) return candHasImage
+            val candRank = categoryPriority(candidate.category)
+            val curRank = categoryPriority(current.category)
+            if (candRank != curRank) return candRank > curRank
+            return candidate.createdAtMillis < current.createdAtMillis
+        }
+
+        private fun categoryPriority(category: String): Int = when (category) {
+            DoubtItem.CATEGORY_DOUBT -> 2
+            DoubtItem.CATEGORY_SKIPPED_OR -> 1
+            else -> 0
+        }
 
         fun getInstance(context: Context): DoubtRepository {
             return instance ?: synchronized(this) {
