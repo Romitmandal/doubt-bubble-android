@@ -25,7 +25,7 @@
                 android:layout_height="match_parent"
                 android:overScrollMode="never" />
 
-            <!-- Subtle low-opacity edge arrows as optional tap fallback for previous / next -->
+            <!-- Subtle low-opacity edge arrows (identical minimal chevron style) -->
             <ImageButton
                 android:id="@+id/btnRevisePrev"
                 android:layout_width="44dp"
@@ -36,7 +36,8 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Previous question"
                 android:padding="10dp"
-                android:src="@drawable/ic_arrow_back"
+                android:rotation="180"
+                android:src="@drawable/ic_chevron_right"
                 android:visibility="gone"
                 app:tint="@color/text_primary" />
 
@@ -55,11 +56,12 @@
                 app:tint="@color/text_primary" />
         </FrameLayout>
 
-        <!-- Bottom Action Buttons Only: Still Stuck & Got It! -->
+        <!-- Bottom Action Buttons: Still Stuck / Got It! with Center Flip Toggle (Doubt / Solution) -->
         <LinearLayout
             android:id="@+id/layoutReviseActions"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingHorizontal="@dimen/space_4"
             android:paddingTop="@dimen/space_2"
@@ -70,21 +72,33 @@
                 style="@style/Widget.Material3.Button.TonalButton"
                 android:layout_width="0dp"
                 android:layout_height="52dp"
-                android:layout_marginEnd="6dp"
                 android:layout_weight="1"
                 android:minHeight="48dp"
                 android:text="Still Stuck"
                 android:textColor="@color/category_or_text"
                 android:textSize="14sp"
                 app:backgroundTint="@color/category_or_bg"
-                app:cornerRadius="999dp" />
+                app:cornerRadius="999dp"
+                app:iconGravity="textStart"
+                app:iconPadding="6dp"
+                app:iconSize="18dp" />
+
+            <ImageButton
+                android:id="@+id/btnReviseModeToggle"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:layout_marginHorizontal="10dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Toggle Doubt and Solution buttons"
+                android:padding="12dp"
+                android:src="@drawable/ic_info"
+                app:tint="@color/text_secondary" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnReviseGotIt"
                 style="@style/Widget.Material3.Button"
                 android:layout_width="0dp"
                 android:layout_height="52dp"
-                android:layout_marginStart="6dp"
                 android:layout_weight="1"
                 android:minHeight="48dp"
                 android:text="Got It!"
@@ -93,6 +107,9 @@
                 app:backgroundTint="@color/success"
                 app:cornerRadius="999dp"
                 app:icon="@drawable/ic_check"
+                app:iconGravity="textStart"
+                app:iconPadding="6dp"
+                app:iconSize="18dp"
                 app:iconTint="@color/on_primary" />
         </LinearLayout>
 

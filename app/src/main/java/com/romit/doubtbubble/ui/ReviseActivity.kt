@@ -5,14 +5,21 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Rect
+import android.graphics.Typeface
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
+import android.view.GestureDetector
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -20,6 +27,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.romit.doubtbubble.R
 import com.romit.doubtbubble.data.DoubtRepository
 import com.romit.doubtbubble.data.VaultRepository
 import com.romit.doubtbubble.databinding.ActivityReviseBinding
@@ -52,6 +61,13 @@ class ReviseActivity : AppCompatActivity() {
     private var masteredCount = 0
     private var totalUniqueCount = 0
     private var hasCelebratedComplete = false
+    private var isInfoMode = false
+    private var modeFlipGeneration = 0
+    private var isPagerScrolling = false
+    private var hadMultiTouch = false
+    private var touchStartedOutsideButtons = false
+    private lateinit var outsideTapDetector: GestureDetector
+    private var activeNoteSheet: BottomSheetDialog? = null
 
     private lateinit var pagerLayoutManager: LinearLayoutManager
     private lateinit var snapHelper: PagerSnapHelper
@@ -122,6 +138,23 @@ class ReviseActivity : AppCompatActivity() {
             skippedCopiedCount = 0
             rawLoaded
         }
+
+        val density = resources.displayMetrics.density
+        binding.btnReviseStuck.cameraDistance = 12000f * density
+        binding.btnReviseGotIt.cameraDistance = 12000f * density
+
+        outsideTapDetector = GestureDetector(
+            this,
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                    if (isInfoMode && !hadMultiTouch && touchStartedOutsideButtons && !isPagerScrolling) {
+                        setInfoMode(false, animate = true)
+                        return true
+                    }
+                    return false
+                }
+            }
+        )
 
         setupPager()
         setupControls()
@@ -234,16 +267,20 @@ class ReviseActivity : AppCompatActivity() {
                 val pos = pagerLayoutManager.getPosition(snapped)
                 if (pos != RecyclerView.NO_POSITION && pos in deckItems.indices && pos != currentIndex) {
                     currentIndex = pos
+                    if (isInfoMode) setInfoMode(false, animate = true)
                     updateEdgeArrows()
                 }
             }
 
             override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                isPagerScrolling = newState != RecyclerView.SCROLL_STATE_IDLE
                 if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                     val snapped = snapHelper.findSnapView(pagerLayoutManager) ?: return
                     val pos = pagerLayoutManager.getPosition(snapped)
                     if (pos != RecyclerView.NO_POSITION && pos in deckItems.indices) {
+                        val changed = pos != currentIndex
                         currentIndex = pos
+                        if (changed && isInfoMode) setInfoMode(false, animate = true)
                         updateEdgeArrows()
                     }
                 }
@@ -255,6 +292,7 @@ class ReviseActivity : AppCompatActivity() {
         binding.btnReviseDone.setOnClickListener { finish() }
         MotionTokens.attachPressFeedback(binding.btnReviseStuck, 0.96f, haptic = true)
         MotionTokens.attachPressFeedback(binding.btnReviseGotIt, 0.96f, haptic = true)
+        MotionTokens.attachPressFeedback(binding.btnReviseModeToggle, 0.9f, haptic = true)
         MotionTokens.attachPressFeedback(binding.btnReviseAgain, 0.96f, haptic = true)
         MotionTokens.attachPressFeedback(binding.btnReviseDone, 0.96f, haptic = true)
 
@@ -268,19 +306,32 @@ class ReviseActivity : AppCompatActivity() {
             startDeck()
         }
 
+        binding.btnReviseModeToggle.setOnClickListener {
+            setInfoMode(!isInfoMode, animate = true)
+        }
+
         binding.btnReviseStuck.setOnClickListener {
             MotionTokens.popView(it, 0.93f)
-            handleStillStuck()
+            if (isInfoMode) {
+                showNoteSheet(isSolution = false)
+            } else {
+                handleStillStuck()
+            }
         }
 
         binding.btnReviseGotIt.setOnClickListener {
             MotionTokens.popView(it, 0.93f)
-            handleGotIt()
+            if (isInfoMode) {
+                showNoteSheet(isSolution = true)
+            } else {
+                handleGotIt()
+            }
         }
 
         binding.btnRevisePrev.setOnClickListener {
             if (currentIndex > 0) {
                 activeZoomView()?.resetZoom()
+                if (isInfoMode) setInfoMode(false, animate = true)
                 val target = currentIndex - 1
                 currentIndex = target
                 binding.rvRevisePager.smoothScrollToPosition(target)
@@ -291,6 +342,7 @@ class ReviseActivity : AppCompatActivity() {
         binding.btnReviseNext.setOnClickListener {
             if (currentIndex < deckItems.lastIndex) {
                 activeZoomView()?.resetZoom()
+                if (isInfoMode) setInfoMode(false, animate = true)
                 val target = currentIndex + 1
                 currentIndex = target
                 binding.rvRevisePager.smoothScrollToPosition(target)
@@ -299,12 +351,313 @@ class ReviseActivity : AppCompatActivity() {
         }
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                hadMultiTouch = false
+                touchStartedOutsideButtons =
+                    !isPointInView(ev.rawX, ev.rawY, binding.btnReviseStuck) &&
+                    !isPointInView(ev.rawX, ev.rawY, binding.btnReviseGotIt) &&
+                    !isPointInView(ev.rawX, ev.rawY, binding.btnReviseModeToggle)
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                hadMultiTouch = true
+                val cancelEv = MotionEvent.obtain(ev)
+                cancelEv.action = MotionEvent.ACTION_CANCEL
+                outsideTapDetector.onTouchEvent(cancelEv)
+                cancelEv.recycle()
+            }
+        }
+        if (isInfoMode && !hadMultiTouch && touchStartedOutsideButtons) {
+            outsideTapDetector.onTouchEvent(ev)
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun isPointInView(rawX: Float, rawY: Float, view: View): Boolean {
+        if (!view.isShown) return false
+        val rect = Rect()
+        view.getGlobalVisibleRect(rect)
+        return rect.contains(rawX.toInt(), rawY.toInt())
+    }
+
+    private fun setInfoMode(info: Boolean, animate: Boolean) {
+        if (isInfoMode == info && animate) return
+        isInfoMode = info
+        modeFlipGeneration++
+        val myGen = modeFlipGeneration
+
+        val left = binding.btnReviseStuck
+        val right = binding.btnReviseGotIt
+        val toggle = binding.btnReviseModeToggle
+
+        left.animate().cancel()
+        right.animate().cancel()
+        toggle.animate().cancel()
+
+        if (!animate || MotionTokens.isReducedMotion(this)) {
+            left.rotationX = 0f
+            left.scaleY = 1f
+            left.alpha = 1f
+            right.rotationX = 0f
+            right.scaleY = 1f
+            right.alpha = 1f
+            toggle.rotation = 0f
+            applyActionButtonsVisual(info)
+            return
+        }
+
+        val halfDuration = MODE_FLIP_HALF_MS
+        val flipButton: (View, () -> Unit) -> Unit = { view, swap ->
+            view.animate()
+                .rotationX(90f)
+                .alpha(0f)
+                .scaleY(0.92f)
+                .setDuration(halfDuration)
+                .withEndAction {
+                    if (modeFlipGeneration != myGen || isFinishing || isDestroyed) return@withEndAction
+                    swap()
+                    view.rotationX = -90f
+                    view.animate()
+                        .rotationX(0f)
+                        .alpha(1f)
+                        .scaleY(1f)
+                        .setDuration(halfDuration)
+                        .start()
+                }
+                .start()
+        }
+
+        flipButton(left) { applyLeftButtonVisual(info) }
+        flipButton(right) { applyRightButtonVisual(info) }
+
+        toggle.animate()
+            .rotation(if (info) 90f else -90f)
+            .scaleX(0.84f)
+            .scaleY(0.84f)
+            .setDuration(halfDuration)
+            .withEndAction {
+                if (modeFlipGeneration != myGen || isFinishing || isDestroyed) return@withEndAction
+                applyToggleButtonVisual(info)
+                toggle.rotation = 0f
+                toggle.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(halfDuration)
+                    .start()
+            }
+            .start()
+    }
+
+    private fun applyActionButtonsVisual(info: Boolean) {
+        applyLeftButtonVisual(info)
+        applyRightButtonVisual(info)
+        applyToggleButtonVisual(info)
+    }
+
+    private fun applyLeftButtonVisual(info: Boolean) {
+        val p = activePalette
+        val left = binding.btnReviseStuck
+        if (info) {
+            left.text = "Doubt"
+            left.setIconResource(R.drawable.ic_note_text)
+            left.backgroundTintList = ColorStateList.valueOf(p.doubtBg)
+            left.setTextColor(p.doubtText)
+            left.iconTint = ColorStateList.valueOf(p.doubtText)
+        } else {
+            left.text = "Still Stuck"
+            left.icon = null
+            left.backgroundTintList = ColorStateList.valueOf(p.orBg)
+            left.setTextColor(p.orText)
+        }
+    }
+
+    private fun applyRightButtonVisual(info: Boolean) {
+        val p = activePalette
+        val right = binding.btnReviseGotIt
+        if (info) {
+            right.text = "Solution"
+            right.setIconResource(R.drawable.ic_bulb)
+            right.backgroundTintList = ColorStateList.valueOf(p.noteBg)
+            right.setTextColor(p.noteText)
+            right.iconTint = ColorStateList.valueOf(p.noteText)
+        } else {
+            val onSuccess = AppThemeManager.contrastInkFor(p.success)
+            right.text = "Got It!"
+            right.setIconResource(R.drawable.ic_check)
+            right.backgroundTintList = ColorStateList.valueOf(p.success)
+            right.setTextColor(onSuccess)
+            right.iconTint = ColorStateList.valueOf(onSuccess)
+        }
+    }
+
+    private fun applyToggleButtonVisual(info: Boolean) {
+        val p = activePalette
+        val toggle = binding.btnReviseModeToggle
+        if (info) {
+            toggle.setImageResource(R.drawable.ic_close)
+            toggle.background = AppThemeManager.pillDrawable(p.primaryContainer)
+            toggle.imageTintList = ColorStateList.valueOf(p.onPrimaryContainer)
+            toggle.contentDescription = "Return to Still Stuck and Got It"
+        } else {
+            toggle.setImageResource(R.drawable.ic_info)
+            toggle.background = AppThemeManager.pillDrawable(p.surfaceLow)
+            toggle.imageTintList = ColorStateList.valueOf(p.textSecondary)
+            toggle.contentDescription = "Toggle Doubt and Solution buttons"
+        }
+    }
+
+    private fun showNoteSheet(isSolution: Boolean) {
+        val current = deckItems.getOrNull(currentIndex) ?: return
+        val fresh = repository.getDoubtById(current.id) ?: current
+        val rawText = if (isSolution) fresh.solutionText.trim() else fresh.content.trim()
+        val p = activePalette
+        val density = resources.displayMetrics.density
+        val accent = if (isSolution) p.noteText else p.doubtText
+
+        activeNoteSheet?.dismiss()
+        val dialog = BottomSheetDialog(this)
+        activeNoteSheet = dialog
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val padH = (20f * density).toInt()
+            val padTop = (16f * density).toInt()
+            val padBottom = (24f * density).toInt()
+            setPadding(padH, padTop, padH, padBottom)
+        }
+
+        val handle = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                (36f * density).toInt(),
+                (4f * density).toInt()
+            ).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = (14f * density).toInt()
+            }
+            background = AppThemeManager.pillDrawable(p.divider)
+        }
+        root.addView(handle)
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        header.addView(
+            ImageView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    (20f * density).toInt(),
+                    (20f * density).toInt()
+                )
+                setImageResource(if (isSolution) R.drawable.ic_bulb else R.drawable.ic_note_text)
+                imageTintList = ColorStateList.valueOf(accent)
+            }
+        )
+        header.addView(
+            TextView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f
+                ).apply { marginStart = (10f * density).toInt() }
+                text = if (isSolution) "SOLUTION / TRICK" else "DOUBT NOTE"
+                textSize = 13f
+                letterSpacing = 0.06f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(accent)
+            }
+        )
+        header.addView(
+            ImageButton(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    (40f * density).toInt(),
+                    (40f * density).toInt()
+                )
+                background = null
+                setPadding(
+                    (10f * density).toInt(),
+                    (10f * density).toInt(),
+                    (10f * density).toInt(),
+                    (10f * density).toInt()
+                )
+                setImageResource(R.drawable.ic_close)
+                imageTintList = ColorStateList.valueOf(p.textSecondary)
+                contentDescription = "Close"
+                setOnClickListener { dialog.dismiss() }
+            }
+        )
+        root.addView(header)
+
+        root.addView(
+            View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    (1f * density).toInt().coerceAtLeast(1)
+                ).apply {
+                    topMargin = (8f * density).toInt()
+                    bottomMargin = (14f * density).toInt()
+                }
+                setBackgroundColor(p.divider)
+            }
+        )
+
+        val bodyText = TextView(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            textSize = 15f
+            setLineSpacing(4f * density, 1.18f)
+            setTextIsSelectable(rawText.isNotBlank())
+            if (rawText.isNotBlank()) {
+                text = SolutionTextFormatter.format(rawText, darkSurface = p.isDark)
+                setTextColor(p.textPrimary)
+            } else {
+                text = if (isSolution) {
+                    "No solution or trick added for this question yet."
+                } else {
+                    "No doubt note added for this question yet."
+                }
+                setTextColor(p.textTertiary)
+            }
+        }
+        val maxBodyH = (resources.displayMetrics.heightPixels * 0.48f).toInt()
+        val scrollView = object : ScrollView(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val cappedSpec = MeasureSpec.makeMeasureSpec(maxBodyH, MeasureSpec.AT_MOST)
+                super.onMeasure(widthMeasureSpec, cappedSpec)
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(bodyText)
+        }
+        root.addView(scrollView)
+
+        dialog.setContentView(root)
+        dialog.setOnShowListener {
+            AppThemeManager.styleBottomSheet(dialog, p)
+        }
+        dialog.setOnDismissListener {
+            if (activeNoteSheet === dialog) activeNoteSheet = null
+        }
+        dialog.show()
+    }
+
     private fun startDeck() {
         deckItems.clear()
         deckItems.addAll(initialItems)
         currentIndex = 0
         masteredCount = 0
         hasCelebratedComplete = false
+        setInfoMode(false, animate = false)
         showDeckUi()
         pagerAdapter.notifyDataSetChanged()
         binding.rvRevisePager.scrollToPosition(0)
@@ -359,6 +712,7 @@ class ReviseActivity : AppCompatActivity() {
             return
         }
         activeZoomView()?.resetZoom()
+        if (isInfoMode) setInfoMode(false, animate = false)
         deckItems.removeAt(currentIndex)
         masteredCount = (masteredCount + 1).coerceAtMost(totalUniqueCount)
         binding.confettiRevise.burstFromView(binding.btnReviseGotIt, count = 22)
@@ -377,6 +731,7 @@ class ReviseActivity : AppCompatActivity() {
     private fun handleStillStuck() {
         if (deckItems.isEmpty()) return
         activeZoomView()?.resetZoom()
+        if (isInfoMode) setInfoMode(false, animate = false)
         if (deckItems.size == 1) {
             Toast.makeText(this, "Only 1 card left — review again", Toast.LENGTH_SHORT).show()
             return
@@ -399,6 +754,8 @@ class ReviseActivity : AppCompatActivity() {
     }
 
     private fun showCompletionSummary(allowConfetti: Boolean = true) {
+        if (isInfoMode) setInfoMode(false, animate = false)
+        activeNoteSheet?.dismiss()
         binding.layoutReviseDeck.visibility = View.GONE
         binding.layoutReviseActions.visibility = View.GONE
         binding.btnRevisePrev.visibility = View.GONE
@@ -423,12 +780,7 @@ class ReviseActivity : AppCompatActivity() {
         binding.btnRevisePrev.imageTintList = ColorStateList.valueOf(p.textPrimary)
         binding.btnReviseNext.imageTintList = ColorStateList.valueOf(p.textPrimary)
 
-        binding.btnReviseStuck.backgroundTintList = ColorStateList.valueOf(p.orBg)
-        binding.btnReviseStuck.setTextColor(p.orText)
-        binding.btnReviseGotIt.backgroundTintList = ColorStateList.valueOf(p.success)
-        val onSuccess = AppThemeManager.contrastInkFor(p.success)
-        binding.btnReviseGotIt.setTextColor(onSuccess)
-        binding.btnReviseGotIt.iconTint = ColorStateList.valueOf(onSuccess)
+        applyActionButtonsVisual(isInfoMode)
 
         binding.bgReviseCompleteBadge.background = AppThemeManager.pillDrawable(p.successContainer)
         binding.ivReviseCompleteIcon.imageTintList = ColorStateList.valueOf(p.success)
@@ -581,6 +933,11 @@ class ReviseActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        activeNoteSheet?.dismiss()
+        activeNoteSheet = null
+        binding.btnReviseStuck.animate().cancel()
+        binding.btnReviseGotIt.animate().cancel()
+        binding.btnReviseModeToggle.animate().cancel()
         mainHandler.removeCallbacksAndMessages(null)
         imageExecutor.shutdownNow()
         binding.rvRevisePager.adapter = null
@@ -595,6 +952,7 @@ class ReviseActivity : AppCompatActivity() {
         const val EXTRA_UNSOLVED_ONLY = "extra_revise_unsolved_only"
         const val EXTRA_REVISE_ALL_VAULTED = "extra_revise_all_vaulted"
 
+        private const val MODE_FLIP_HALF_MS = 110L
         private const val MAX_IMAGE_DIM_PX = 2048
         private const val FALLBACK_IMAGE_DIM_PX = 1280
         private const val STATE_INITIAL_IDS = "state_revise_initial_ids"
