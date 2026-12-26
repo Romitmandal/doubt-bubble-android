@@ -3,6 +3,7 @@ package com.romit.doubtbubble.ui
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
@@ -23,7 +24,11 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
@@ -68,6 +73,9 @@ class ReviseActivity : AppCompatActivity() {
     private var touchStartedOutsideButtons = false
     private lateinit var outsideTapDetector: GestureDetector
     private var activeNoteSheet: BottomSheetDialog? = null
+    private var landDimRunnable: Runnable? = null
+    private lateinit var quickTagHold: QuickTagHoldDetector
+    private lateinit var quickTagLadder: QuickTagLadderOverlay
 
     private lateinit var pagerLayoutManager: LinearLayoutManager
     private lateinit var snapHelper: PagerSnapHelper
@@ -86,6 +94,7 @@ class ReviseActivity : AppCompatActivity() {
         vaultRepo = VaultRepository.getInstance(this)
         activePalette = AppThemeManager.palette(this)
         AppThemeManager.applyWindowChrome(this, activePalette)
+        applyImmersiveModeIfLandscape()
 
         val maxMemKb = (Runtime.getRuntime().maxMemory() / 1024L).coerceAtLeast(16L * 1024L)
         val cacheSizeKb = (maxMemKb / 8L).coerceIn(8L * 1024L, 28L * 1024L).toInt()
@@ -143,10 +152,53 @@ class ReviseActivity : AppCompatActivity() {
         binding.btnReviseStuck.cameraDistance = 12000f * density
         binding.btnReviseGotIt.cameraDistance = 12000f * density
 
+        quickTagLadder = QuickTagLadderOverlay(
+            context = this,
+            rootContainer = binding.layoutReviseRoot,
+            repository = repository,
+            getCurrentItem = { deckItems.getOrNull(currentIndex) },
+            onItemUpdated = { updated ->
+                val idx = deckItems.indexOfFirst { it.id == updated.id }
+                if (idx >= 0) deckItems[idx] = updated
+                val initIdx = initialItems.indexOfFirst { it.id == updated.id }
+                if (initIdx >= 0) initialItems[initIdx] = updated
+            },
+            onDismissed = {
+                scheduleLandscapeControlsDim()
+            }
+        )
+        quickTagHold = QuickTagHoldDetector(
+            rootView = binding.layoutReviseRoot,
+            canTrigger = {
+                !quickTagLadder.isShowing &&
+                    binding.layoutReviseDeck.visibility == View.VISIBLE &&
+                    deckItems.getOrNull(currentIndex) != null &&
+                    !isPagerScrolling
+            },
+            onTrigger = {
+                cancelLandscapeControlsDim()
+                quickTagLadder.show()
+            }
+        )
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (quickTagLadder.isShowing) {
+                    quickTagLadder.dismiss(animate = true)
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        })
+
         outsideTapDetector = GestureDetector(
             this,
             object : GestureDetector.SimpleOnGestureListener() {
                 override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                    if (quickTagLadder.isShowing || quickTagHold.wasFiredThisGesture()) {
+                        return false
+                    }
                     if (isInfoMode && !hadMultiTouch && touchStartedOutsideButtons && !isPagerScrolling) {
                         setInfoMode(false, animate = true)
                         return true
@@ -190,7 +242,15 @@ class ReviseActivity : AppCompatActivity() {
                     showDeckUi()
                     pagerAdapter.notifyDataSetChanged()
                     binding.rvRevisePager.scrollToPosition(currentIndex)
+                    binding.rvRevisePager.post {
+                        if (!isFinishing && !isDestroyed && deckItems.isNotEmpty()) {
+                            currentIndex = currentIndex.coerceIn(0, deckItems.lastIndex)
+                            binding.rvRevisePager.scrollToPosition(currentIndex)
+                            updateEdgeArrows()
+                        }
+                    }
                     updateEdgeArrows()
+                    scheduleLandscapeControlsDim()
                 }
                 return
             }
@@ -235,9 +295,72 @@ class ReviseActivity : AppCompatActivity() {
         repository.addListener(repoListener)
     }
 
+    override fun onResume() {
+        super.onResume()
+        applyImmersiveModeIfLandscape()
+        scheduleLandscapeControlsDim()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyImmersiveModeIfLandscape()
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         repository.removeListener(repoListener)
+    }
+
+    private fun isLandscape(): Boolean =
+        resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    private fun applyImmersiveModeIfLandscape() {
+        val controller = WindowCompat.getInsetsController(window, binding.root)
+        if (isLandscape()) {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            WindowCompat.setDecorFitsSystemWindows(window, true)
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    private fun cancelLandscapeControlsDim() {
+        landDimRunnable?.let { mainHandler.removeCallbacks(it) }
+        landDimRunnable = null
+    }
+
+    private fun wakeLandscapeControls() {
+        if (!isLandscape()) return
+        val bar = binding.layoutReviseActions
+        bar.animate().cancel()
+        if (bar.alpha < 0.99f) {
+            bar.animate().alpha(1f).setDuration(150L).start()
+        }
+        scheduleLandscapeControlsDim()
+    }
+
+    private fun scheduleLandscapeControlsDim() {
+        cancelLandscapeControlsDim()
+        if (!isLandscape() || isInfoMode || binding.layoutReviseActions.visibility != View.VISIBLE) {
+            binding.layoutReviseActions.alpha = 1f
+            return
+        }
+        val task = Runnable {
+            landDimRunnable = null
+            if (!isFinishing && !isDestroyed && isLandscape() && !isInfoMode) {
+                binding.layoutReviseActions.animate()
+                    .alpha(LAND_CONTROLS_IDLE_ALPHA)
+                    .setDuration(260L)
+                    .start()
+            }
+        }
+        landDimRunnable = task
+        mainHandler.postDelayed(task, LAND_CONTROLS_IDLE_MS)
     }
 
     private fun activeZoomView(): ZoomableImageView? {
@@ -248,8 +371,8 @@ class ReviseActivity : AppCompatActivity() {
     private fun setupPager() {
         pagerLayoutManager = object : LinearLayoutManager(this, HORIZONTAL, false) {
             override fun canScrollHorizontally(): Boolean {
-                val zoomed = activeZoomView()?.isZoomedIn() == true
-                return !zoomed && deckItems.size > 1 && super.canScrollHorizontally()
+                val transformed = activeZoomView()?.isTransformed() == true
+                return !transformed && !quickTagLadder.isShowing && deckItems.size > 1 && super.canScrollHorizontally()
             }
         }
         snapHelper = PagerSnapHelper()
@@ -266,7 +389,11 @@ class ReviseActivity : AppCompatActivity() {
                 val snapped = snapHelper.findSnapView(pagerLayoutManager) ?: return
                 val pos = pagerLayoutManager.getPosition(snapped)
                 if (pos != RecyclerView.NO_POSITION && pos in deckItems.indices && pos != currentIndex) {
+                    val prevIdx = currentIndex
                     currentIndex = pos
+                    quickTagHold.cancel()
+                    if (quickTagLadder.isShowing) quickTagLadder.dismiss(animate = true)
+                    (binding.rvRevisePager.findViewHolderForAdapterPosition(prevIdx) as? RevisePageViewHolder)?.imageView?.resetZoom()
                     if (isInfoMode) setInfoMode(false, animate = true)
                     updateEdgeArrows()
                 }
@@ -274,13 +401,22 @@ class ReviseActivity : AppCompatActivity() {
 
             override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
                 isPagerScrolling = newState != RecyclerView.SCROLL_STATE_IDLE
+                if (newState != RecyclerView.SCROLL_STATE_IDLE) {
+                    quickTagHold.cancel()
+                }
                 if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                     val snapped = snapHelper.findSnapView(pagerLayoutManager) ?: return
                     val pos = pagerLayoutManager.getPosition(snapped)
                     if (pos != RecyclerView.NO_POSITION && pos in deckItems.indices) {
                         val changed = pos != currentIndex
+                        val prevIdx = currentIndex
                         currentIndex = pos
-                        if (changed && isInfoMode) setInfoMode(false, animate = true)
+                        if (changed) {
+                            quickTagHold.cancel()
+                            if (quickTagLadder.isShowing) quickTagLadder.dismiss(animate = true)
+                            (binding.rvRevisePager.findViewHolderForAdapterPosition(prevIdx) as? RevisePageViewHolder)?.imageView?.resetZoom()
+                            if (isInfoMode) setInfoMode(false, animate = true)
+                        }
                         updateEdgeArrows()
                     }
                 }
@@ -330,6 +466,8 @@ class ReviseActivity : AppCompatActivity() {
 
         binding.btnRevisePrev.setOnClickListener {
             if (currentIndex > 0) {
+                quickTagHold.cancel()
+                if (quickTagLadder.isShowing) quickTagLadder.dismiss(animate = true)
                 activeZoomView()?.resetZoom()
                 if (isInfoMode) setInfoMode(false, animate = true)
                 val target = currentIndex - 1
@@ -341,6 +479,8 @@ class ReviseActivity : AppCompatActivity() {
 
         binding.btnReviseNext.setOnClickListener {
             if (currentIndex < deckItems.lastIndex) {
+                quickTagHold.cancel()
+                if (quickTagLadder.isShowing) quickTagLadder.dismiss(animate = true)
                 activeZoomView()?.resetZoom()
                 if (isInfoMode) setInfoMode(false, animate = true)
                 val target = currentIndex + 1
@@ -352,6 +492,12 @@ class ReviseActivity : AppCompatActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (!quickTagLadder.isShowing) {
+            quickTagHold.onTouchEvent(ev)
+        }
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            wakeLandscapeControls()
+        }
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 hadMultiTouch = false
@@ -362,14 +508,19 @@ class ReviseActivity : AppCompatActivity() {
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 hadMultiTouch = true
+                quickTagHold.cancel()
                 val cancelEv = MotionEvent.obtain(ev)
                 cancelEv.action = MotionEvent.ACTION_CANCEL
                 outsideTapDetector.onTouchEvent(cancelEv)
                 cancelEv.recycle()
             }
         }
-        if (isInfoMode && !hadMultiTouch && touchStartedOutsideButtons) {
+        val holdJustFired = quickTagHold.wasFiredThisGesture()
+        if (!quickTagLadder.isShowing && !holdJustFired && isInfoMode && !hadMultiTouch && touchStartedOutsideButtons) {
             outsideTapDetector.onTouchEvent(ev)
+        }
+        if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+            quickTagHold.consumeFiredThisGesture()
         }
         return super.dispatchTouchEvent(ev)
     }
@@ -386,6 +537,13 @@ class ReviseActivity : AppCompatActivity() {
         isInfoMode = info
         modeFlipGeneration++
         val myGen = modeFlipGeneration
+        if (info) {
+            cancelLandscapeControlsDim()
+            binding.layoutReviseActions.animate().cancel()
+            binding.layoutReviseActions.alpha = 1f
+        } else {
+            scheduleLandscapeControlsDim()
+        }
 
         val left = binding.btnReviseStuck
         val right = binding.btnReviseGotIt
@@ -662,6 +820,7 @@ class ReviseActivity : AppCompatActivity() {
         pagerAdapter.notifyDataSetChanged()
         binding.rvRevisePager.scrollToPosition(0)
         updateEdgeArrows()
+        scheduleLandscapeControlsDim()
     }
 
     private fun showDeckUi() {
@@ -839,7 +998,10 @@ class ReviseActivity : AppCompatActivity() {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
-                contentDescription = "Question screenshot — pinch to zoom"
+                contentDescription = "Question screenshot — pinch to zoom or rotate"
+                onMultiTouchListener = {
+                    quickTagHold.cancel()
+                }
             }
             val textView = TextView(parent.context).apply {
                 layoutParams = FrameLayout.LayoutParams(
@@ -933,6 +1095,10 @@ class ReviseActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        quickTagHold.cancel()
+        quickTagLadder.dismiss(animate = false)
+        cancelLandscapeControlsDim()
+        binding.layoutReviseActions.animate().cancel()
         activeNoteSheet?.dismiss()
         activeNoteSheet = null
         binding.btnReviseStuck.animate().cancel()
@@ -953,6 +1119,8 @@ class ReviseActivity : AppCompatActivity() {
         const val EXTRA_REVISE_ALL_VAULTED = "extra_revise_all_vaulted"
 
         private const val MODE_FLIP_HALF_MS = 110L
+        private const val LAND_CONTROLS_IDLE_MS = 2500L
+        private const val LAND_CONTROLS_IDLE_ALPHA = 0.28f
         private const val MAX_IMAGE_DIM_PX = 2048
         private const val FALLBACK_IMAGE_DIM_PX = 1280
         private const val STATE_INITIAL_IDS = "state_revise_initial_ids"

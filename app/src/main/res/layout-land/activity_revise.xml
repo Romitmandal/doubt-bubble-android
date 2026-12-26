@@ -1,0 +1,209 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/layoutReviseRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/surface"
+    android:fitsSystemWindows="false">
+
+    <!-- Full-Bleed Active Recall Pager (Immersive Landscape) -->
+    <FrameLayout
+        android:id="@+id/layoutReviseDeck"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/rvRevisePager"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:overScrollMode="never" />
+
+        <!-- Subtle low-opacity edge arrows (identical minimal chevron style) -->
+        <ImageButton
+            android:id="@+id/btnRevisePrev"
+            android:layout_width="44dp"
+            android:layout_height="64dp"
+            android:layout_gravity="start|center_vertical"
+            android:layout_marginStart="6dp"
+            android:alpha="0.32"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Previous question"
+            android:padding="10dp"
+            android:rotation="180"
+            android:src="@drawable/ic_chevron_right"
+            android:visibility="gone"
+            app:tint="@color/text_primary" />
+
+        <ImageButton
+            android:id="@+id/btnReviseNext"
+            android:layout_width="44dp"
+            android:layout_height="64dp"
+            android:layout_gravity="end|center_vertical"
+            android:layout_marginEnd="6dp"
+            android:alpha="0.32"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Next question"
+            android:padding="10dp"
+            android:src="@drawable/ic_chevron_right"
+            android:visibility="gone"
+            app:tint="@color/text_primary" />
+    </FrameLayout>
+
+    <!-- Slim Floating Translucent Bottom Control Row Overlaid on Gradient Scrim -->
+    <LinearLayout
+        android:id="@+id/layoutReviseActions"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="@drawable/bg_revise_land_scrim"
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:paddingHorizontal="28dp"
+        android:paddingTop="14dp"
+        android:paddingBottom="8dp">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnReviseStuck"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="0dp"
+            android:layout_height="42dp"
+            android:layout_weight="1"
+            android:alpha="0.92"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minHeight="38dp"
+            android:paddingHorizontal="16dp"
+            android:text="Still Stuck"
+            android:textColor="@color/category_or_text"
+            android:textSize="13sp"
+            app:backgroundTint="@color/category_or_bg"
+            app:cornerRadius="999dp"
+            app:iconGravity="textStart"
+            app:iconPadding="5dp"
+            app:iconSize="16dp" />
+
+        <ImageButton
+            android:id="@+id/btnReviseModeToggle"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginHorizontal="10dp"
+            android:alpha="0.92"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Toggle Doubt and Solution buttons"
+            android:padding="10dp"
+            android:src="@drawable/ic_info"
+            app:tint="@color/text_secondary" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnReviseGotIt"
+            style="@style/Widget.Material3.Button"
+            android:layout_width="0dp"
+            android:layout_height="42dp"
+            android:layout_weight="1"
+            android:alpha="0.92"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minHeight="38dp"
+            android:paddingHorizontal="16dp"
+            android:text="Got It!"
+            android:textColor="@color/on_primary"
+            android:textSize="13sp"
+            app:backgroundTint="@color/success"
+            app:cornerRadius="999dp"
+            app:icon="@drawable/ic_check"
+            app:iconGravity="textStart"
+            app:iconPadding="5dp"
+            app:iconSize="16dp"
+            app:iconTint="@color/on_primary" />
+    </LinearLayout>
+
+    <!-- Completion Summary -->
+    <LinearLayout
+        android:id="@+id/layoutReviseComplete"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:paddingHorizontal="48dp"
+        android:visibility="gone">
+
+        <FrameLayout
+            android:id="@+id/bgReviseCompleteBadge"
+            android:layout_width="64dp"
+            android:layout_height="64dp"
+            android:layout_marginBottom="@dimen/space_3"
+            android:background="@drawable/bg_resolved_badge">
+
+            <ImageView
+                android:id="@+id/ivReviseCompleteIcon"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:layout_gravity="center"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_check"
+                app:tint="@color/success" />
+        </FrameLayout>
+
+        <TextView
+            android:id="@+id/tvReviseSummaryTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFeatureSettings="tnum"
+            android:gravity="center"
+            android:text="0/0 Mastered"
+            android:textColor="@color/text_primary"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvReviseSummarySubtitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center"
+            android:text="Every card you mastered is now marked Solved in your Vault."
+            android:textColor="@color/text_secondary"
+            android:textSize="13sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/space_4"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnReviseAgain"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="46dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="Revise Again"
+                android:textColor="@color/primary"
+                app:cornerRadius="999dp"
+                app:strokeColor="@color/card_stroke" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnReviseDone"
+                style="@style/Widget.Material3.Button"
+                android:layout_width="0dp"
+                android:layout_height="46dp"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="Done"
+                android:textColor="@color/on_primary"
+                app:backgroundTint="@color/primary"
+                app:cornerRadius="999dp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <com.romit.doubtbubble.ui.ConfettiBurstView
+        android:id="@+id/confettiRevise"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+</FrameLayout>

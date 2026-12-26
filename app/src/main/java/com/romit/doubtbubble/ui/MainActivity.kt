@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -53,6 +54,7 @@ import androidx.dynamicanimation.animation.FloatPropertyCompat
 import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.exifinterface.media.ExifInterface
 import androidx.recyclerview.widget.ConcatAdapter
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.appbar.AppBarLayout
@@ -665,7 +667,18 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
-        binding.rvDoubts.layoutManager = LinearLayoutManager(this)
+        binding.rvDoubts.layoutManager = if (isLandscape()) {
+            GridLayoutManager(this, 2).apply {
+                spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+                    override fun getSpanSize(position: Int): Int {
+                        val row = recentAdapter.currentList.getOrNull(position)
+                        return if (row is DoubtAdapter.Row.DoubtRow) 1 else 2
+                    }
+                }
+            }
+        } else {
+            LinearLayoutManager(this)
+        }
         binding.rvDoubts.adapter = recentAdapter
         binding.rvDoubts.edgeEffectFactory = BounceEdgeEffectFactory()
         attachFabScrollBehavior(binding.rvDoubts)
@@ -972,7 +985,27 @@ class MainActivity : AppCompatActivity() {
             vaultSwipeCallback.flushPendingForView(holder.itemView)
         }
 
-        binding.rvVault.layoutManager = LinearLayoutManager(this)
+        binding.rvVault.layoutManager = if (isLandscape()) {
+            GridLayoutManager(this, 2).apply {
+                spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+                    override fun getSpanSize(position: Int): Int {
+                        return if (binding.rvVault.adapter === vaultConcatAdapter) {
+                            val folderCount = vaultFolderAdapter.itemCount
+                            if (position < folderCount) {
+                                2
+                            } else {
+                                val row = vaultItemsAdapter.currentList.getOrNull(position - folderCount)
+                                if (row is DoubtAdapter.Row.DoubtRow) 1 else 2
+                            }
+                        } else {
+                            2
+                        }
+                    }
+                }
+            }
+        } else {
+            LinearLayoutManager(this)
+        }
         binding.rvVault.adapter = vaultFolderAdapter
         binding.rvVault.edgeEffectFactory = BounceEdgeEffectFactory()
         attachFabScrollBehavior(binding.rvVault)
@@ -984,6 +1017,9 @@ class MainActivity : AppCompatActivity() {
             buildVaultJumpTargets()
         }
     }
+
+    private fun isLandscape(): Boolean =
+        resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     private fun setupTopBarAndSearch() {
         binding.btnSearchToggle.setOnClickListener {

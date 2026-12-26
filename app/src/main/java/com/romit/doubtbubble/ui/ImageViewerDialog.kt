@@ -115,6 +115,8 @@ object ImageViewerDialog {
         var panelOriginalText = ""
         var areControlsVisible = true
         var hideControlsRunnable: Runnable? = null
+        var quickTagHold: QuickTagHoldDetector? = null
+        var quickTagLadder: QuickTagLadderOverlay? = null
         val imageExecutor = Executors.newFixedThreadPool(2)
         val mainHandler = Handler(Looper.getMainLooper())
 
@@ -188,9 +190,10 @@ object ImageViewerDialog {
                 !isCropMode &&
                 activePanelMode == null &&
                 !isDockExpanded &&
+                quickTagLadder?.isShowing != true &&
                 !isClosing &&
                 !isProcessing &&
-                !(activeZoomView()?.isZoomedIn() == true)
+                !(activeZoomView()?.isTransformed() == true)
         }
 
         val layoutManager = object : LinearLayoutManager(context, HORIZONTAL, false) {
@@ -335,7 +338,7 @@ object ImageViewerDialog {
         }
 
         val handleImageSingleTap: () -> Unit = {
-            if (!isClosing && !isCropMode && activePanelMode == null) {
+            if (!isClosing && !isCropMode && activePanelMode == null && quickTagLadder?.isShowing != true && quickTagHold?.consumeFiredThisGesture() != true) {
                 if (isDockExpanded) {
                     // Handled by backdrop, keep safe fallback
                     showControlsAndResetTimer()
@@ -350,6 +353,7 @@ object ImageViewerDialog {
         }
 
         val handleImageZoomOrPan: () -> Unit = {
+            quickTagHold?.cancel()
             if (canAutoHideControls()) {
                 cancelAutoHide()
                 if (areControlsVisible) {
@@ -357,6 +361,40 @@ object ImageViewerDialog {
                 }
             }
         }
+
+        quickTagLadder = QuickTagLadderOverlay(
+            context = context,
+            rootContainer = binding.viewerRoot,
+            repository = repository,
+            getCurrentItem = { currentItem },
+            onItemUpdated = { updated ->
+                currentItem = updated
+                if (currentIndex in pageItems.indices) {
+                    pageItems[currentIndex] = updated
+                }
+            },
+            onDismissed = {
+                if (canAutoHideControls() && areControlsVisible) {
+                    scheduleAutoHide()
+                }
+            }
+        )
+        quickTagHold = QuickTagHoldDetector(
+            rootView = binding.viewerRoot,
+            canTrigger = {
+                dialog.isShowing &&
+                    !isClosing &&
+                    !isCropMode &&
+                    activePanelMode == null &&
+                    !isDockExpanded &&
+                    quickTagLadder?.isShowing != true &&
+                    !isProcessing
+            },
+            onTrigger = {
+                cancelAutoHide()
+                quickTagLadder?.show()
+            }
+        )
 
         val pagerAdapter = object : RecyclerView.Adapter<PageViewHolder>() {
             override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageViewHolder {
@@ -381,6 +419,14 @@ object ImageViewerDialog {
                 holder.imageView.swipeDownListener = swipeDownListener
                 holder.imageView.onSingleTapListener = handleImageSingleTap
                 holder.imageView.onZoomOrPanListener = handleImageZoomOrPan
+                holder.imageView.onMultiTouchListener = {
+                    quickTagHold?.cancel()
+                }
+                holder.imageView.onRawTouchListener = { ev ->
+                    if (quickTagLadder?.isShowing != true) {
+                        quickTagHold?.onTouchEvent(ev)
+                    }
+                }
 
                 val cached = bitmapCache.get(cacheKey)
                 if (cached != null && !cached.isRecycled) {
@@ -416,6 +462,9 @@ object ImageViewerDialog {
                 holder.imageView.swipeDownListener = null
                 holder.imageView.onSingleTapListener = null
                 holder.imageView.onZoomOrPanListener = null
+                holder.imageView.onMultiTouchListener = null
+                holder.imageView.onRawTouchListener = null
+                holder.imageView.resetZoom()
                 holder.imageView.setImageDrawable(null)
             }
 
@@ -447,7 +496,11 @@ object ImageViewerDialog {
 
         val onPageSelected: (Int) -> Unit = { newPos ->
             if (newPos in pageItems.indices && newPos != currentIndex) {
+                val prevIdx = currentIndex
                 currentIndex = newPos
+                quickTagHold?.cancel()
+                if (quickTagLadder?.isShowing == true) quickTagLadder?.dismiss(animate = true)
+                (binding.rvViewerPager.findViewHolderForAdapterPosition(prevIdx) as? PageViewHolder)?.imageView?.resetZoom()
                 val fresh = repository.getDoubtById(pageItems[newPos].id) ?: pageItems[newPos]
                 pageItems[newPos] = fresh
                 currentItem = fresh
@@ -555,9 +608,17 @@ object ImageViewerDialog {
             }
         }
 
-        val layoutChangeListener = View.OnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+        val layoutChangeListener = View.OnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val newW = right - left
+            val oldW = oldRight - oldLeft
             val newH = bottom - top
             val oldH = oldBottom - oldTop
+            if (oldW > 0 && newW != oldW) {
+                quickTagHold?.cancel()
+                if (quickTagLadder?.isShowing == true) {
+                    quickTagLadder?.dismiss(animate = false)
+                }
+            }
             if (activePanelMode != null && newH != oldH && newH > 0) {
                 val (compactH, expandedH) = computePanelHeights()
                 val lp = binding.layoutViewerNotePanel.layoutParams
@@ -1224,6 +1285,7 @@ object ImageViewerDialog {
         dialog.setOnKeyListener { _, keyCode, event ->
             if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
                 when {
+                    quickTagLadder?.isShowing == true -> quickTagLadder?.dismiss(animate = true)
                     activePanelMode != null -> requestCancelNotePanel()
                     isCropMode && !isProcessing -> setCropMode(false)
                     isDockExpanded -> setDockExpanded(false, true)
@@ -1236,6 +1298,8 @@ object ImageViewerDialog {
         }
 
         dialog.setOnDismissListener {
+            quickTagHold?.cancel()
+            quickTagLadder?.dismiss(animate = false)
             cancelAutoHide()
             mainHandler.removeCallbacksAndMessages(null)
             imageExecutor.shutdownNow()
