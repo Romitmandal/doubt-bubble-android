@@ -25,11 +25,37 @@ import java.io.File
 object DoubtShareHelper {
 
     fun shareMixedItems(context: Context, items: List<DoubtItem>, subjectTitle: String) {
-        val imageItems = items.filter { item ->
+        val validImagePairs = mutableListOf<Pair<DoubtItem, Uri>>()
+        val textOnlyItems = mutableListOf<DoubtItem>()
+
+        for (item in items) {
             val path = item.imagePath?.takeIf { it.isNotBlank() }
-            path != null && File(path).exists()
+            if (path == null) {
+                textOnlyItems.add(item)
+                continue
+            }
+            val file = File(path)
+            if (!file.exists() || !file.isFile || file.length() <= 0L) {
+                textOnlyItems.add(item)
+                continue
+            }
+            val uri = try {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            } catch (_: Exception) {
+                null
+            }
+            if (uri != null) {
+                validImagePairs.add(item to uri)
+            } else {
+                textOnlyItems.add(item)
+            }
         }
-        if (imageItems.isEmpty()) {
+
+        if (validImagePairs.isEmpty()) {
+            if (items.any { !it.imagePath.isNullOrBlank() } && items.all { it.content.isBlank() && it.questionLabel.isNullOrBlank() }) {
+                Toast.makeText(context, "No shareable images found", Toast.LENGTH_SHORT).show()
+                return
+            }
             val body = items.mapIndexed { idx, item ->
                 val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
                 val note = RichTextMarkup.stripFormatting(item.content).trim()
@@ -40,22 +66,12 @@ object DoubtShareHelper {
             return
         }
 
-        val uris = ArrayList<Uri>()
-        for (item in imageItems) {
-            val path = item.imagePath ?: continue
-            val file = File(path)
-            if (!file.exists() || !file.isFile) continue
-            try {
-                uris.add(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file))
-            } catch (_: Exception) {
-            }
-        }
-        if (uris.isEmpty()) {
-            Toast.makeText(context, "No shareable images found", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val hasMixedTextNotes = imageItems.size < items.size
-        val caption = buildShareCaption(items, markTextOnlyNotes = hasMixedTextNotes)
+        val uris = ArrayList<Uri>(validImagePairs.size)
+        validImagePairs.forEach { (_, uri) -> uris.add(uri) }
+        val orderedItems = validImagePairs.map { it.first } + textOnlyItems
+        val hasMixedTextNotes = textOnlyItems.isNotEmpty()
+        val caption = buildShareCaption(orderedItems, markTextOnlyNotes = hasMixedTextNotes)
+
         val intent = if (uris.size == 1) {
             val uri = uris[0]
             Intent(Intent.ACTION_SEND).apply {
@@ -80,8 +96,14 @@ object DoubtShareHelper {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
         }
+        if (uris.size > 1 || hasMixedTextNotes) {
+            copyShareTextFallback(context, caption)
+        }
         try {
-            context.startActivity(Intent.createChooser(intent, "Share selected items"))
+            val chooser = Intent.createChooser(intent, "Share selected items").apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(chooser)
         } catch (_: Exception) {
             Toast.makeText(context, "Unable to share selected items", Toast.LENGTH_SHORT).show()
         }
@@ -346,21 +368,38 @@ object DoubtShareHelper {
             uris.add(uri)
         }
 
-        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-            type = "image/jpeg"
-            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-            putExtra(Intent.EXTRA_TEXT, combinedText)
-            putExtra(Intent.EXTRA_SUBJECT, title)
-            val clip = ClipData.newUri(context.contentResolver, "DoubtBubble screenshot", uris[0])
-            for (i in 1 until uris.size) {
-                clip.addItem(ClipData.Item(uris[i]))
+        val intent = if (uris.size == 1) {
+            val uri = uris[0]
+            Intent(Intent.ACTION_SEND).apply {
+                type = "image/jpeg"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TEXT, combinedText)
+                putExtra(Intent.EXTRA_SUBJECT, title)
+                clipData = ClipData.newUri(context.contentResolver, "DoubtBubble screenshot", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            clipData = clip
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "image/jpeg"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                putExtra(Intent.EXTRA_TEXT, combinedText)
+                putExtra(Intent.EXTRA_SUBJECT, title)
+                val clip = ClipData.newUri(context.contentResolver, "DoubtBubble screenshot", uris[0])
+                for (i in 1 until uris.size) {
+                    clip.addItem(ClipData.Item(uris[i]))
+                }
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
         }
 
+        copyShareTextFallback(context, combinedText)
+
         try {
-            context.startActivity(Intent.createChooser(intent, "Share screenshots & doubts"))
+            val chooser = Intent.createChooser(intent, "Share screenshots & doubts").apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(chooser)
         } catch (_: Exception) {
             Toast.makeText(context, "Unable to share screenshots & doubts", Toast.LENGTH_SHORT).show()
         }
@@ -453,8 +492,15 @@ object DoubtShareHelper {
             }
         }
 
+        if (uris.size > 1) {
+            copyShareTextFallback(context, caption)
+        }
+
         try {
-            context.startActivity(Intent.createChooser(intent, "Share screenshots"))
+            val chooser = Intent.createChooser(intent, "Share screenshots").apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(chooser)
         } catch (_: Exception) {
             Toast.makeText(context, "Unable to share screenshots", Toast.LENGTH_SHORT).show()
         }
@@ -711,5 +757,15 @@ object DoubtShareHelper {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("DoubtBubble", text))
         Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun copyShareTextFallback(context: Context, text: String) {
+        if (text.isBlank()) return
+        try {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("DoubtBubble Doubts", text))
+            Toast.makeText(context, "Doubts text copied in case app drops text", Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
+        }
     }
 }

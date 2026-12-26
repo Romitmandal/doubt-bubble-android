@@ -30,6 +30,8 @@ class ZoomableImageView @JvmOverloads constructor(
     }
 
     var swipeDownListener: SwipeDownListener? = null
+    var onSingleTapListener: (() -> Unit)? = null
+    var onZoomOrPanListener: (() -> Unit)? = null
     var isInteractionEnabled: Boolean = true
 
     private val matrixValues = FloatArray(9)
@@ -48,6 +50,7 @@ class ZoomableImageView @JvmOverloads constructor(
     private var swipeOriginRawY = 0f
     private var isDragging = false
     private var isSwipeDownActive = false
+    private var hasNotifiedPanThisGesture = false
     private var velocityTracker: VelocityTracker? = null
 
     fun isAtBaseZoom(): Boolean = currentScaleFactor <= 1.05f
@@ -76,11 +79,17 @@ class ZoomableImageView @JvmOverloads constructor(
     private val scaleDetector = ScaleGestureDetector(
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                onZoomOrPanListener?.invoke()
+                return true
+            }
+
             override fun onScale(detector: ScaleGestureDetector): Boolean {
                 val factor = detector.scaleFactor
                 val target = (currentScaleFactor * factor).coerceIn(minScaleFactor, maxScaleFactor)
                 val applied = target / currentScaleFactor
                 if (applied != 1f) {
+                    onZoomOrPanListener?.invoke()
                     currentScaleFactor = target
                     val focusX = detector.focusX - paddingLeft
                     val focusY = detector.focusY - paddingTop
@@ -96,10 +105,17 @@ class ZoomableImageView @JvmOverloads constructor(
     private val gestureDetector = GestureDetector(
         context,
         object : GestureDetector.SimpleOnGestureListener() {
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                val listener = onSingleTapListener ?: return false
+                listener.invoke()
+                return true
+            }
+
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 if (currentScaleFactor > 1.2f) {
                     fitToScreen()
                 } else {
+                    onZoomOrPanListener?.invoke()
                     val applied = doubleTapScaleFactor / currentScaleFactor
                     currentScaleFactor = doubleTapScaleFactor
                     val focusX = e.x - paddingLeft
@@ -145,6 +161,7 @@ class ZoomableImageView @JvmOverloads constructor(
                 downRawY = event.rawY
                 isDragging = true
                 isSwipeDownActive = false
+                hasNotifiedPanThisGesture = false
                 velocityTracker?.recycle()
                 velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
                 if (isZoomedIn()) {
@@ -172,6 +189,10 @@ class ZoomableImageView @JvmOverloads constructor(
                     parent?.requestDisallowInterceptTouchEvent(true)
                     val dx = event.x - lastTouch.x
                     val dy = event.y - lastTouch.y
+                    if (!hasNotifiedPanThisGesture && (abs(dx) > 2f || abs(dy) > 2f)) {
+                        hasNotifiedPanThisGesture = true
+                        onZoomOrPanListener?.invoke()
+                    }
                     imgMatrix.postTranslate(dx, dy)
                     clampTranslation()
                     imageMatrix = imgMatrix
@@ -215,6 +236,7 @@ class ZoomableImageView @JvmOverloads constructor(
                 velocityTracker?.recycle()
                 velocityTracker = null
                 isDragging = false
+                hasNotifiedPanThisGesture = false
             }
         }
         return true

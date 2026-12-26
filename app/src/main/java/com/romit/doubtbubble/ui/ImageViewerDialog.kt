@@ -113,6 +113,8 @@ object ImageViewerDialog {
         var isPanelExpanded = false
         var panelHeightAnim: SpringAnimation? = null
         var panelOriginalText = ""
+        var areControlsVisible = true
+        var hideControlsRunnable: Runnable? = null
         val imageExecutor = Executors.newFixedThreadPool(2)
         val mainHandler = Handler(Looper.getMainLooper())
 
@@ -202,9 +204,90 @@ object ImageViewerDialog {
         binding.rvViewerPager.itemAnimator = null
         snapHelper.attachToRecyclerView(binding.rvViewerPager)
 
+        val cancelAutoHide: () -> Unit = {
+            hideControlsRunnable?.let { mainHandler.removeCallbacks(it) }
+            hideControlsRunnable = null
+        }
+
+        val canAutoHideControls: () -> Boolean = {
+            dialog.isShowing &&
+                !isClosing &&
+                !isDockExpanded &&
+                !isCropMode &&
+                activePanelMode == null &&
+                !isProcessing
+        }
+
+        val setControlsVisible: (Boolean, Boolean) -> Unit = { visible, animate ->
+            areControlsVisible = visible
+            val targetAlpha = if (visible) 1f else 0f
+            val top = binding.viewerChromeTop
+            val bottom = binding.viewerChromeBottom
+
+            binding.btnViewerClose.isEnabled = visible || isDockExpanded || isCropMode || activePanelMode != null
+            binding.btnViewerDockHub.isEnabled = visible || isDockExpanded || isCropMode || activePanelMode != null
+
+            top.animate().cancel()
+            bottom.animate().cancel()
+            MotionTokens.cancelViewSprings(top, DynamicAnimation.ALPHA)
+            MotionTokens.cancelViewSprings(bottom, DynamicAnimation.ALPHA)
+
+            if (!animate || MotionTokens.isReducedMotion(context)) {
+                top.alpha = targetAlpha
+                bottom.alpha = targetAlpha
+                top.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+                bottom.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+            } else {
+                if (visible) {
+                    top.visibility = View.VISIBLE
+                    bottom.visibility = View.VISIBLE
+                }
+                top.animate()
+                    .alpha(targetAlpha)
+                    .setDuration(CONTROLS_FADE_DURATION_MS)
+                    .withEndAction {
+                        if (!areControlsVisible && !isClosing && !isDockExpanded && !isCropMode && activePanelMode == null) {
+                            top.visibility = View.INVISIBLE
+                        }
+                    }
+                    .start()
+                bottom.animate()
+                    .alpha(targetAlpha)
+                    .setDuration(CONTROLS_FADE_DURATION_MS)
+                    .withEndAction {
+                        if (!areControlsVisible && !isClosing && !isDockExpanded && !isCropMode && activePanelMode == null) {
+                            bottom.visibility = View.INVISIBLE
+                        }
+                    }
+                    .start()
+            }
+        }
+
+        val scheduleAutoHide: () -> Unit = {
+            cancelAutoHide()
+            if (canAutoHideControls() && areControlsVisible) {
+                val task = Runnable {
+                    hideControlsRunnable = null
+                    if (canAutoHideControls()) {
+                        setControlsVisible(false, true)
+                    }
+                }
+                hideControlsRunnable = task
+                mainHandler.postDelayed(task, AUTO_HIDE_DELAY_MS)
+            }
+        }
+
+        val showControlsAndResetTimer: () -> Unit = {
+            if (!areControlsVisible) {
+                setControlsVisible(true, true)
+            }
+            scheduleAutoHide()
+        }
+
         val closeWithAnimationRef = arrayOf<(() -> Unit)?>(null)
         val swipeDownListener = object : ZoomableImageView.SwipeDownListener {
             override fun onSwipeStart() {
+                cancelAutoHide()
                 MotionTokens.cancelViewSprings(
                     binding.rvViewerPager,
                     DynamicAnimation.TRANSLATION_Y,
@@ -212,6 +295,8 @@ object ImageViewerDialog {
                     DynamicAnimation.SCALE_Y
                 )
                 MotionTokens.cancelViewSprings(binding.vViewerScrim, DynamicAnimation.ALPHA)
+                binding.viewerChromeTop.animate().cancel()
+                binding.viewerChromeBottom.animate().cancel()
                 MotionTokens.cancelViewSprings(binding.viewerChromeTop, DynamicAnimation.ALPHA)
                 MotionTokens.cancelViewSprings(binding.viewerChromeBottom, DynamicAnimation.ALPHA)
             }
@@ -224,8 +309,10 @@ object ImageViewerDialog {
                 binding.rvViewerPager.scaleX = scale
                 binding.rvViewerPager.scaleY = scale
                 binding.vViewerScrim.alpha = (1f - progress * 0.72f).coerceIn(0.2f, 1f)
-                binding.viewerChromeTop.alpha = (1f - progress * 1.4f).coerceIn(0f, 1f)
-                binding.viewerChromeBottom.alpha = (1f - progress * 1.4f).coerceIn(0f, 1f)
+                if (areControlsVisible) {
+                    binding.viewerChromeTop.alpha = (1f - progress * 1.4f).coerceIn(0f, 1f)
+                    binding.viewerChromeBottom.alpha = (1f - progress * 1.4f).coerceIn(0f, 1f)
+                }
             }
 
             override fun onSwipeRelease(deltaY: Float, velocityY: Float) {
@@ -237,8 +324,36 @@ object ImageViewerDialog {
                     MotionTokens.springTo(binding.rvViewerPager, DynamicAnimation.SCALE_X, 1f)
                     MotionTokens.springTo(binding.rvViewerPager, DynamicAnimation.SCALE_Y, 1f)
                     MotionTokens.springFade(binding.vViewerScrim, 1f)
-                    MotionTokens.springFade(binding.viewerChromeTop, 1f)
-                    MotionTokens.springFade(binding.viewerChromeBottom, 1f)
+                    val targetAlpha = if (areControlsVisible) 1f else 0f
+                    MotionTokens.springFade(binding.viewerChromeTop, targetAlpha)
+                    MotionTokens.springFade(binding.viewerChromeBottom, targetAlpha)
+                    if (areControlsVisible) {
+                        scheduleAutoHide()
+                    }
+                }
+            }
+        }
+
+        val handleImageSingleTap: () -> Unit = {
+            if (!isClosing && !isCropMode && activePanelMode == null) {
+                if (isDockExpanded) {
+                    // Handled by backdrop, keep safe fallback
+                    showControlsAndResetTimer()
+                } else if (areControlsVisible) {
+                    cancelAutoHide()
+                    setControlsVisible(false, true)
+                } else {
+                    setControlsVisible(true, true)
+                    scheduleAutoHide()
+                }
+            }
+        }
+
+        val handleImageZoomOrPan: () -> Unit = {
+            if (canAutoHideControls()) {
+                cancelAutoHide()
+                if (areControlsVisible) {
+                    setControlsVisible(false, true)
                 }
             }
         }
@@ -264,6 +379,8 @@ object ImageViewerDialog {
                 holder.boundKey = cacheKey
                 holder.imageView.isInteractionEnabled = !isCropMode && activePanelMode == null
                 holder.imageView.swipeDownListener = swipeDownListener
+                holder.imageView.onSingleTapListener = handleImageSingleTap
+                holder.imageView.onZoomOrPanListener = handleImageZoomOrPan
 
                 val cached = bitmapCache.get(cacheKey)
                 if (cached != null && !cached.isRecycled) {
@@ -297,6 +414,8 @@ object ImageViewerDialog {
             override fun onViewRecycled(holder: PageViewHolder) {
                 holder.boundKey = null
                 holder.imageView.swipeDownListener = null
+                holder.imageView.onSingleTapListener = null
+                holder.imageView.onZoomOrPanListener = null
                 holder.imageView.setImageDrawable(null)
             }
 
@@ -333,6 +452,7 @@ object ImageViewerDialog {
                 pageItems[newPos] = fresh
                 currentItem = fresh
                 syncHeaderForCurrentItem()
+                showControlsAndResetTimer()
             }
         }
 
@@ -488,8 +608,12 @@ object ImageViewerDialog {
         val setDockExpanded: (Boolean, Boolean) -> Unit = { expanded, animate ->
             if (expanded != isDockExpanded || !animate) {
                 isDockExpanded = expanded
-                if (!expanded) {
+                if (expanded) {
+                    cancelAutoHide()
+                    setControlsVisible(true, animate)
+                } else {
                     setEditSubVisible(false)
+                    scheduleAutoHide()
                 }
 
                 binding.vViewerDockBackdrop.visibility =
@@ -671,6 +795,7 @@ object ImageViewerDialog {
             binding.viewerChromeBottom.visibility = View.VISIBLE
             binding.tvViewerZoomHint.visibility = if (!isDockExpanded && !isCropMode) View.VISIBLE else View.GONE
             binding.vViewerDockBackdrop.visibility = if (isDockExpanded && !isCropMode) View.VISIBLE else View.GONE
+            showControlsAndResetTimer()
         }
 
         val requestCancelNotePanel: () -> Unit = {
@@ -707,6 +832,8 @@ object ImageViewerDialog {
 
         val openNotePanel: (NotePanelMode) -> Unit = { mode ->
             setDockExpanded(false, true)
+            cancelAutoHide()
+            setControlsVisible(true, true)
             activePanelMode = mode
             setAllVisiblePagesInteractive(false)
             binding.vViewerDockBackdrop.visibility = View.GONE
@@ -766,6 +893,8 @@ object ImageViewerDialog {
         val setCropMode: (Boolean) -> Unit = { enabled ->
             isCropMode = enabled
             if (enabled) {
+                cancelAutoHide()
+                setControlsVisible(true, true)
                 setDockExpanded(false, false)
             }
             setAllVisiblePagesInteractive(!enabled && activePanelMode == null)
@@ -792,12 +921,16 @@ object ImageViewerDialog {
                 binding.layoutViewerDockStage.visibility = View.VISIBLE
                 binding.tvViewerZoomHint.visibility = View.VISIBLE
                 syncHeaderForCurrentItem()
+                showControlsAndResetTimer()
             }
         }
 
         val closeWithAnimation: () -> Unit = {
             if (!isClosing) {
                 isClosing = true
+                cancelAutoHide()
+                binding.viewerChromeTop.animate().cancel()
+                binding.viewerChromeBottom.animate().cancel()
                 hideKeyboard()
                 if (MotionTokens.isReducedMotion(context)) {
                     safeDismiss()
@@ -1103,10 +1236,13 @@ object ImageViewerDialog {
         }
 
         dialog.setOnDismissListener {
+            cancelAutoHide()
             mainHandler.removeCallbacksAndMessages(null)
             imageExecutor.shutdownNow()
             panelHeightAnim?.cancel()
             panelHeightAnim = null
+            binding.viewerChromeTop.animate().cancel()
+            binding.viewerChromeBottom.animate().cancel()
             binding.viewerRoot.removeOnLayoutChangeListener(layoutChangeListener)
             MotionTokens.cancelAllSprings(binding.vViewerScrim)
             MotionTokens.cancelAllSprings(binding.viewerChromeTop)
@@ -1171,6 +1307,7 @@ object ImageViewerDialog {
         }
 
         dialog.show()
+        scheduleAutoHide()
     }
 
     private class PageViewHolder(
@@ -1289,4 +1426,6 @@ object ImageViewerDialog {
     private const val MAX_DIMENSION_PX = 2048
     private const val FALLBACK_DIMENSION_PX = 1280
     private const val ROTATE_JPEG_QUALITY = 90
+    private const val AUTO_HIDE_DELAY_MS = 2500L
+    private const val CONTROLS_FADE_DURATION_MS = 250L
 }

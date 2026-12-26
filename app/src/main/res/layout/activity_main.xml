@@ -7,11 +7,25 @@
     android:background="@color/surface"
     android:fitsSystemWindows="true">
 
-    <LinearLayout
+    <androidx.coordinatorlayout.widget.CoordinatorLayout
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:orientation="vertical"
-        android:paddingTop="@dimen/space_2">
+        android:layout_height="match_parent">
+
+        <com.google.android.material.appbar.AppBarLayout
+            android:id="@+id/appBarMain"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@color/surface"
+            app:elevation="0dp"
+            app:liftOnScroll="false">
+
+            <LinearLayout
+                android:id="@+id/layoutCollapsibleHeader"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingTop="@dimen/space_2"
+                app:layout_scrollFlags="scroll|enterAlways|snap">
 
         <!-- Compact Top App Bar (Title + Morphing Search Pill + Export + Settings) -->
         <FrameLayout
@@ -370,15 +384,15 @@
             </LinearLayout>
         </FrameLayout>
 
-        <!-- RECENT TAB CONTENT -->
+        <!-- RECENT HEADER SECTION (Collapses smoothly with AppBarLayout) -->
         <LinearLayout
-            android:id="@+id/layoutRecentContainer"
+            android:id="@+id/layoutRecentHeaderSection"
             android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
+            android:layout_height="wrap_content"
             android:orientation="vertical">
 
             <LinearLayout
+                android:id="@+id/layoutRecentFiltersRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="@dimen/space_1"
@@ -532,101 +546,13 @@
                     android:src="@drawable/ic_close"
                     app:tint="@color/text_secondary" />
             </LinearLayout>
-
-            <FrameLayout
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_weight="1">
-
-                <androidx.recyclerview.widget.RecyclerView
-                    android:id="@+id/rvDoubts"
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:clipToPadding="false"
-                    android:paddingHorizontal="12dp"
-                    android:paddingBottom="104dp" />
-
-                <!-- Ghost Quick Jump Rail (Recent) sitting in outer right gutter -->
-                <com.romit.doubtbubble.ui.GhostJumpRailView
-                    android:id="@+id/railRecentJump"
-                    android:layout_width="20dp"
-                    android:layout_height="match_parent"
-                    android:layout_gravity="end"
-                    android:layout_marginTop="4dp"
-                    android:layout_marginBottom="92dp" />
-
-                <TextView
-                    android:id="@+id/tvRecentJumpBubble"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="end|top"
-                    android:layout_marginEnd="28dp"
-                    android:alpha="0"
-                    android:elevation="8dp"
-                    android:fontFeatureSettings="tnum"
-                    android:paddingHorizontal="11dp"
-                    android:paddingVertical="5dp"
-                    android:textSize="12sp"
-                    android:textStyle="bold"
-                    android:visibility="gone" />
-
-                <LinearLayout
-                    android:id="@+id/layoutEmpty"
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:gravity="center"
-                    android:orientation="vertical"
-                    android:paddingHorizontal="32dp"
-                    android:paddingVertical="24dp"
-                    android:visibility="gone">
-
-                    <FrameLayout
-                        android:id="@+id/bgRecentEmptyIcon"
-                        android:layout_width="64dp"
-                        android:layout_height="64dp"
-                        android:layout_marginBottom="@dimen/space_4"
-                        android:background="@drawable/bg_empty_icon">
-
-                        <ImageView
-                            android:id="@+id/ivRecentEmptyIcon"
-                            android:layout_width="30dp"
-                            android:layout_height="30dp"
-                            android:layout_gravity="center"
-                            android:importantForAccessibility="no"
-                            android:src="@drawable/ic_bubble"
-                            app:tint="@color/primary" />
-                    </FrameLayout>
-
-                    <TextView
-                        android:id="@+id/tvEmptyTitle"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:gravity="center"
-                        android:text="@string/empty_title"
-                        android:textColor="@color/text_primary"
-                        android:textSize="17sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/tvEmptySubtitle"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="@dimen/space_2"
-                        android:gravity="center"
-                        android:lineSpacingExtra="3dp"
-                        android:text="@string/empty_subtitle"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="13.5sp" />
-                </LinearLayout>
-            </FrameLayout>
         </LinearLayout>
 
-        <!-- VAULT TAB CONTENT -->
+        <!-- VAULT HEADER SECTION (Collapses smoothly with AppBarLayout) -->
         <LinearLayout
-            android:id="@+id/layoutVaultContainer"
+            android:id="@+id/layoutVaultHeaderSection"
             android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
+            android:layout_height="wrap_content"
             android:orientation="vertical"
             android:visibility="gone">
 
@@ -917,11 +843,110 @@
                     app:closeIconEnabled="true"
                     app:closeIconTint="@color/on_primary_container" />
             </LinearLayout>
+        </LinearLayout>
+        </LinearLayout>
+        </com.google.android.material.appbar.AppBarLayout>
 
+        <!-- Scrolling Tab Content Area -->
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            app:layout_behavior="@string/appbar_scrolling_view_behavior">
+
+            <!-- RECENT TAB CONTENT -->
             <FrameLayout
+                android:id="@+id/layoutRecentContainer"
                 android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_weight="1">
+                android:layout_height="match_parent">
+
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/rvDoubts"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:clipToPadding="false"
+                    android:paddingHorizontal="12dp"
+                    android:paddingBottom="104dp" />
+
+                <!-- Ghost Quick Jump Rail (Recent) sitting in outer right gutter -->
+                <com.romit.doubtbubble.ui.GhostJumpRailView
+                    android:id="@+id/railRecentJump"
+                    android:layout_width="20dp"
+                    android:layout_height="match_parent"
+                    android:layout_gravity="end"
+                    android:layout_marginTop="4dp"
+                    android:layout_marginBottom="92dp" />
+
+                <TextView
+                    android:id="@+id/tvRecentJumpBubble"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="end|top"
+                    android:layout_marginEnd="28dp"
+                    android:alpha="0"
+                    android:elevation="8dp"
+                    android:fontFeatureSettings="tnum"
+                    android:paddingHorizontal="11dp"
+                    android:paddingVertical="5dp"
+                    android:textSize="12sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+
+                <LinearLayout
+                    android:id="@+id/layoutEmpty"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:orientation="vertical"
+                    android:paddingHorizontal="32dp"
+                    android:paddingVertical="24dp"
+                    android:visibility="gone">
+
+                    <FrameLayout
+                        android:id="@+id/bgRecentEmptyIcon"
+                        android:layout_width="64dp"
+                        android:layout_height="64dp"
+                        android:layout_marginBottom="@dimen/space_4"
+                        android:background="@drawable/bg_empty_icon">
+
+                        <ImageView
+                            android:id="@+id/ivRecentEmptyIcon"
+                            android:layout_width="30dp"
+                            android:layout_height="30dp"
+                            android:layout_gravity="center"
+                            android:importantForAccessibility="no"
+                            android:src="@drawable/ic_bubble"
+                            app:tint="@color/primary" />
+                    </FrameLayout>
+
+                    <TextView
+                        android:id="@+id/tvEmptyTitle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:gravity="center"
+                        android:text="@string/empty_title"
+                        android:textColor="@color/text_primary"
+                        android:textSize="17sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvEmptySubtitle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/space_2"
+                        android:gravity="center"
+                        android:lineSpacingExtra="3dp"
+                        android:text="@string/empty_subtitle"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="13.5sp" />
+                </LinearLayout>
+            </FrameLayout>
+
+            <!-- VAULT TAB CONTENT -->
+            <FrameLayout
+                android:id="@+id/layoutVaultContainer"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone">
 
                 <androidx.recyclerview.widget.RecyclerView
                     android:id="@+id/rvVault"
@@ -1004,8 +1029,8 @@
                         android:textSize="13.5sp" />
                 </LinearLayout>
             </FrameLayout>
-        </LinearLayout>
-    </LinearLayout>
+        </FrameLayout>
+    </androidx.coordinatorlayout.widget.CoordinatorLayout>
 
     <!-- Spring-Animated Multi-Select Bulk Action Bar -->
     <LinearLayout
@@ -1210,7 +1235,7 @@
         </HorizontalScrollView>
     </LinearLayout>
 
-    <!-- Floating Dark Undo Pill Snackbar with Shrinking Timer Bar -->
+    <!-- Floating Dark Undo Pill Snackbar with Shrinking Timer Bar (non-blocking) -->
     <LinearLayout
         android:id="@+id/layoutUndoBar"
         android:layout_width="match_parent"
@@ -1219,7 +1244,9 @@
         android:layout_marginHorizontal="16dp"
         android:layout_marginBottom="16dp"
         android:background="@drawable/bg_undo_bar"
+        android:clickable="false"
         android:elevation="10dp"
+        android:focusable="false"
         android:orientation="vertical"
         android:visibility="gone">
 
