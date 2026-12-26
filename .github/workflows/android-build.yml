@@ -1,4 +1,4 @@
-name: Android Debug Build
+name: Android Build & Release
 
 on:
   push:
@@ -27,7 +27,12 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Run Unit Tests and Build Debug APK
+      - name: Run Unit Tests and Build Stable Release APK (main)
+        if: github.ref == 'refs/heads/main'
+        run: gradle testDebugUnitTest assembleRelease --no-daemon --stacktrace
+
+      - name: Run Unit Tests and Build Dev Debug APK (non-main)
+        if: github.ref != 'refs/heads/main'
         run: gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
 
       - name: Upload Unit Test Report
@@ -38,15 +43,59 @@ jobs:
           path: app/build/test-results/testDebugUnitTest/
           if-no-files-found: warn
 
-      - name: Upload Debug APK
+      - name: Verify Stable APK Package, Version & Signing Compatibility
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK_PATH"
+
+          BUILD_TOOLS_DIR=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
+          AAPT2="$BUILD_TOOLS_DIR/aapt2"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+
+          BADGING=$("$AAPT2" dump badging "$APK_PATH")
+          PKG=$(echo "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n 1)
+          VER_CODE=$(echo "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" | head -n 1)
+          VER_NAME=$(echo "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)
+          APP_LABEL=$(echo "$BADGING" | sed -n "s/^application-label:'\([^']*\)'.*/\1/p" | head -n 1)
+
+          echo "New APK package: $PKG"
+          echo "New APK label:   $APP_LABEL"
+          echo "New APK version: $VER_NAME (versionCode=$VER_CODE)"
+
+          test "$PKG" = "com.romit.doubtbubble"
+          test "$VER_CODE" -gt 37
+          test "$APP_LABEL" = "DoubtBubble"
+
+          NEW_CERT=$("$APKSIGNER" verify --print-certs "$APK_PATH" | sed -n 's/.*SHA-256 digest: \([0-9a-fA-F:]*\).*/\1/p' | head -n 1 | tr '[:upper:]' '[:lower:]' | tr -d ':')
+          echo "New APK cert SHA-256: $NEW_CERT"
+
+          EXPECTED_CERT="e2ee3649823313b3f391c1d1fa3dd5bb72143e7abc3b6f6ef33f5fbabb828a7d"
+          gh release download v3.1.3 -p "DoubtBubble-debug.apk" -O "${{ runner.temp }}/old-stable.apk"
+          OLD_CERT=$("$APKSIGNER" verify --print-certs "${{ runner.temp }}/old-stable.apk" | sed -n 's/.*SHA-256 digest: \([0-9a-fA-F:]*\).*/\1/p' | head -n 1 | tr '[:upper:]' '[:lower:]' | tr -d ':')
+          OLD_VER_CODE=$("$AAPT2" dump badging "${{ runner.temp }}/old-stable.apk" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" | head -n 1)
+          OLD_PKG=$("$AAPT2" dump badging "${{ runner.temp }}/old-stable.apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n 1)
+          echo "Old v3.1.3 package: $OLD_PKG (versionCode=$OLD_VER_CODE)"
+          echo "Old v3.1.3 cert SHA-256: $OLD_CERT"
+
+          test "$OLD_PKG" = "$PKG"
+          test "$VER_CODE" -gt "$OLD_VER_CODE"
+          test "$NEW_CERT" = "$OLD_CERT"
+          test "$NEW_CERT" = "$EXPECTED_CERT"
+          echo "IN-PLACE UPDATE COMPATIBILITY VERIFIED!"
+
+      - name: Upload Stable Production APK
         if: github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
-          name: doubt-bubble-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: doubt-bubble-stable-apk
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
 
-      - name: Upload Redesign Test APK
+      - name: Upload Dev Test APK
         if: github.ref != 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
@@ -70,8 +119,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ steps.version.outputs.tag }}"
-          APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
-          APK_OUT="${{ runner.temp }}/DoubtBubble-debug.apk"
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          APK_OUT="${{ runner.temp }}/DoubtBubble-${TAG}.apk"
           cp "$APK_SRC" "$APK_OUT"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -80,5 +129,5 @@ jobs:
             gh release create "$TAG" "$APK_OUT" \
               --target "${{ github.sha }}" \
               --title "DoubtBubble ${TAG} (Build ${{ steps.version.outputs.version_code }})" \
-              --notes "Automated debug APK build for DoubtBubble ${TAG} (versionCode ${{ steps.version.outputs.version_code }})."
+              --notes "Stable production release ${TAG} (versionCode ${{ steps.version.outputs.version_code }}) — safe in-place update for com.romit.doubtbubble signed with the existing certificate. Includes Phase 1+2 durability/reliability fixes, portable v3 .zip backups with media restoration, live WYSIWYG rich-text formatting, and MCP Bridge lifecycle improvements."
           fi
