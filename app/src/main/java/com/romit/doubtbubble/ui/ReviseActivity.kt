@@ -1,27 +1,33 @@
 package com.romit.doubtbubble.ui
 
-import android.annotation.SuppressLint
-import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.LruCache
+import android.view.GestureDetector
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
-import android.view.inputmethod.InputMethodManager
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
-import androidx.dynamicanimation.animation.DynamicAnimation
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.PagerSnapHelper
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.romit.doubtbubble.R
 import com.romit.doubtbubble.data.DoubtRepository
 import com.romit.doubtbubble.data.VaultRepository
@@ -32,9 +38,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 
 /**
- * Active-recall flashcard review screen for any Vault Chapter or Subject.
- * Features: 3D tilt + specular sheen drag cards, tap/hold-to-reveal answer curtain,
- * confetti bursts on "Got It!", and re-queueing on "Still Stuck".
+ * Minimal full-view Active Recall screen for any Vault Chapter or Subject.
+ * Features: full-bleed in-place pinch-to-zoom question image, horizontal pager
+ * (swipe left = next, swipe right = previous), subtle faded edge arrow fallbacks,
+ * and only "Still Stuck" and "Got It!" pinned at the bottom.
  */
 class ReviseActivity : AppCompatActivity() {
 
@@ -44,35 +51,30 @@ class ReviseActivity : AppCompatActivity() {
     private lateinit var activePalette: AppThemeManager.Palette
     private var activeSubjectTint: AppThemeManager.SubjectTint? = null
 
-    private val imageExecutor = Executors.newSingleThreadExecutor()
-    private var currentBitmap: Bitmap? = null
+    private val imageExecutor = Executors.newFixedThreadPool(2)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private lateinit var bitmapCache: LruCache<String, Bitmap>
 
     private val initialItems = mutableListOf<DoubtItem>()
-    private val queue = ArrayDeque<DoubtItem>()
+    private val deckItems = mutableListOf<DoubtItem>()
+    private var currentIndex = 0
     private var masteredCount = 0
     private var totalUniqueCount = 0
-    private var previousMasteredDisplay = 0
-    private enum class DrawerMode {
-        DOUBT_NOTE,
-        SOLUTION
-    }
-
-    private var isAnswerRevealed = false
-    private var isPeeking = false
-    private var activeDrawerMode: DrawerMode? = null
-    private var isDrawerEditing = false
-    private var drawerOriginalText = ""
-    private var drawerEditorController: RichTextEditorController? = null
     private var hasCelebratedComplete = false
-    private val uiHandler = Handler(Looper.getMainLooper())
-    private var peekRunnable: Runnable? = null
-    private var downRawX = 0f
-    private var downRawY = 0f
-    private var downTimeMs = 0L
-    private var touchSlop = 0
+    private var isInfoMode = false
+    private var modeFlipGeneration = 0
+    private var isPagerScrolling = false
+    private var hadMultiTouch = false
+    private var touchStartedOutsideButtons = false
+    private lateinit var outsideTapDetector: GestureDetector
+    private var activeNoteSheet: BottomSheetDialog? = null
+
+    private lateinit var pagerLayoutManager: LinearLayoutManager
+    private lateinit var snapHelper: PagerSnapHelper
+    private lateinit var pagerAdapter: RevisePagerAdapter
 
     private val repoListener: () -> Unit = {
-        refreshCurrentCardMetadata()
+        refreshDeckMetadata()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -85,7 +87,12 @@ class ReviseActivity : AppCompatActivity() {
         activePalette = AppThemeManager.palette(this)
         AppThemeManager.applyWindowChrome(this, activePalette)
 
-        val title = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "Revise" }
+        val maxMemKb = (Runtime.getRuntime().maxMemory() / 1024L).coerceAtLeast(16L * 1024L)
+        val cacheSizeKb = (maxMemKb / 8L).coerceIn(8L * 1024L, 28L * 1024L).toInt()
+        bitmapCache = object : LruCache<String, Bitmap>(cacheSizeKb) {
+            override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+        }
+
         val chapterId = intent.getStringExtra(EXTRA_CHAPTER_ID)
         val subjectId = intent.getStringExtra(EXTRA_SUBJECT_ID)
         val unsolvedOnly = intent.getBooleanExtra(EXTRA_UNSOLVED_ONLY, false)
@@ -97,11 +104,6 @@ class ReviseActivity : AppCompatActivity() {
             AppThemeManager.resolveSubjectTint(it.name, it.colorHex, activePalette)
         }
         applyThemePalette()
-
-        binding.tvReviseTitle.text = title
-        binding.tvReviseSubtitle.text = if (unsolvedOnly || reviseAllVaulted) "Unsolved Active Recall" else "Active Recall"
-        binding.tvReviseCounter.setTextColor(activeSubjectTint?.color ?: activePalette.primary)
-        binding.tvReviseCounter.setTextSizeSp(13.5f)
 
         val rawLoaded = when {
             reviseAllVaulted -> repository.getAllUnsolvedVaultedDoubts()
@@ -137,21 +139,25 @@ class ReviseActivity : AppCompatActivity() {
             rawLoaded
         }
 
-        touchSlop = ViewConfiguration.get(this).scaledTouchSlop
-        syncAnswerContentInteractivity()
-        setupControls()
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                when {
-                    isDrawerEditing -> requestCancelDrawerEdit()
-                    activeDrawerMode != null -> closeDrawer(animate = true)
-                    else -> {
-                        isEnabled = false
-                        onBackPressedDispatcher.onBackPressed()
+        val density = resources.displayMetrics.density
+        binding.btnReviseStuck.cameraDistance = 12000f * density
+        binding.btnReviseGotIt.cameraDistance = 12000f * density
+
+        outsideTapDetector = GestureDetector(
+            this,
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                    if (isInfoMode && !hadMultiTouch && touchStartedOutsideButtons && !isPagerScrolling) {
+                        setInfoMode(false, animate = true)
+                        return true
                     }
+                    return false
                 }
             }
-        })
+        )
+
+        setupPager()
+        setupControls()
 
         if (savedInstanceState != null) {
             val savedIds = savedInstanceState.getStringArrayList(STATE_REMAINING_IDS)
@@ -168,26 +174,23 @@ class ReviseActivity : AppCompatActivity() {
                     finish()
                     return
                 }
-                val restoredQueue = savedIds.mapNotNull { id -> repository.getDoubtById(id) }
-                queue.clear()
-                queue.addAll(restoredQueue)
+                val restoredDeck = savedIds.mapNotNull { id -> repository.getDoubtById(id) }
+                deckItems.clear()
+                deckItems.addAll(restoredDeck)
                 masteredCount = savedInstanceState.getInt(STATE_MASTERED_COUNT, 0)
                 totalUniqueCount = savedInstanceState.getInt(STATE_TOTAL_COUNT, initialItems.size)
-                    .coerceAtLeast(restoredQueue.size)
-                previousMasteredDisplay = masteredCount
+                    .coerceAtLeast(restoredDeck.size)
+                currentIndex = savedInstanceState.getInt(STATE_CURRENT_INDEX, 0)
+                    .coerceIn(0, (deckItems.size - 1).coerceAtLeast(0))
                 hasCelebratedComplete = savedInstanceState.getBoolean(STATE_CELEBRATED_COMPLETE, false)
-                val restoredRevealed = savedInstanceState.getBoolean(STATE_ANSWER_REVEALED, false)
-                binding.layoutReviseComplete.visibility = View.GONE
-                binding.layoutReviseDeck.visibility = View.VISIBLE
-                binding.layoutReviseActions.visibility = View.VISIBLE
-                if (queue.isEmpty()) {
+
+                if (deckItems.isEmpty()) {
                     showCompletionSummary(allowConfetti = !hasCelebratedComplete)
                 } else {
-                    showCurrentCard(animateEntrance = false)
-                    if (restoredRevealed) {
-                        isAnswerRevealed = true
-                        setCurtainVisible(visible = false, animate = false)
-                    }
+                    showDeckUi()
+                    pagerAdapter.notifyDataSetChanged()
+                    binding.rvRevisePager.scrollToPosition(currentIndex)
+                    updateEdgeArrows()
                 }
                 return
             }
@@ -220,10 +223,10 @@ class ReviseActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putStringArrayList(STATE_INITIAL_IDS, ArrayList(initialItems.map { it.id }))
-        outState.putStringArrayList(STATE_REMAINING_IDS, ArrayList(queue.map { it.id }))
+        outState.putStringArrayList(STATE_REMAINING_IDS, ArrayList(deckItems.map { it.id }))
+        outState.putInt(STATE_CURRENT_INDEX, currentIndex)
         outState.putInt(STATE_MASTERED_COUNT, masteredCount)
         outState.putInt(STATE_TOTAL_COUNT, totalUniqueCount)
-        outState.putBoolean(STATE_ANSWER_REVEALED, isAnswerRevealed)
         outState.putBoolean(STATE_CELEBRATED_COMPLETE, hasCelebratedComplete)
     }
 
@@ -237,16 +240,63 @@ class ReviseActivity : AppCompatActivity() {
         repository.removeListener(repoListener)
     }
 
-    @SuppressLint("ClickableViewAccessibility")
+    private fun activeZoomView(): ZoomableImageView? {
+        val vh = binding.rvRevisePager.findViewHolderForAdapterPosition(currentIndex) as? RevisePageViewHolder
+        return vh?.imageView
+    }
+
+    private fun setupPager() {
+        pagerLayoutManager = object : LinearLayoutManager(this, HORIZONTAL, false) {
+            override fun canScrollHorizontally(): Boolean {
+                val zoomed = activeZoomView()?.isZoomedIn() == true
+                return !zoomed && deckItems.size > 1 && super.canScrollHorizontally()
+            }
+        }
+        snapHelper = PagerSnapHelper()
+        pagerAdapter = RevisePagerAdapter()
+
+        binding.rvRevisePager.layoutManager = pagerLayoutManager
+        binding.rvRevisePager.setHasFixedSize(true)
+        binding.rvRevisePager.itemAnimator = null
+        binding.rvRevisePager.adapter = pagerAdapter
+        snapHelper.attachToRecyclerView(binding.rvRevisePager)
+
+        binding.rvRevisePager.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                val snapped = snapHelper.findSnapView(pagerLayoutManager) ?: return
+                val pos = pagerLayoutManager.getPosition(snapped)
+                if (pos != RecyclerView.NO_POSITION && pos in deckItems.indices && pos != currentIndex) {
+                    currentIndex = pos
+                    if (isInfoMode) setInfoMode(false, animate = true)
+                    updateEdgeArrows()
+                }
+            }
+
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                isPagerScrolling = newState != RecyclerView.SCROLL_STATE_IDLE
+                if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                    val snapped = snapHelper.findSnapView(pagerLayoutManager) ?: return
+                    val pos = pagerLayoutManager.getPosition(snapped)
+                    if (pos != RecyclerView.NO_POSITION && pos in deckItems.indices) {
+                        val changed = pos != currentIndex
+                        currentIndex = pos
+                        if (changed && isInfoMode) setInfoMode(false, animate = true)
+                        updateEdgeArrows()
+                    }
+                }
+            }
+        })
+    }
+
     private fun setupControls() {
-        binding.btnReviseClose.setOnClickListener { finish() }
         binding.btnReviseDone.setOnClickListener { finish() }
         MotionTokens.attachPressFeedback(binding.btnReviseStuck, 0.96f, haptic = true)
         MotionTokens.attachPressFeedback(binding.btnReviseGotIt, 0.96f, haptic = true)
+        MotionTokens.attachPressFeedback(binding.btnReviseModeToggle, 0.9f, haptic = true)
         MotionTokens.attachPressFeedback(binding.btnReviseAgain, 0.96f, haptic = true)
         MotionTokens.attachPressFeedback(binding.btnReviseDone, 0.96f, haptic = true)
+
         binding.btnReviseAgain.setOnClickListener {
-            // Reload fresh items so notes/solved states stay current
             val refreshed = initialItems.mapNotNull { repository.getDoubtById(it.id) }
             if (refreshed.isNotEmpty()) {
                 initialItems.clear()
@@ -256,587 +306,403 @@ class ReviseActivity : AppCompatActivity() {
             startDeck()
         }
 
-        binding.reviseCard.onSwipeGotIt = { handleGotIt() }
-        binding.reviseCard.onSwipeStuck = { handleStillStuck() }
+        binding.btnReviseModeToggle.setOnClickListener {
+            setInfoMode(!isInfoMode, animate = true)
+        }
 
         binding.btnReviseStuck.setOnClickListener {
             MotionTokens.popView(it, 0.93f)
-            binding.reviseCard.launchOut(toRight = false)
+            if (isInfoMode) {
+                showNoteSheet(isSolution = false)
+            } else {
+                handleStillStuck()
+            }
         }
+
         binding.btnReviseGotIt.setOnClickListener {
             MotionTokens.popView(it, 0.93f)
-            binding.reviseCard.launchOut(toRight = true)
-        }
-
-        // Delayed peek (~120ms) prevents horizontal card swipes starting on the reveal area from flashing the answer.
-        // Attached to both the curtain and container so taps/holds anywhere over the hidden note reveal reliably.
-        val revealTouchListener = View.OnTouchListener { v, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downTimeMs = event.eventTime
-                    downRawX = event.rawX
-                    downRawY = event.rawY
-                    cancelPeekTimer()
-                    if (!isAnswerRevealed) {
-                        val task = Runnable {
-                            peekRunnable = null
-                            if (!isAnswerRevealed) {
-                                isPeeking = true
-                                setCurtainVisible(visible = false, animate = true)
-                            }
-                        }
-                        peekRunnable = task
-                        uiHandler.postDelayed(task, PEEK_HOLD_DELAY_MS)
-                    }
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = kotlin.math.abs(event.rawX - downRawX)
-                    val dy = kotlin.math.abs(event.rawY - downRawY)
-                    if (dx > touchSlop || dy > touchSlop) {
-                        cancelPeekTimer()
-                        if (isPeeking && !isAnswerRevealed) {
-                            isPeeking = false
-                            setCurtainVisible(visible = true, animate = true)
-                        }
-                    }
-                    false
-                }
-                MotionEvent.ACTION_UP -> {
-                    cancelPeekTimer()
-                    val elapsed = event.eventTime - downTimeMs
-                    val moved = kotlin.math.hypot(
-                        (event.rawX - downRawX).toDouble(),
-                        (event.rawY - downRawY).toDouble()
-                    ) > touchSlop
-                    if (isPeeking) {
-                        isPeeking = false
-                        if (elapsed < 260L && !moved) {
-                            isAnswerRevealed = true
-                            setCurtainVisible(visible = false, animate = true)
-                        } else {
-                            setCurtainVisible(visible = true, animate = true)
-                        }
-                    } else if (elapsed < 260L && !moved) {
-                        isAnswerRevealed = !isAnswerRevealed
-                        setCurtainVisible(visible = !isAnswerRevealed, animate = true)
-                    }
-                    v.performClick()
-                    true
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    cancelPeekTimer()
-                    if (isPeeking && !isAnswerRevealed) {
-                        isPeeking = false
-                        setCurtainVisible(visible = true, animate = true)
-                    }
-                    true
-                }
-                else -> false
-            }
-        }
-        binding.layoutReviseRevealArea.setOnTouchListener(revealTouchListener)
-        binding.layoutReviseCurtain.setOnTouchListener(revealTouchListener)
-
-        binding.btnReviseHideNote.setOnClickListener {
-            cancelPeekTimer()
-            isPeeking = false
-            isAnswerRevealed = false
-            setCurtainVisible(visible = true, animate = true)
-        }
-
-        binding.btnReviseExpandNote.setOnClickListener {
-            if (!isAnswerRevealed) return@setOnClickListener
-            val current = queue.firstOrNull() ?: return@setOnClickListener
-            openDrawer(DrawerMode.DOUBT_NOTE, startInEdit = current.content.isBlank())
-        }
-
-        binding.tvReviseAnswerContent.setOnClickListener {
-            if (!isAnswerRevealed) {
-                isAnswerRevealed = true
-                setCurtainVisible(visible = false, animate = true)
+            if (isInfoMode) {
+                showNoteSheet(isSolution = true)
             } else {
-                val current = queue.firstOrNull() ?: return@setOnClickListener
-                openDrawer(DrawerMode.DOUBT_NOTE, startInEdit = current.content.isBlank())
+                handleGotIt()
             }
         }
 
-        binding.btnReviseSolutionPill.setOnClickListener {
-            MotionTokens.popView(it, 0.96f)
-            val current = queue.firstOrNull() ?: return@setOnClickListener
-            openDrawer(DrawerMode.SOLUTION, startInEdit = current.solutionText.isBlank())
-        }
-
-        binding.btnReviseDrawerCollapse.setOnClickListener {
-            if (isDrawerEditing) {
-                requestCancelDrawerEdit()
-            } else {
-                closeDrawer(animate = true)
+        binding.btnRevisePrev.setOnClickListener {
+            if (currentIndex > 0) {
+                activeZoomView()?.resetZoom()
+                if (isInfoMode) setInfoMode(false, animate = true)
+                val target = currentIndex - 1
+                currentIndex = target
+                binding.rvRevisePager.smoothScrollToPosition(target)
+                updateEdgeArrows()
             }
         }
 
-        binding.btnReviseDrawerHide.setOnClickListener {
-            closeDrawer(animate = true)
-            cancelPeekTimer()
-            isPeeking = false
-            isAnswerRevealed = false
-            setCurtainVisible(visible = true, animate = true)
-        }
-
-        binding.btnReviseDrawerEdit.setOnClickListener {
-            val mode = activeDrawerMode ?: return@setOnClickListener
-            enterDrawerEditMode(mode)
-        }
-
-        binding.layoutReviseDrawerEmpty.setOnClickListener {
-            val mode = activeDrawerMode ?: return@setOnClickListener
-            enterDrawerEditMode(mode)
-        }
-
-        binding.btnReviseDrawerCancel.setOnClickListener {
-            requestCancelDrawerEdit()
-        }
-
-        binding.btnReviseDrawerSave.setOnClickListener {
-            saveDrawerEdit()
-        }
-
-        val editor = RichTextEditorController.attach(binding.etReviseDrawerInput, activePalette.isDark)
-        editor.setActiveStyleListener {
-            binding.symbolsStripRevise.refreshActiveStates()
-        }
-        drawerEditorController = editor
-        binding.symbolsStripRevise.attachTarget(binding.etReviseDrawerInput)
-
-        binding.cardReviseThumb.setOnClickListener { thumb ->
-            val current = queue.firstOrNull() ?: return@setOnClickListener
-            val loc = IntArray(2)
-            thumb.getLocationOnScreen(loc)
-            val rect = Rect(loc[0], loc[1], loc[0] + thumb.width, loc[1] + thumb.height)
-            ImageViewerDialog.show(
-                context = this,
-                item = current,
-                sourceRect = rect,
-                onEditClick = { target ->
-                    DoubtEditorDialogs.showEditDialog(
-                        activity = this,
-                        repository = repository,
-                        dialogThumbExecutor = imageExecutor,
-                        item = target,
-                        focusDoubtNote = true
-                    ) { shareItem(it) }
-                },
-                onImageRotated = { rotatedPath ->
-                    refreshCurrentCardMetadata()
-                    val active = queue.firstOrNull()
-                    if (active?.imagePath == rotatedPath) {
-                        binding.ivReviseThumb.tag = rotatedPath
-                        loadCardImageAsync(rotatedPath)
-                    }
-                },
-                onShareClick = { shareItem(it) }
-            )
+        binding.btnReviseNext.setOnClickListener {
+            if (currentIndex < deckItems.lastIndex) {
+                activeZoomView()?.resetZoom()
+                if (isInfoMode) setInfoMode(false, animate = true)
+                val target = currentIndex + 1
+                currentIndex = target
+                binding.rvRevisePager.smoothScrollToPosition(target)
+                updateEdgeArrows()
+            }
         }
     }
 
-    private fun refreshCurrentCardMetadata() {
-        val current = queue.firstOrNull() ?: return
-        val fresh = repository.getDoubtById(current.id) ?: return
-        if (fresh == current) return
-        queue.removeFirst()
-        queue.addFirst(fresh)
-        val idx = initialItems.indexOfFirst { it.id == fresh.id }
-        if (idx >= 0) initialItems[idx] = fresh
-        bindCardMetadata(fresh)
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                hadMultiTouch = false
+                touchStartedOutsideButtons =
+                    !isPointInView(ev.rawX, ev.rawY, binding.btnReviseStuck) &&
+                    !isPointInView(ev.rawX, ev.rawY, binding.btnReviseGotIt) &&
+                    !isPointInView(ev.rawX, ev.rawY, binding.btnReviseModeToggle)
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                hadMultiTouch = true
+                val cancelEv = MotionEvent.obtain(ev)
+                cancelEv.action = MotionEvent.ACTION_CANCEL
+                outsideTapDetector.onTouchEvent(cancelEv)
+                cancelEv.recycle()
+            }
+        }
+        if (isInfoMode && !hadMultiTouch && touchStartedOutsideButtons) {
+            outsideTapDetector.onTouchEvent(ev)
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun isPointInView(rawX: Float, rawY: Float, view: View): Boolean {
+        if (!view.isShown) return false
+        val rect = Rect()
+        view.getGlobalVisibleRect(rect)
+        return rect.contains(rawX.toInt(), rawY.toInt())
+    }
+
+    private fun setInfoMode(info: Boolean, animate: Boolean) {
+        if (isInfoMode == info && animate) return
+        isInfoMode = info
+        modeFlipGeneration++
+        val myGen = modeFlipGeneration
+
+        val left = binding.btnReviseStuck
+        val right = binding.btnReviseGotIt
+        val toggle = binding.btnReviseModeToggle
+
+        left.animate().cancel()
+        right.animate().cancel()
+        toggle.animate().cancel()
+
+        if (!animate || MotionTokens.isReducedMotion(this)) {
+            left.rotationX = 0f
+            left.scaleY = 1f
+            left.alpha = 1f
+            right.rotationX = 0f
+            right.scaleY = 1f
+            right.alpha = 1f
+            toggle.rotation = 0f
+            applyActionButtonsVisual(info)
+            return
+        }
+
+        val halfDuration = MODE_FLIP_HALF_MS
+        val flipButton: (View, () -> Unit) -> Unit = { view, swap ->
+            view.animate()
+                .rotationX(90f)
+                .alpha(0f)
+                .scaleY(0.92f)
+                .setDuration(halfDuration)
+                .withEndAction {
+                    if (modeFlipGeneration != myGen || isFinishing || isDestroyed) return@withEndAction
+                    swap()
+                    view.rotationX = -90f
+                    view.animate()
+                        .rotationX(0f)
+                        .alpha(1f)
+                        .scaleY(1f)
+                        .setDuration(halfDuration)
+                        .start()
+                }
+                .start()
+        }
+
+        flipButton(left) { applyLeftButtonVisual(info) }
+        flipButton(right) { applyRightButtonVisual(info) }
+
+        toggle.animate()
+            .rotation(if (info) 90f else -90f)
+            .scaleX(0.84f)
+            .scaleY(0.84f)
+            .setDuration(halfDuration)
+            .withEndAction {
+                if (modeFlipGeneration != myGen || isFinishing || isDestroyed) return@withEndAction
+                applyToggleButtonVisual(info)
+                toggle.rotation = 0f
+                toggle.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(halfDuration)
+                    .start()
+            }
+            .start()
+    }
+
+    private fun applyActionButtonsVisual(info: Boolean) {
+        applyLeftButtonVisual(info)
+        applyRightButtonVisual(info)
+        applyToggleButtonVisual(info)
+    }
+
+    private fun applyLeftButtonVisual(info: Boolean) {
+        val p = activePalette
+        val left = binding.btnReviseStuck
+        if (info) {
+            left.text = "Doubt"
+            left.setIconResource(R.drawable.ic_note_text)
+            left.backgroundTintList = ColorStateList.valueOf(p.doubtBg)
+            left.setTextColor(p.doubtText)
+            left.iconTint = ColorStateList.valueOf(p.doubtText)
+        } else {
+            left.text = "Still Stuck"
+            left.icon = null
+            left.backgroundTintList = ColorStateList.valueOf(p.orBg)
+            left.setTextColor(p.orText)
+        }
+    }
+
+    private fun applyRightButtonVisual(info: Boolean) {
+        val p = activePalette
+        val right = binding.btnReviseGotIt
+        if (info) {
+            right.text = "Solution"
+            right.setIconResource(R.drawable.ic_bulb)
+            right.backgroundTintList = ColorStateList.valueOf(p.noteBg)
+            right.setTextColor(p.noteText)
+            right.iconTint = ColorStateList.valueOf(p.noteText)
+        } else {
+            val onSuccess = AppThemeManager.contrastInkFor(p.success)
+            right.text = "Got It!"
+            right.setIconResource(R.drawable.ic_check)
+            right.backgroundTintList = ColorStateList.valueOf(p.success)
+            right.setTextColor(onSuccess)
+            right.iconTint = ColorStateList.valueOf(onSuccess)
+        }
+    }
+
+    private fun applyToggleButtonVisual(info: Boolean) {
+        val p = activePalette
+        val toggle = binding.btnReviseModeToggle
+        if (info) {
+            toggle.setImageResource(R.drawable.ic_close)
+            toggle.background = AppThemeManager.pillDrawable(p.primaryContainer)
+            toggle.imageTintList = ColorStateList.valueOf(p.onPrimaryContainer)
+            toggle.contentDescription = "Return to Still Stuck and Got It"
+        } else {
+            toggle.setImageResource(R.drawable.ic_info)
+            toggle.background = AppThemeManager.pillDrawable(p.surfaceLow)
+            toggle.imageTintList = ColorStateList.valueOf(p.textSecondary)
+            toggle.contentDescription = "Toggle Doubt and Solution buttons"
+        }
+    }
+
+    private fun showNoteSheet(isSolution: Boolean) {
+        val current = deckItems.getOrNull(currentIndex) ?: return
+        val fresh = repository.getDoubtById(current.id) ?: current
+        val rawText = if (isSolution) fresh.solutionText.trim() else fresh.content.trim()
+        val p = activePalette
+        val density = resources.displayMetrics.density
+        val accent = if (isSolution) p.noteText else p.doubtText
+
+        activeNoteSheet?.dismiss()
+        val dialog = BottomSheetDialog(this)
+        activeNoteSheet = dialog
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val padH = (20f * density).toInt()
+            val padTop = (16f * density).toInt()
+            val padBottom = (24f * density).toInt()
+            setPadding(padH, padTop, padH, padBottom)
+        }
+
+        val handle = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                (36f * density).toInt(),
+                (4f * density).toInt()
+            ).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = (14f * density).toInt()
+            }
+            background = AppThemeManager.pillDrawable(p.divider)
+        }
+        root.addView(handle)
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        header.addView(
+            ImageView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    (20f * density).toInt(),
+                    (20f * density).toInt()
+                )
+                setImageResource(if (isSolution) R.drawable.ic_bulb else R.drawable.ic_note_text)
+                imageTintList = ColorStateList.valueOf(accent)
+            }
+        )
+        header.addView(
+            TextView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f
+                ).apply { marginStart = (10f * density).toInt() }
+                text = if (isSolution) "SOLUTION / TRICK" else "DOUBT NOTE"
+                textSize = 13f
+                letterSpacing = 0.06f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(accent)
+            }
+        )
+        header.addView(
+            ImageButton(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    (40f * density).toInt(),
+                    (40f * density).toInt()
+                )
+                background = null
+                setPadding(
+                    (10f * density).toInt(),
+                    (10f * density).toInt(),
+                    (10f * density).toInt(),
+                    (10f * density).toInt()
+                )
+                setImageResource(R.drawable.ic_close)
+                imageTintList = ColorStateList.valueOf(p.textSecondary)
+                contentDescription = "Close"
+                setOnClickListener { dialog.dismiss() }
+            }
+        )
+        root.addView(header)
+
+        root.addView(
+            View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    (1f * density).toInt().coerceAtLeast(1)
+                ).apply {
+                    topMargin = (8f * density).toInt()
+                    bottomMargin = (14f * density).toInt()
+                }
+                setBackgroundColor(p.divider)
+            }
+        )
+
+        val bodyText = TextView(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            textSize = 15f
+            setLineSpacing(4f * density, 1.18f)
+            setTextIsSelectable(rawText.isNotBlank())
+            if (rawText.isNotBlank()) {
+                text = SolutionTextFormatter.format(rawText, darkSurface = p.isDark)
+                setTextColor(p.textPrimary)
+            } else {
+                text = if (isSolution) {
+                    "No solution or trick added for this question yet."
+                } else {
+                    "No doubt note added for this question yet."
+                }
+                setTextColor(p.textTertiary)
+            }
+        }
+        val maxBodyH = (resources.displayMetrics.heightPixels * 0.48f).toInt()
+        val scrollView = object : ScrollView(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val cappedSpec = MeasureSpec.makeMeasureSpec(maxBodyH, MeasureSpec.AT_MOST)
+                super.onMeasure(widthMeasureSpec, cappedSpec)
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(bodyText)
+        }
+        root.addView(scrollView)
+
+        dialog.setContentView(root)
+        dialog.setOnShowListener {
+            AppThemeManager.styleBottomSheet(dialog, p)
+        }
+        dialog.setOnDismissListener {
+            if (activeNoteSheet === dialog) activeNoteSheet = null
+        }
+        dialog.show()
     }
 
     private fun startDeck() {
-        queue.clear()
-        queue.addAll(initialItems)
+        deckItems.clear()
+        deckItems.addAll(initialItems)
+        currentIndex = 0
         masteredCount = 0
-        previousMasteredDisplay = 0
         hasCelebratedComplete = false
+        setInfoMode(false, animate = false)
+        showDeckUi()
+        pagerAdapter.notifyDataSetChanged()
+        binding.rvRevisePager.scrollToPosition(0)
+        updateEdgeArrows()
+    }
+
+    private fun showDeckUi() {
         binding.layoutReviseComplete.visibility = View.GONE
         binding.layoutReviseDeck.visibility = View.VISIBLE
         binding.layoutReviseActions.visibility = View.VISIBLE
-        showCurrentCard(animateEntrance = false)
     }
 
-    private fun showCurrentCard(animateEntrance: Boolean) {
-        val current = queue.firstOrNull()
-        if (current == null) {
-            showCompletionSummary()
-            return
-        }
-
-        closeDrawer(animate = false)
-        isAnswerRevealed = false
-        isPeeking = false
-        setCurtainVisible(visible = true, animate = false)
-        binding.reviseCard.resetPosition(animated = false)
-
-        updateProgressUi()
-        bindCardMetadata(current)
-
-        val imgPath = current.imagePath?.takeIf { it.isNotBlank() }
-        if (imgPath != null && File(imgPath).exists()) {
-            binding.cardReviseThumb.visibility = View.VISIBLE
-            binding.tvReviseNoImagePrompt.visibility = View.GONE
-            binding.ivReviseThumb.tag = imgPath
-            loadCardImageAsync(imgPath)
-        } else {
-            clearCurrentBitmap()
-            binding.cardReviseThumb.visibility = View.GONE
-            binding.tvReviseNoImagePrompt.visibility = View.VISIBLE
-        }
-
-        if (animateEntrance) {
-            binding.reviseCard.animateEntrance()
-        }
+    private fun updateEdgeArrows() {
+        val hasMultiple = deckItems.size > 1
+        binding.btnRevisePrev.visibility = if (hasMultiple && currentIndex > 0) View.VISIBLE else View.GONE
+        binding.btnReviseNext.visibility = if (hasMultiple && currentIndex < deckItems.lastIndex) View.VISIBLE else View.GONE
     }
 
-    private fun bindCardMetadata(current: DoubtItem) {
-        val label = current.questionLabel?.takeIf { it.isNotBlank() } ?: current.title
-        binding.tvReviseQuestionTitle.text = label
-
-        val originParts = mutableListOf<String>()
-        val breadcrumb = vaultRepo.formatBreadcrumbPath(current.vaultSubjectId, current.vaultChapterId)
-        if (breadcrumb.isNotBlank()) originParts.add(breadcrumb)
-        if (current.sessionLabel.isNotBlank()) originParts.add(current.sessionLabel)
-        binding.tvReviseOrigin.text = originParts.joinToString(" • ").ifBlank { current.dateIso }
-
-        val p = activePalette
-        when (current.category) {
-            DoubtItem.CATEGORY_SKIPPED_OR -> {
-                binding.tvReviseCategoryBadge.text = "OR"
-                binding.tvReviseCategoryBadge.background = AppThemeManager.pillDrawable(p.orBg)
-                binding.tvReviseCategoryBadge.setTextColor(p.orText)
-            }
-            DoubtItem.CATEGORY_DOUBT -> {
-                binding.tvReviseCategoryBadge.text = "DOUBT"
-                binding.tvReviseCategoryBadge.background = AppThemeManager.pillDrawable(p.doubtBg)
-                binding.tvReviseCategoryBadge.setTextColor(p.doubtText)
-            }
-            else -> {
-                binding.tvReviseCategoryBadge.text = getString(R.string.category_note)
-                binding.tvReviseCategoryBadge.background = AppThemeManager.pillDrawable(p.noteBg)
-                binding.tvReviseCategoryBadge.setTextColor(p.noteText)
-            }
-        }
-
-        if (current.tags.isNotEmpty()) {
-            binding.tvReviseTags.visibility = View.VISIBLE
-            binding.tvReviseTags.background = AppThemeManager.pillDrawable(p.chipBg)
-            binding.tvReviseTags.setTextColor(p.textSecondary)
-            binding.tvReviseTags.text = current.tags.joinToString(" • ")
-        } else {
-            binding.tvReviseTags.visibility = View.GONE
-        }
-
-        val note = current.content.trim()
-        binding.tvReviseNoteStatus.text = if (current.isEffectivelySolved) {
-            "DOUBT NOTE • SOLVED"
-        } else {
-            "DOUBT NOTE"
-        }
-        binding.tvReviseAnswerContent.text = if (note.isBlank()) {
-            "(No attached note — try solving mentally and swipe Got It once done.)"
-        } else {
-            SolutionTextFormatter.format(note, darkSurface = p.isDark)
-        }
-
-        val hasSolution = current.solutionText.isNotBlank()
-        binding.btnReviseSolutionPill.background = AppThemeManager.pillDrawable(
-            if (hasSolution) p.noteBg else p.surfaceLow
-        )
-        binding.tvReviseSolutionPillState.text = if (hasSolution) "Saved" else "Add"
-        binding.tvReviseSolutionPillState.setTextColor(if (hasSolution) p.noteText else p.textTertiary)
-        binding.ivReviseSolutionPillIcon.imageTintList = ColorStateList.valueOf(
-            if (hasSolution) p.noteText else p.textSecondary
-        )
-
-        // If drawer is currently open in view mode, refresh its text live
-        if (activeDrawerMode != null && !isDrawerEditing) {
-            renderDrawerContent(activeDrawerMode!!, current)
-        }
-    }
-
-    private fun openDrawer(mode: DrawerMode, startInEdit: Boolean) {
-        val current = queue.firstOrNull() ?: return
-        activeDrawerMode = mode
-        isDrawerEditing = false
-        binding.reviseCard.swipeEnabled = true
-
-        val isSolution = mode == DrawerMode.SOLUTION
-        val accentColor = if (isSolution) activePalette.noteText else (activeSubjectTint?.color ?: activePalette.primary)
-        binding.ivReviseDrawerIcon.setImageResource(
-            if (isSolution) R.drawable.ic_bulb else R.drawable.ic_note_text
-        )
-        binding.ivReviseDrawerIcon.imageTintList = ColorStateList.valueOf(accentColor)
-        binding.tvReviseDrawerTitle.text = if (isSolution) "SOLUTION / TRICK" else "DOUBT NOTE"
-        binding.tvReviseDrawerTitle.setTextColor(accentColor)
-        binding.btnReviseDrawerEdit.setTextColor(accentColor)
-        binding.btnReviseDrawerEdit.iconTint = ColorStateList.valueOf(accentColor)
-        binding.btnReviseDrawerHide.visibility = if (isSolution) View.GONE else View.VISIBLE
-
-        renderDrawerContent(mode, current)
-
-        val drawer = binding.layoutReviseDrawer
-        drawer.visibility = View.VISIBLE
-        if (MotionTokens.isReducedMotion(this)) {
-            MotionTokens.cancelAllSprings(drawer)
-            drawer.alpha = 1f
-            drawer.translationY = 0f
-            drawer.scaleY = 1f
-        } else {
-            val density = resources.displayMetrics.density
-            drawer.alpha = 0f
-            drawer.translationY = 48f * density
-            drawer.scaleY = 0.94f
-            MotionTokens.springFade(drawer, 1f)
-            MotionTokens.springTo(
-                drawer,
-                DynamicAnimation.TRANSLATION_Y,
-                0f,
-                MotionTokens.SPATIAL_STIFFNESS,
-                MotionTokens.SPATIAL_DAMPING
-            )
-            MotionTokens.springTo(
-                drawer,
-                DynamicAnimation.SCALE_Y,
-                1f,
-                MotionTokens.SPATIAL_STIFFNESS,
-                0.68f
-            )
-        }
-
-        if (startInEdit) {
-            enterDrawerEditMode(mode)
-        }
-    }
-
-    private fun renderDrawerContent(mode: DrawerMode, item: DoubtItem) {
-        val text = if (mode == DrawerMode.SOLUTION) item.solutionText.trim() else item.content.trim()
-        binding.layoutReviseDrawerEdit.visibility = View.GONE
-        binding.svReviseDrawerView.visibility = View.VISIBLE
-        binding.btnReviseDrawerEdit.visibility = View.VISIBLE
-        if (text.isBlank()) {
-            binding.tvReviseDrawerBody.visibility = View.GONE
-            binding.layoutReviseDrawerEmpty.visibility = View.VISIBLE
-            binding.tvReviseDrawerEmptyTitle.text = if (mode == DrawerMode.SOLUTION) {
-                "Add a trick, formula, or solution..."
-            } else {
-                "No doubt note yet — tap to add one"
-            }
-        } else {
-            binding.layoutReviseDrawerEmpty.visibility = View.GONE
-            binding.tvReviseDrawerBody.visibility = View.VISIBLE
-            binding.tvReviseDrawerBody.text = SolutionTextFormatter.format(
-                text,
-                darkSurface = SolutionTextFormatter.isDarkSurface(this)
-            )
-        }
-    }
-
-    private fun enterDrawerEditMode(mode: DrawerMode) {
-        val current = queue.firstOrNull() ?: return
-        isDrawerEditing = true
-        binding.reviseCard.swipeEnabled = false
-        val isSolution = mode == DrawerMode.SOLUTION
-        val initial = if (isSolution) current.solutionText else current.content
-
-        binding.svReviseDrawerView.visibility = View.GONE
-        binding.btnReviseDrawerEdit.visibility = View.GONE
-        binding.btnReviseDrawerHide.visibility = View.GONE
-        binding.layoutReviseDrawerEdit.visibility = View.VISIBLE
-
-        val accentColor = if (isSolution) activePalette.noteText else (activeSubjectTint?.color ?: activePalette.primary)
-        binding.btnReviseDrawerSave.backgroundTintList = ColorStateList.valueOf(accentColor)
-        binding.btnReviseDrawerSave.setTextColor(AppThemeManager.contrastInkFor(accentColor))
-        binding.etReviseDrawerInput.hint = if (isSolution) {
-            "Write a formula, trick, shortcut, or solution..."
-        } else {
-            "Write your doubt note..."
-        }
-        val editor = drawerEditorController
-        if (editor != null) {
-            editor.loadMarkup(initial)
-            drawerOriginalText = editor.exportMarkup()
-        } else {
-            drawerOriginalText = initial
-            binding.etReviseDrawerInput.setText(initial)
-            binding.etReviseDrawerInput.setSelection(initial.length)
-        }
-        binding.etReviseDrawerInput.requestFocus()
-        binding.etReviseDrawerInput.post {
-            try {
-                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                imm.showSoftInput(binding.etReviseDrawerInput, InputMethodManager.SHOW_IMPLICIT)
-            } catch (_: Exception) {
-            }
-        }
-    }
-
-    private fun requestCancelDrawerEdit() {
-        val currentText = drawerEditorController?.exportMarkup()
-            ?: binding.etReviseDrawerInput.text?.toString().orEmpty()
-        if (currentText != drawerOriginalText) {
-            val label = if (activeDrawerMode == DrawerMode.SOLUTION) "solution" else "doubt note"
-            val p = activePalette
-            MaterialAlertDialogBuilder(this)
-                .setTitle("Discard changes?")
-                .setMessage("Your unsaved edits to this $label will be lost.")
-                .setPositiveButton("Discard") { _, _ -> exitDrawerEditMode() }
-                .setNegativeButton("Keep Editing", null)
-                .create().also { d ->
-                    d.setOnShowListener { AppThemeManager.styleAlertDialog(d, p) }
-                    d.show()
+    private fun refreshDeckMetadata() {
+        if (deckItems.isEmpty()) return
+        var changed = false
+        for (i in deckItems.indices) {
+            val fresh = repository.getDoubtById(deckItems[i].id) ?: continue
+            if (fresh != deckItems[i]) {
+                val pathChanged = fresh.imagePath != deckItems[i].imagePath
+                deckItems[i] = fresh
+                val initIdx = initialItems.indexOfFirst { it.id == fresh.id }
+                if (initIdx >= 0) initialItems[initIdx] = fresh
+                if (pathChanged) {
+                    pagerAdapter.notifyItemChanged(i)
+                } else {
+                    changed = true
                 }
-        } else {
-            exitDrawerEditMode()
-        }
-    }
-
-    private fun exitDrawerEditMode() {
-        hideDrawerKeyboard()
-        isDrawerEditing = false
-        binding.reviseCard.swipeEnabled = true
-        val mode = activeDrawerMode ?: return
-        val current = queue.firstOrNull() ?: return
-        binding.btnReviseDrawerHide.visibility = if (mode == DrawerMode.SOLUTION) View.GONE else View.VISIBLE
-        renderDrawerContent(mode, current)
-    }
-
-    private fun saveDrawerEdit() {
-        val mode = activeDrawerMode ?: return
-        val current = queue.firstOrNull() ?: return
-        val trimmed = (drawerEditorController?.exportMarkup()
-            ?: binding.etReviseDrawerInput.text?.toString().orEmpty()).trim()
-        val updated = when (mode) {
-            DrawerMode.DOUBT_NOTE -> {
-                if (!repository.updateScreenshotDoubtNote(current.id, trimmed) && repository.lastWriteError != null) {
-                    Toast.makeText(this, repository.lastWriteError ?: "Could not save doubt note", Toast.LENGTH_LONG).show()
-                    return
-                }
-                Toast.makeText(this, "Doubt note saved", Toast.LENGTH_SHORT).show()
-                current.copy(content = trimmed)
-            }
-            DrawerMode.SOLUTION -> {
-                if (!repository.updateSolutionText(current.id, trimmed) && repository.lastWriteError != null) {
-                    Toast.makeText(this, repository.lastWriteError ?: "Could not save solution", Toast.LENGTH_LONG).show()
-                    return
-                }
-                Toast.makeText(this, "Solution saved", Toast.LENGTH_SHORT).show()
-                current.copy(solutionText = trimmed)
             }
         }
-        queue.removeFirst()
-        queue.addFirst(updated)
-        val idx = initialItems.indexOfFirst { it.id == updated.id }
-        if (idx >= 0) initialItems[idx] = updated
-        hideDrawerKeyboard()
-        isDrawerEditing = false
-        binding.reviseCard.swipeEnabled = true
-        binding.btnReviseDrawerHide.visibility = if (mode == DrawerMode.SOLUTION) View.GONE else View.VISIBLE
-        bindCardMetadata(updated)
-        renderDrawerContent(mode, updated)
-    }
-
-    private fun closeDrawer(animate: Boolean) {
-        hideDrawerKeyboard()
-        activeDrawerMode = null
-        isDrawerEditing = false
-        binding.reviseCard.swipeEnabled = true
-        val drawer = binding.layoutReviseDrawer
-        if (!animate || MotionTokens.isReducedMotion(this)) {
-            MotionTokens.cancelAllSprings(drawer)
-            drawer.visibility = View.GONE
-            drawer.alpha = 1f
-            drawer.translationY = 0f
-            drawer.scaleY = 1f
-            return
-        }
-        val density = resources.displayMetrics.density
-        MotionTokens.springFade(drawer, 0f) {
-            if (activeDrawerMode == null) {
-                drawer.visibility = View.GONE
+        if (changed) {
+            val current = deckItems.getOrNull(currentIndex)
+            if (current != null && current.imagePath.isNullOrBlank()) {
+                pagerAdapter.notifyItemChanged(currentIndex)
             }
         }
-        MotionTokens.springTo(drawer, DynamicAnimation.TRANSLATION_Y, 36f * density, MotionTokens.SNAPPY_STIFFNESS, 0.88f)
-        MotionTokens.springTo(drawer, DynamicAnimation.SCALE_Y, 0.95f, MotionTokens.SNAPPY_STIFFNESS, 0.88f)
-    }
-
-    private fun hideDrawerKeyboard() {
-        try {
-            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-            imm.hideSoftInputFromWindow(binding.etReviseDrawerInput.windowToken, 0)
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun applyThemePalette() {
-        val p = activePalette
-        val accent = activeSubjectTint?.color ?: p.primary
-        val onAccent = activeSubjectTint?.onSolid ?: p.onPrimary
-        val density = resources.displayMetrics.density
-
-        binding.layoutReviseRoot.setBackgroundColor(p.surface)
-        binding.btnReviseClose.imageTintList = ColorStateList.valueOf(p.textPrimary)
-        binding.tvReviseTitle.setTextColor(p.textPrimary)
-        binding.tvReviseSubtitle.setTextColor(p.textTertiary)
-        binding.layoutReviseProgressTrack.background = AppThemeManager.pillDrawable(p.surfaceLow)
-        binding.vReviseProgressFill.background = AppThemeManager.pillDrawable(accent)
-
-        binding.reviseCard.background = AppThemeManager.roundedDrawable(p.card, 16f * density)
-        binding.reviseCard.elevation = p.cardElevationDp * density
-        binding.tvReviseQuestionTitle.setTextColor(p.textPrimary)
-        binding.tvReviseOrigin.setTextColor(p.textTertiary)
-        binding.cardReviseThumb.setCardBackgroundColor(p.inputBg)
-        binding.tvReviseNoImagePrompt.setTextColor(p.textSecondary)
-        binding.layoutReviseNoteBox.background = AppThemeManager.roundedDrawable(p.surfaceLow, 12f * density)
-        binding.tvReviseNoteStatus.setTextColor(accent)
-        binding.btnReviseExpandNote.setTextColor(accent)
-        binding.btnReviseExpandNote.iconTint = ColorStateList.valueOf(accent)
-        binding.btnReviseHideNote.setTextColor(p.textSecondary)
-        binding.tvReviseAnswerContent.setTextColor(p.textPrimary)
-        binding.tvReviseSolutionPillLabel.setTextColor(p.textPrimary)
-
-        binding.layoutReviseDrawer.background = AppThemeManager.roundedDrawable(p.card, 16f * density)
-        binding.vReviseDrawerDivider.setBackgroundColor(p.divider)
-        binding.tvReviseDrawerBody.setTextColor(p.textPrimary)
-        binding.layoutReviseDrawerEmpty.background = AppThemeManager.roundedDrawable(p.surfaceLow, 14f * density)
-        binding.tvReviseDrawerEmptyTitle.setTextColor(p.textPrimary)
-        binding.etReviseDrawerInput.background = AppThemeManager.roundedDrawable(p.inputBg, 12f * density)
-        binding.etReviseDrawerInput.setTextColor(p.textPrimary)
-        binding.etReviseDrawerInput.setHintTextColor(p.textTertiary)
-        binding.btnReviseDrawerCancel.setTextColor(p.textSecondary)
-        binding.btnReviseDrawerHide.setTextColor(p.textSecondary)
-        binding.btnReviseDrawerCollapse.imageTintList = ColorStateList.valueOf(p.textSecondary)
-
-        binding.btnReviseStuck.backgroundTintList = ColorStateList.valueOf(p.orBg)
-        binding.btnReviseStuck.setTextColor(p.orText)
-        binding.btnReviseGotIt.backgroundTintList = ColorStateList.valueOf(p.success)
-        val onSuccess = AppThemeManager.contrastInkFor(p.success)
-        binding.btnReviseGotIt.setTextColor(onSuccess)
-        binding.btnReviseGotIt.iconTint = ColorStateList.valueOf(onSuccess)
-
-        binding.bgReviseCompleteBadge.background = AppThemeManager.pillDrawable(p.successContainer)
-        binding.ivReviseCompleteIcon.imageTintList = ColorStateList.valueOf(p.success)
-        binding.tvReviseSummaryTitle.setTextColor(p.textPrimary)
-        binding.tvReviseSummarySubtitle.setTextColor(p.textSecondary)
-        binding.btnReviseAgain.setTextColor(accent)
-        binding.btnReviseAgain.strokeColor = ColorStateList.valueOf(p.stroke)
-        binding.btnReviseDone.backgroundTintList = ColorStateList.valueOf(accent)
-        binding.btnReviseDone.setTextColor(onAccent)
-    }
-
-    private fun cancelPeekTimer() {
-        peekRunnable?.let { uiHandler.removeCallbacks(it) }
-        peekRunnable = null
     }
 
     private fun handleGotIt() {
-        val current = queue.firstOrNull() ?: return
+        val current = deckItems.getOrNull(currentIndex) ?: return
         if (!repository.setSolved(current.id, true)) {
             Toast.makeText(
                 this,
@@ -845,31 +711,55 @@ class ReviseActivity : AppCompatActivity() {
             ).show()
             return
         }
-        queue.removeFirstOrNull()
+        activeZoomView()?.resetZoom()
+        if (isInfoMode) setInfoMode(false, animate = false)
+        deckItems.removeAt(currentIndex)
         masteredCount = (masteredCount + 1).coerceAtMost(totalUniqueCount)
-        binding.confettiRevise.burstFromView(binding.layoutReviseDeck, count = 22)
-        if (queue.isNotEmpty()) {
-            showCurrentCard(animateEntrance = true)
-        } else {
+        binding.confettiRevise.burstFromView(binding.btnReviseGotIt, count = 22)
+
+        if (deckItems.isEmpty()) {
             showCompletionSummary()
+        } else {
+            val nextIdx = currentIndex.coerceIn(0, deckItems.lastIndex)
+            pagerAdapter.notifyItemRemoved(currentIndex)
+            currentIndex = nextIdx
+            binding.rvRevisePager.scrollToPosition(currentIndex)
+            updateEdgeArrows()
         }
     }
 
     private fun handleStillStuck() {
-        val current = queue.removeFirstOrNull() ?: return
-        val insertAt = minOf(2, queue.size)
-        val refreshed = queue.toMutableList()
-        refreshed.add(insertAt, current)
-        queue.clear()
-        queue.addAll(refreshed)
+        if (deckItems.isEmpty()) return
+        activeZoomView()?.resetZoom()
+        if (isInfoMode) setInfoMode(false, animate = false)
+        if (deckItems.size == 1) {
+            Toast.makeText(this, "Only 1 card left — review again", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val stuckItem = deckItems.removeAt(currentIndex)
+        val nextIndex: Int
+        if (currentIndex >= deckItems.size) {
+            deckItems.add(stuckItem)
+            nextIndex = 0
+        } else {
+            val insertAt = (currentIndex + 2).coerceAtMost(deckItems.size)
+            deckItems.add(insertAt, stuckItem)
+            nextIndex = currentIndex
+        }
+        currentIndex = nextIndex
+        pagerAdapter.notifyDataSetChanged()
+        binding.rvRevisePager.scrollToPosition(currentIndex)
+        updateEdgeArrows()
         Toast.makeText(this, "Re-queued for another round", Toast.LENGTH_SHORT).show()
-        showCurrentCard(animateEntrance = true)
     }
 
     private fun showCompletionSummary(allowConfetti: Boolean = true) {
-        updateProgressUi()
+        if (isInfoMode) setInfoMode(false, animate = false)
+        activeNoteSheet?.dismiss()
         binding.layoutReviseDeck.visibility = View.GONE
         binding.layoutReviseActions.visibility = View.GONE
+        binding.btnRevisePrev.visibility = View.GONE
+        binding.btnReviseNext.visibility = View.GONE
         binding.layoutReviseComplete.visibility = View.VISIBLE
         binding.tvReviseSummaryTitle.text = "$masteredCount/$totalUniqueCount Mastered"
         if (allowConfetti && !hasCelebratedComplete) {
@@ -881,96 +771,44 @@ class ReviseActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateProgressUi() {
-        val displayCount = "$masteredCount / $totalUniqueCount"
-        binding.tvReviseCounter.setValue(
-            newText = displayCount,
-            numericHint = masteredCount,
-            previousNumericHint = previousMasteredDisplay,
-            animate = true
-        )
-        previousMasteredDisplay = masteredCount
+    private fun applyThemePalette() {
+        val p = activePalette
+        val accent = activeSubjectTint?.color ?: p.primary
+        val onAccent = activeSubjectTint?.onSolid ?: p.onPrimary
 
-        val parent = binding.vReviseProgressFill.parent as? View ?: return
-        parent.post {
-            val fullW = parent.width
-            if (fullW <= 0) return@post
-            val frac = if (totalUniqueCount > 0) masteredCount.toFloat() / totalUniqueCount.toFloat() else 0f
-            val targetW = (fullW * frac.coerceIn(0f, 1f)).toInt()
-            val lp = binding.vReviseProgressFill.layoutParams
-            lp.width = targetW
-            binding.vReviseProgressFill.layoutParams = lp
-        }
+        binding.layoutReviseRoot.setBackgroundColor(p.surface)
+        binding.btnRevisePrev.imageTintList = ColorStateList.valueOf(p.textPrimary)
+        binding.btnReviseNext.imageTintList = ColorStateList.valueOf(p.textPrimary)
+
+        applyActionButtonsVisual(isInfoMode)
+
+        binding.bgReviseCompleteBadge.background = AppThemeManager.pillDrawable(p.successContainer)
+        binding.ivReviseCompleteIcon.imageTintList = ColorStateList.valueOf(p.success)
+        binding.tvReviseSummaryTitle.setTextColor(p.textPrimary)
+        binding.tvReviseSummarySubtitle.setTextColor(p.textSecondary)
+        binding.btnReviseAgain.setTextColor(accent)
+        binding.btnReviseAgain.strokeColor = ColorStateList.valueOf(p.stroke)
+        binding.btnReviseDone.backgroundTintList = ColorStateList.valueOf(accent)
+        binding.btnReviseDone.setTextColor(onAccent)
     }
 
-    private fun syncAnswerContentInteractivity() {
-        val interactive = isAnswerRevealed
-        binding.btnReviseExpandNote.visibility = if (interactive) View.VISIBLE else View.GONE
-        binding.btnReviseHideNote.visibility = if (interactive) View.VISIBLE else View.GONE
-        binding.tvReviseAnswerContent.isEnabled = true
-    }
+    private fun cacheKeyForFile(file: File): String =
+        "${file.absolutePath}:${file.lastModified()}:${file.length()}"
 
-    private fun setCurtainVisible(visible: Boolean, animate: Boolean) {
-        val curtain = binding.layoutReviseCurtain
-        syncAnswerContentInteractivity()
-        if (!animate || MotionTokens.isReducedMotion(this)) {
-            MotionTokens.cancelViewSprings(curtain, DynamicAnimation.ALPHA, DynamicAnimation.SCALE_Y)
-            curtain.visibility = if (visible) View.VISIBLE else View.INVISIBLE
-            curtain.alpha = if (visible) 1f else 0f
-            curtain.scaleY = 1f
-            return
-        }
-        if (visible) {
-            curtain.visibility = View.VISIBLE
-            MotionTokens.springFade(curtain, 1f)
-            MotionTokens.springTo(curtain, DynamicAnimation.SCALE_Y, 1f)
-        } else {
-            MotionTokens.springFade(curtain, 0f) {
-                if (!isAnswerRevealed && !isPeeking) return@springFade
-                curtain.visibility = View.INVISIBLE
-            }
-            MotionTokens.springTo(curtain, DynamicAnimation.SCALE_Y, 0.94f)
-        }
-    }
-
-    private fun loadCardImageAsync(path: String) {
-        binding.ivReviseThumb.setImageDrawable(null)
-        if (imageExecutor.isShutdown) return
-        try {
-            imageExecutor.execute {
-                val decoded = decodeSampled(path) ?: return@execute
-                if (isFinishing || isDestroyed) {
-                    if (!decoded.isRecycled) decoded.recycle()
-                    return@execute
-                }
-                runOnUiThread {
-                    if (isFinishing || isDestroyed || binding.ivReviseThumb.tag != path) {
-                        if (!decoded.isRecycled) decoded.recycle()
-                    } else {
-                        clearCurrentBitmap()
-                        currentBitmap = decoded
-                        binding.ivReviseThumb.setImageBitmap(decoded)
-                    }
-                }
-            }
-        } catch (_: RejectedExecutionException) {
-        }
-    }
-
-    private fun decodeSampled(path: String): Bitmap? {
+    private fun decodeSampled(file: File, maxDim: Int): Bitmap? {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(path, bounds)
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
             var sample = 1
-            while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > 1280) {
+            while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > maxDim) {
                 sample *= 2
             }
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = sample
                 inPreferredConfig = Bitmap.Config.RGB_565
             }
-            BitmapFactory.decodeFile(path, opts)
+            BitmapFactory.decodeFile(file.absolutePath, opts)
         } catch (_: OutOfMemoryError) {
             null
         } catch (_: Exception) {
@@ -978,44 +816,132 @@ class ReviseActivity : AppCompatActivity() {
         }
     }
 
-    private fun clearCurrentBitmap() {
-        binding.ivReviseThumb.tag = null
-        binding.ivReviseThumb.setImageDrawable(null)
-        val old = currentBitmap
-        currentBitmap = null
-        if (old != null && !old.isRecycled) {
-            old.recycle()
-        }
+    private inner class RevisePageViewHolder(
+        val container: FrameLayout,
+        val imageView: ZoomableImageView,
+        val textScroll: ScrollView,
+        val textView: TextView
+    ) : RecyclerView.ViewHolder(container) {
+        var boundKey: String? = null
     }
 
-    private fun shareItem(item: DoubtItem) {
-        val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
-        val imgPath = item.imagePath?.takeIf { it.isNotBlank() } ?: return
-        val file = File(imgPath)
-        if (!file.exists()) return
-        try {
-            val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "image/jpeg"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                val cleanNote = SolutionTextFormatter.stripFormatting(item.content).trim()
-                putExtra(Intent.EXTRA_TEXT, if (cleanNote.isNotBlank()) "$label\n$cleanNote" else label)
-                clipData = ClipData.newRawUri(label, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    private inner class RevisePagerAdapter : RecyclerView.Adapter<RevisePageViewHolder>() {
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RevisePageViewHolder {
+            val density = parent.resources.displayMetrics.density
+            val container = FrameLayout(parent.context).apply {
+                layoutParams = RecyclerView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
             }
-            startActivity(Intent.createChooser(intent, "Share question"))
-        } catch (_: Exception) {
+            val imageView = ZoomableImageView(parent.context).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                contentDescription = "Question screenshot — pinch to zoom"
+            }
+            val textView = TextView(parent.context).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER
+                )
+                gravity = Gravity.CENTER
+                textSize = 16f
+                setLineSpacing(4f * density, 1.15f)
+                val pad = (24f * density).toInt()
+                setPadding(pad, pad, pad, pad)
+            }
+            val textScroll = ScrollView(parent.context).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                isFillViewport = true
+                overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+                visibility = View.GONE
+                addView(textView)
+            }
+            container.addView(imageView)
+            container.addView(textScroll)
+            return RevisePageViewHolder(container, imageView, textScroll, textView)
         }
+
+        override fun onBindViewHolder(holder: RevisePageViewHolder, position: Int) {
+            val item = deckItems[position]
+            val imgPath = item.imagePath?.takeIf { it.isNotBlank() }
+            val file = imgPath?.let { File(it) }
+            if (file != null && file.exists() && file.isFile) {
+                holder.textScroll.visibility = View.GONE
+                holder.imageView.visibility = View.VISIBLE
+                holder.imageView.isInteractionEnabled = true
+                holder.imageView.resetZoom()
+
+                val cacheKey = cacheKeyForFile(file)
+                holder.boundKey = cacheKey
+                val cached = bitmapCache.get(cacheKey)
+                if (cached != null && !cached.isRecycled) {
+                    holder.imageView.setImageBitmap(cached)
+                    return
+                }
+
+                holder.imageView.setImageDrawable(null)
+                if (imageExecutor.isShutdown) return
+                try {
+                    imageExecutor.execute {
+                        val decoded = decodeSampled(file, MAX_IMAGE_DIM_PX)
+                            ?: decodeSampled(file, FALLBACK_IMAGE_DIM_PX)
+                            ?: return@execute
+                        mainHandler.post {
+                            if (isFinishing || isDestroyed) {
+                                if (!decoded.isRecycled) decoded.recycle()
+                                return@post
+                            }
+                            bitmapCache.put(cacheKey, decoded)
+                            if (holder.boundKey == cacheKey) {
+                                holder.imageView.setImageBitmap(decoded)
+                            }
+                        }
+                    }
+                } catch (_: RejectedExecutionException) {
+                }
+            } else {
+                holder.boundKey = null
+                holder.imageView.setImageDrawable(null)
+                holder.imageView.visibility = View.GONE
+                holder.textScroll.visibility = View.VISIBLE
+                holder.textView.setTextColor(activePalette.textPrimary)
+                val note = item.content.trim()
+                val label = (item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title).trim()
+                val fallbackBody = when {
+                    note.isNotBlank() -> SolutionTextFormatter.format(note, darkSurface = activePalette.isDark)
+                    label.isNotBlank() -> label
+                    else -> "No image attached for this item."
+                }
+                holder.textView.text = fallbackBody
+            }
+        }
+
+        override fun onViewRecycled(holder: RevisePageViewHolder) {
+            holder.boundKey = null
+            holder.imageView.resetZoom()
+            holder.imageView.setImageDrawable(null)
+        }
+
+        override fun getItemCount(): Int = deckItems.size
     }
 
     override fun onDestroy() {
-        cancelPeekTimer()
-        uiHandler.removeCallbacksAndMessages(null)
-        MotionTokens.cancelAllSprings(binding.layoutReviseDrawer)
-        drawerEditorController?.detach()
-        drawerEditorController = null
+        activeNoteSheet?.dismiss()
+        activeNoteSheet = null
+        binding.btnReviseStuck.animate().cancel()
+        binding.btnReviseGotIt.animate().cancel()
+        binding.btnReviseModeToggle.animate().cancel()
+        mainHandler.removeCallbacksAndMessages(null)
         imageExecutor.shutdownNow()
-        clearCurrentBitmap()
+        binding.rvRevisePager.adapter = null
+        bitmapCache.evictAll()
         super.onDestroy()
     }
 
@@ -1026,12 +952,14 @@ class ReviseActivity : AppCompatActivity() {
         const val EXTRA_UNSOLVED_ONLY = "extra_revise_unsolved_only"
         const val EXTRA_REVISE_ALL_VAULTED = "extra_revise_all_vaulted"
 
-        private const val PEEK_HOLD_DELAY_MS = 120L
+        private const val MODE_FLIP_HALF_MS = 110L
+        private const val MAX_IMAGE_DIM_PX = 2048
+        private const val FALLBACK_IMAGE_DIM_PX = 1280
         private const val STATE_INITIAL_IDS = "state_revise_initial_ids"
         private const val STATE_REMAINING_IDS = "state_revise_remaining_ids"
+        private const val STATE_CURRENT_INDEX = "state_revise_current_index"
         private const val STATE_MASTERED_COUNT = "state_revise_mastered_count"
         private const val STATE_TOTAL_COUNT = "state_revise_total_count"
-        private const val STATE_ANSWER_REVEALED = "state_revise_answer_revealed"
         private const val STATE_CELEBRATED_COMPLETE = "state_revise_celebrated_complete"
 
         fun createIntent(

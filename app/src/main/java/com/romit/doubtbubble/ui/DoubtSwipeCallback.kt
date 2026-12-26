@@ -59,6 +59,7 @@ class DoubtSwipeCallback(
     private var lastThresholdPosition = RecyclerView.NO_POSITION
     private var lastThresholdCrossed = false
     private val pendingSwipeActions = WeakHashMap<View, () -> Unit>()
+    private val pendingResetRunnables = WeakHashMap<View, Runnable>()
 
     override fun getSwipeDirs(
         recyclerView: RecyclerView,
@@ -92,6 +93,7 @@ class DoubtSwipeCallback(
         val itemView = viewHolder.itemView
         val adapter = viewHolder.bindingAdapter
         // Flush any prior unfinished swipe action on this same card before replacing it.
+        pendingResetRunnables.remove(itemView)?.let { itemView.removeCallbacks(it) }
         pendingSwipeActions.remove(itemView)?.invoke()
 
         var dispatched = false
@@ -105,18 +107,33 @@ class DoubtSwipeCallback(
                 }
             }
         }
+        var finished = false
         val finishAndReset = {
-            itemView.translationX = 0f
-            val curPos = viewHolder.bindingAdapterPosition
-            if (curPos != RecyclerView.NO_POSITION) {
-                adapter?.notifyItemChanged(curPos)
+            if (!finished) {
+                finished = true
+                pendingResetRunnables.remove(itemView)?.let { itemView.removeCallbacks(it) }
+                MotionTokens.cancelViewSprings(itemView, DynamicAnimation.TRANSLATION_X)
+                itemView.translationX = 0f
+                itemView.translationY = 0f
+                itemView.scaleX = 1f
+                itemView.scaleY = 1f
+                itemView.isEnabled = true
+                itemView.isClickable = true
+                val curPos = viewHolder.bindingAdapterPosition
+                if (curPos != RecyclerView.NO_POSITION) {
+                    adapter?.notifyItemChanged(curPos)
+                }
+                dispatchAction()
             }
-            dispatchAction()
         }
 
         // Smoothly spring the card back to 0 before notifying adapter reset so there is no snap/flicker.
-        // Guard against canceled return springs (e.g. fast re-swipe) so the action is never silently dropped.
+        // Guard against canceled return springs (e.g. fast re-swipe or DiffUtil rebind) with a timeout
+        // runnable so the card translation and touch state NEVER freeze.
         pendingSwipeActions[itemView] = dispatchAction
+        val fallbackReset = Runnable { finishAndReset() }
+        pendingResetRunnables[itemView] = fallbackReset
+        itemView.postDelayed(fallbackReset, SWIPE_RESET_TIMEOUT_MS)
         val anim = MotionTokens.springTo(
             view = itemView,
             property = DynamicAnimation.TRANSLATION_X,
@@ -231,12 +248,16 @@ class DoubtSwipeCallback(
     }
 
     fun clearPendingForView(view: View) {
+        pendingResetRunnables.remove(view)?.let { view.removeCallbacks(it) }
         pendingSwipeActions.remove(view)
         MotionTokens.cancelViewSprings(view, DynamicAnimation.TRANSLATION_X)
     }
 
     fun flushPendingForView(view: View) {
+        pendingResetRunnables.remove(view)?.let { view.removeCallbacks(it) }
         MotionTokens.cancelViewSprings(view, DynamicAnimation.TRANSLATION_X)
+        view.translationX = 0f
+        view.translationY = 0f
         pendingSwipeActions.remove(view)?.let { pending ->
             view.post { pending() }
         }
@@ -245,9 +266,13 @@ class DoubtSwipeCallback(
     override fun clearView(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder) {
         super.clearView(recyclerView, viewHolder)
         val itemView = viewHolder.itemView
+        pendingResetRunnables.remove(itemView)?.let { itemView.removeCallbacks(it) }
         itemView.translationX = 0f
+        itemView.translationY = 0f
         itemView.scaleX = 1f
         itemView.scaleY = 1f
+        itemView.isEnabled = true
+        itemView.isClickable = true
         val pos = viewHolder.bindingAdapterPosition
         if (pos == RecyclerView.NO_POSITION) {
             flushPendingForView(itemView)
@@ -261,5 +286,6 @@ class DoubtSwipeCallback(
     companion object {
         private const val SWIPE_THRESHOLD = 0.28f
         private const val MAX_SWIPE_FRACTION = 0.42f
+        private const val SWIPE_RESET_TIMEOUT_MS = 260L
     }
 }

@@ -55,6 +55,7 @@ import androidx.exifinterface.media.ExifInterface
 import androidx.recyclerview.widget.ConcatAdapter
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
+import com.google.android.material.appbar.AppBarLayout
 import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.romit.doubtbubble.R
@@ -124,6 +125,7 @@ class MainActivity : AppCompatActivity() {
     private var pacePulseAnimator: ObjectAnimator? = null
     private var undoDismissRunnable: Runnable? = null
     private var undoTimerAnimator: ObjectAnimator? = null
+    private var undoGeneration: Int = 0
     private var searchRevealAnimator: Animator? = null
     private var pendingUndoAction: (() -> Unit)? = null
     private lateinit var activePalette: AppThemeManager.Palette
@@ -468,17 +470,22 @@ class MainActivity : AppCompatActivity() {
         if (currentTab == MainTab.VAULT) {
             binding.tabRecent.setTextColor(secondaryText)
             binding.tabVault.setTextColor(primaryText)
+            binding.layoutRecentHeaderSection.visibility = View.GONE
+            binding.layoutVaultHeaderSection.visibility = View.VISIBLE
             binding.layoutRecentContainer.visibility = View.GONE
             binding.layoutVaultContainer.visibility = View.VISIBLE
             binding.fabVaultAdd.visibility = if (isSelectionMode) View.GONE else View.VISIBLE
         } else {
             binding.tabRecent.setTextColor(primaryText)
             binding.tabVault.setTextColor(secondaryText)
+            binding.layoutRecentHeaderSection.visibility = View.VISIBLE
+            binding.layoutVaultHeaderSection.visibility = View.GONE
             binding.layoutRecentContainer.visibility = View.VISIBLE
             binding.layoutVaultContainer.visibility = View.GONE
             binding.fabVaultAdd.text = "Add"
             binding.fabVaultAdd.visibility = if (isSelectionMode) View.GONE else View.VISIBLE
         }
+        syncHeaderScrollState()
         positionSegmentIndicator(animate = false)
         if (isSelectionMode) {
             syncSelectionToAdapters()
@@ -578,7 +585,7 @@ class MainActivity : AppCompatActivity() {
                     if (solved) {
                         binding.confettiOverlay.burstFromView(anchorView, count = 20)
                     }
-                    showUndoPill(
+                    showSolvedUndoPill(
                         if (solved) "Marked solved" else "Marked unsolved"
                     ) {
                         repository.restoreSolvedStates(mapOf(item.id to prev))
@@ -692,7 +699,7 @@ class MainActivity : AppCompatActivity() {
                     if (next) {
                         burstConfettiAtAdapterItem(binding.rvDoubts, pos)
                     }
-                    showUndoPill(if (next) "Marked solved" else "Marked unsolved") {
+                    showSolvedUndoPill(if (next) "Marked solved" else "Marked unsolved") {
                         repository.restoreSolvedStates(mapOf(item.id to prev))
                     }
                 }
@@ -716,6 +723,7 @@ class MainActivity : AppCompatActivity() {
                 selectedVaultTagFilter = null
                 binding.chipGroupVaultFilter.check(R.id.chipVaultAll)
                 if (currentTab == MainTab.VAULT && !isSelectionMode) resetFabVisibility(extend = true)
+                binding.appBarMain.setExpanded(true, true)
                 refreshVaultView()
             },
             onSubjectRename = { subject ->
@@ -740,6 +748,7 @@ class MainActivity : AppCompatActivity() {
                 selectedVaultTagFilter = null
                 binding.chipGroupVaultFilter.check(R.id.chipVaultAll)
                 if (currentTab == MainTab.VAULT && !isSelectionMode) resetFabVisibility(extend = true)
+                binding.appBarMain.setExpanded(true, true)
                 refreshVaultView()
             },
             onChapterRename = { chapter ->
@@ -834,7 +843,7 @@ class MainActivity : AppCompatActivity() {
                     if (solved) {
                         binding.confettiOverlay.burstFromView(anchorView, count = 20)
                     }
-                    showUndoPill(if (solved) "Marked solved" else "Marked unsolved") {
+                    showSolvedUndoPill(if (solved) "Marked solved" else "Marked unsolved") {
                         repository.restoreSolvedStates(mapOf(item.id to prev))
                     }
                 }
@@ -945,7 +954,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         burstConfettiAtAdapterItem(binding.rvVault, globalPos)
                     }
-                    showUndoPill(if (next) "Marked solved" else "Marked unsolved") {
+                    showSolvedUndoPill(if (next) "Marked solved" else "Marked unsolved") {
                         repository.restoreSolvedStates(mapOf(item.id to prev))
                     }
                 }
@@ -1022,6 +1031,8 @@ class MainActivity : AppCompatActivity() {
         if (isSearchExpanded) return
         collapseSpeedDial(animate = false)
         isSearchExpanded = true
+        syncHeaderScrollState()
+        binding.appBarMain.setExpanded(true, true)
         val searchView = binding.layoutSearchExpanded
         val defaultBar = binding.layoutTopBarDefault
 
@@ -1080,6 +1091,7 @@ class MainActivity : AppCompatActivity() {
     private fun collapseSearchBar() {
         if (!isSearchExpanded) return
         isSearchExpanded = false
+        syncHeaderScrollState()
         searchRevealAnimator?.cancel()
         searchRevealAnimator = null
         val searchView = binding.layoutSearchExpanded
@@ -1163,9 +1175,13 @@ class MainActivity : AppCompatActivity() {
             MotionTokens.cancelAllSprings(binding.layoutVaultContainer)
             MotionTokens.cancelAllSprings(binding.layoutRecentContainer)
             MotionTokens.cancelStaggerCascade(binding.rvVault)
+            binding.layoutVaultHeaderSection.visibility = View.GONE
+            binding.layoutRecentHeaderSection.visibility = View.VISIBLE
             binding.layoutVaultContainer.visibility = View.GONE
             binding.layoutRecentContainer.visibility = View.VISIBLE
             binding.layoutRecentContainer.alpha = 1f
+            binding.appBarMain.setExpanded(true, true)
+            syncHeaderScrollState()
             binding.fabVaultAdd.text = "Add"
             if (!isSelectionMode) resetFabVisibility(extend = true)
             MotionTokens.popView(binding.tabRecent, 0.94f)
@@ -1179,9 +1195,13 @@ class MainActivity : AppCompatActivity() {
             MotionTokens.cancelAllSprings(binding.layoutRecentContainer)
             MotionTokens.cancelAllSprings(binding.layoutVaultContainer)
             MotionTokens.cancelStaggerCascade(binding.rvDoubts)
+            binding.layoutRecentHeaderSection.visibility = View.GONE
+            binding.layoutVaultHeaderSection.visibility = View.VISIBLE
             binding.layoutRecentContainer.visibility = View.GONE
             binding.layoutVaultContainer.visibility = View.VISIBLE
             binding.layoutVaultContainer.alpha = 1f
+            binding.appBarMain.setExpanded(true, true)
+            syncHeaderScrollState()
             if (!isSelectionMode) resetFabVisibility(extend = true)
             MotionTokens.popView(binding.tabVault, 0.94f)
             MotionTokens.popView(binding.fabVaultAdd, 0.88f)
@@ -1550,11 +1570,38 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun setHeaderScrollEnabled(enabled: Boolean) {
+        val lp = binding.layoutCollapsibleHeader.layoutParams as? AppBarLayout.LayoutParams ?: return
+        val desired = if (enabled) {
+            AppBarLayout.LayoutParams.SCROLL_FLAG_SCROLL or
+                AppBarLayout.LayoutParams.SCROLL_FLAG_ENTER_ALWAYS or
+                AppBarLayout.LayoutParams.SCROLL_FLAG_SNAP
+        } else {
+            0
+        }
+        if (lp.scrollFlags != desired) {
+            lp.scrollFlags = desired
+            binding.layoutCollapsibleHeader.layoutParams = lp
+        }
+        if (!enabled) {
+            binding.appBarMain.setExpanded(true, true)
+        }
+    }
+
+    private fun syncHeaderScrollState() {
+        val isActiveListEmpty = if (currentTab == MainTab.RECENT) {
+            binding.layoutEmpty.visibility == View.VISIBLE
+        } else {
+            binding.layoutVaultEmpty.visibility == View.VISIBLE
+        }
+        setHeaderScrollEnabled(!isSearchExpanded && !isActiveListEmpty)
+    }
+
     private fun setupUndoBar() {
         binding.btnUndoAction.setOnClickListener {
             val action = pendingUndoAction
             pendingUndoAction = null
-            hideUndoPill(animate = true)
+            dismissUndoPillImmediately()
             action?.invoke()
         }
     }
@@ -1574,67 +1621,108 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showSolvedUndoPill(message: String, onUndo: () -> Unit) {
+        showUndoPillInternal(message, SOLVED_UNDO_DURATION_MS, onUndo)
+    }
+
     private fun showUndoPill(message: String, onUndo: () -> Unit) {
+        showUndoPillInternal(message, UNDO_DURATION_MS, onUndo)
+    }
+
+    private fun showUndoPillInternal(message: String, durationMs: Long, onUndo: () -> Unit) {
+        undoGeneration++
+        val myGen = undoGeneration
         undoDismissRunnable?.let { uiHandler.removeCallbacks(it) }
         undoTimerAnimator?.cancel()
+        val bar = binding.layoutUndoBar
+        bar.animate().cancel()
+        MotionTokens.cancelViewSprings(bar, DynamicAnimation.TRANSLATION_Y, DynamicAnimation.ALPHA)
         pendingUndoAction = onUndo
 
-        val bar = binding.layoutUndoBar
         binding.tvUndoMessage.text = message
 
         val density = resources.displayMetrics.density
         bar.visibility = View.VISIBLE
+        bar.isClickable = false
+        bar.isFocusable = false
         repositionUndoPill()
         if (!MotionTokens.isReducedMotion(this)) {
-            bar.translationY = 48f * density
+            bar.translationY = 36f * density
             bar.alpha = 0f
-            MotionTokens.springTo(bar, DynamicAnimation.TRANSLATION_Y, 0f)
-            MotionTokens.springFade(bar, 1f)
+            bar.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(180L)
+                .start()
         } else {
             bar.translationY = 0f
             bar.alpha = 1f
         }
 
-        // Shrinking timer bar across ~4 seconds
+        // Shrinking timer bar across durationMs
         binding.vUndoTimerFill.pivotX = 0f
         binding.vUndoTimerFill.scaleX = 1f
         if (!MotionTokens.isReducedMotion(this)) {
             undoTimerAnimator = ObjectAnimator.ofFloat(binding.vUndoTimerFill, View.SCALE_X, 1f, 0f).apply {
-                duration = UNDO_DURATION_MS
+                duration = durationMs
                 interpolator = LinearInterpolator()
                 start()
             }
         }
 
         val dismissTask = Runnable {
-            pendingUndoAction = null
-            hideUndoPill(animate = true)
+            if (undoGeneration == myGen) {
+                pendingUndoAction = null
+                hideUndoPill(animate = true)
+            }
         }
         undoDismissRunnable = dismissTask
-        uiHandler.postDelayed(dismissTask, UNDO_DURATION_MS)
+        uiHandler.postDelayed(dismissTask, durationMs)
+    }
+
+    private fun dismissUndoPillImmediately() {
+        undoGeneration++
+        undoDismissRunnable?.let { uiHandler.removeCallbacks(it) }
+        undoDismissRunnable = null
+        undoTimerAnimator?.cancel()
+        undoTimerAnimator = null
+        pendingUndoAction = null
+        val bar = binding.layoutUndoBar
+        bar.animate().cancel()
+        MotionTokens.cancelViewSprings(bar, DynamicAnimation.TRANSLATION_Y, DynamicAnimation.ALPHA)
+        bar.alpha = 0f
+        bar.translationY = 0f
+        bar.visibility = View.GONE
     }
 
     private fun hideUndoPill(animate: Boolean) {
+        undoGeneration++
+        val myGen = undoGeneration
         undoDismissRunnable?.let { uiHandler.removeCallbacks(it) }
         undoDismissRunnable = null
         undoTimerAnimator?.cancel()
         undoTimerAnimator = null
         val bar = binding.layoutUndoBar
+        bar.animate().cancel()
+        MotionTokens.cancelViewSprings(bar, DynamicAnimation.TRANSLATION_Y, DynamicAnimation.ALPHA)
         if (bar.visibility != View.VISIBLE) return
         if (!animate || MotionTokens.isReducedMotion(this)) {
+            bar.alpha = 0f
+            bar.translationY = 0f
             bar.visibility = View.GONE
             return
         }
-        MotionTokens.springFade(bar, 0f)
-        MotionTokens.springTo(
-            bar,
-            DynamicAnimation.TRANSLATION_Y,
-            40f * resources.displayMetrics.density,
-            MotionTokens.SNAPPY_STIFFNESS,
-            MotionTokens.SNAPPY_DAMPING
-        ) {
-            if (pendingUndoAction == null) bar.visibility = View.GONE
-        }
+        bar.animate()
+            .alpha(0f)
+            .translationY(28f * resources.displayMetrics.density)
+            .setDuration(200L)
+            .withEndAction {
+                if (undoGeneration == myGen) {
+                    bar.translationY = 0f
+                    bar.visibility = View.GONE
+                }
+            }
+            .start()
     }
 
     private fun burstConfettiAtAdapterItem(rv: androidx.recyclerview.widget.RecyclerView, position: Int) {
@@ -2048,6 +2136,7 @@ class MainActivity : AppCompatActivity() {
                 selectedVaultTagFilter = null
                 binding.chipGroupVaultFilter.check(R.id.chipVaultAll)
                 if (currentTab == MainTab.VAULT && !isSelectionMode) resetFabVisibility(extend = true)
+                binding.appBarMain.setExpanded(true, true)
                 refreshVaultView()
                 true
             }
@@ -2057,6 +2146,7 @@ class MainActivity : AppCompatActivity() {
                 selectedVaultTagFilter = null
                 binding.chipGroupVaultFilter.check(R.id.chipVaultAll)
                 if (currentTab == MainTab.VAULT && !isSelectionMode) resetFabVisibility(extend = true)
+                binding.appBarMain.setExpanded(true, true)
                 refreshVaultView()
                 true
             }
@@ -2136,7 +2226,7 @@ class MainActivity : AppCompatActivity() {
             }
             exitSelectionMode(animate = true)
             if (updated > 0) {
-                showUndoPill("Marked $updated item(s) as $label") {
+                showSolvedUndoPill("Marked $updated item(s) as $label") {
                     repository.restoreSolvedStates(prevStates)
                 }
             }
@@ -2423,6 +2513,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         binding.layoutEmpty.visibility = if (groups.isEmpty()) View.VISIBLE else View.GONE
+        if (currentTab == MainTab.RECENT) syncHeaderScrollState()
         if (groups.isEmpty()) {
             val loadError = repository.lastLoadError
             when {
@@ -2584,6 +2675,7 @@ class MainActivity : AppCompatActivity() {
             binding.rvVault.visibility = if (rows.isEmpty()) View.GONE else View.VISIBLE
             binding.rvVault.alpha = 1f
             binding.layoutVaultEmpty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+            if (currentTab == MainTab.VAULT) syncHeaderScrollState()
             val loadError = vaultRepo.lastLoadError
             binding.tvVaultEmptyTitle.text = when {
                 loadError != null && rows.isEmpty() -> "Could not load Vault data"
@@ -2751,6 +2843,7 @@ class MainActivity : AppCompatActivity() {
         binding.rvVault.visibility = if (!hasContent) View.GONE else View.VISIBLE
         binding.rvVault.alpha = 1f
         binding.layoutVaultEmpty.visibility = if (!hasContent) View.VISIBLE else View.GONE
+        if (currentTab == MainTab.VAULT) syncHeaderScrollState()
         if (!hasContent && currentTab == MainTab.VAULT && !isSelectionMode) {
             resetFabVisibility(extend = true)
         }
@@ -4146,6 +4239,7 @@ class MainActivity : AppCompatActivity() {
         val density = resources.displayMetrics.density
 
         binding.layoutMainRoot.setBackgroundColor(p.surface)
+        binding.appBarMain.setBackgroundColor(p.surface)
         binding.tvAppTitle.setTextColor(p.textPrimary)
         binding.btnSearchToggle.imageTintList = ColorStateList.valueOf(p.textSecondary)
         binding.btnExportAll.imageTintList = ColorStateList.valueOf(p.textSecondary)
@@ -4588,6 +4682,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN && binding.layoutUndoBar.visibility == View.VISIBLE) {
+            val btnRect = Rect()
+            val onUndoButton = binding.btnUndoAction.isShown &&
+                binding.btnUndoAction.getGlobalVisibleRect(btnRect) &&
+                btnRect.contains(ev.rawX.toInt(), ev.rawY.toInt())
+            if (!onUndoButton) {
+                dismissUndoPillImmediately()
+            }
+        }
         if (isPeekActive) {
             when (ev.actionMasked) {
                 MotionEvent.ACTION_MOVE -> {
@@ -4797,6 +4900,7 @@ class MainActivity : AppCompatActivity() {
         private const val IMPORT_JPEG_QUALITY = 80
         private const val MAX_BACKUP_ARCHIVE_BYTES = BackupArchiveManager.MAX_COMPRESSED_ARCHIVE_BYTES
         private const val UNDO_DURATION_MS = 4000L
+        private const val SOLVED_UNDO_DURATION_MS = 1800L
         private const val EXAM_PACE_TICK_MS = 15_000L
 
         private const val STATE_TAB = "state_tab"
