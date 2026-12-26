@@ -19,6 +19,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.romit.doubtbubble.R
+import com.romit.doubtbubble.model.RichTextDocument
+import com.romit.doubtbubble.model.RichTextMarkup
 
 /**
  * Compact, theme-matched horizontal bar for inline formatting (Bold, Underline, 4 text colors)
@@ -39,6 +41,7 @@ class SymbolsStripView @JvmOverloads constructor(
 
     private data class ColorAction(
         val label: String,
+        val colorName: RichTextMarkup.ColorName,
         val tagName: String,
         val darkColor: Int,
         val lightColor: Int
@@ -49,6 +52,10 @@ class SymbolsStripView @JvmOverloads constructor(
     private var activeTab = Tab.FORMAT
     private var attachedTarget: EditText? = null
     private var targetProvider: (() -> EditText?)? = null
+    private var boldButtonView: TextView? = null
+    private var underlineButtonView: TextView? = null
+    private val colorDotButtons = mutableMapOf<RichTextMarkup.ColorName, FrameLayout>()
+    private val colorDotInnerViews = mutableMapOf<RichTextMarkup.ColorName, View>()
 
     private val tabContainer: LinearLayout
     private val tabFormat: TextView
@@ -121,10 +128,19 @@ class SymbolsStripView @JvmOverloads constructor(
     fun attachTarget(editText: EditText) {
         attachedTarget = editText
         targetProvider = null
+        refreshActiveStates()
     }
 
     fun setTargetProvider(provider: () -> EditText?) {
         targetProvider = provider
+        refreshActiveStates()
+    }
+
+    fun refreshActiveStates() {
+        val target = targetProvider?.invoke() ?: attachedTarget
+        val style = RichTextEditorController.get(target)?.currentActiveStyle()
+            ?: RichTextDocument.ActiveStyle()
+        applyActiveFormatIndicators(style)
     }
 
     fun setDarkGlassStyle(enabled: Boolean) {
@@ -149,7 +165,7 @@ class SymbolsStripView @JvmOverloads constructor(
             gravity = Gravity.CENTER
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             setTypeface(typeface, Typeface.BOLD)
-            setPadding(dp(7), dp(5), dp(7), dp(5))
+            setPadding(dp(6), dp(4), dp(6), dp(4))
             minHeight = dp(28)
             isSingleLine = true
             isClickable = true
@@ -235,6 +251,10 @@ class SymbolsStripView @JvmOverloads constructor(
     }
 
     private fun renderContent() {
+        boldButtonView = null
+        underlineButtonView = null
+        colorDotButtons.clear()
+        colorDotInnerViews.clear()
         chipsRow.removeAllViews()
         when (activeTab) {
             Tab.FORMAT -> renderFormatControls()
@@ -271,56 +291,63 @@ class SymbolsStripView @JvmOverloads constructor(
         val isDarkPalette = darkGlassStyle || palette.isDark
 
         // Bold (B)
+        val boldBtn = buildFormatTextButton(
+            label = "B",
+            contentDesc = "Bold text",
+            bold = true,
+            underline = false,
+            chipBgColor = chipBgColor,
+            chipStrokeColor = chipStrokeColor,
+            chipTextColor = chipTextColor,
+            rippleColor = rippleColor
+        ) {
+            toggleBoldAction()
+        }
+        boldButtonView = boldBtn
         chipsRow.addView(
-            buildFormatTextButton(
-                label = "B",
-                contentDesc = "Bold text",
-                bold = true,
-                underline = false,
-                chipBgColor = chipBgColor,
-                chipStrokeColor = chipStrokeColor,
-                chipTextColor = chipTextColor,
-                rippleColor = rippleColor
-            ) {
-                wrapWithToken("**", "**")
-            },
-            LayoutParams(dp(32), dp(30)).apply { marginEnd = dp(4) }
+            boldBtn,
+            LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(3) }
         )
 
         // Underline (U)
+        val underlineBtn = buildFormatTextButton(
+            label = "U",
+            contentDesc = "Underline text",
+            bold = false,
+            underline = true,
+            chipBgColor = chipBgColor,
+            chipStrokeColor = chipStrokeColor,
+            chipTextColor = chipTextColor,
+            rippleColor = rippleColor
+        ) {
+            toggleUnderlineAction()
+        }
+        underlineButtonView = underlineBtn
         chipsRow.addView(
-            buildFormatTextButton(
-                label = "U",
-                contentDesc = "Underline text",
-                bold = false,
-                underline = true,
-                chipBgColor = chipBgColor,
-                chipStrokeColor = chipStrokeColor,
-                chipTextColor = chipTextColor,
-                rippleColor = rippleColor
-            ) {
-                wrapWithToken("__", "__")
-            },
-            LayoutParams(dp(32), dp(30)).apply { marginEnd = dp(6) }
+            underlineBtn,
+            LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(4) }
         )
 
         // 4 Color Dots (Red, Green, Yellow, Blue)
         for ((index, action) in COLOR_ACTIONS.withIndex()) {
             val dotColor = if (isDarkPalette) action.darkColor else action.lightColor
-            val btn = buildColorDotButton(
+            val (btn, dotView) = buildColorDotButton(
                 dotColor = dotColor,
                 contentDesc = "${action.label} text color",
                 chipBgColor = chipBgColor,
                 chipStrokeColor = chipStrokeColor,
                 rippleColor = rippleColor
             ) {
-                wrapWithToken("[${action.tagName}]", "[/${action.tagName}]")
+                toggleColorAction(action)
             }
-            val lp = LayoutParams(dp(30), dp(30)).apply {
-                if (index < COLOR_ACTIONS.lastIndex) marginEnd = dp(4)
+            colorDotButtons[action.colorName] = btn
+            colorDotInnerViews[action.colorName] = dotView
+            val lp = LayoutParams(dp(26), dp(26)).apply {
+                if (index < COLOR_ACTIONS.lastIndex) marginEnd = dp(3)
             }
             chipsRow.addView(btn, lp)
         }
+        refreshActiveStates()
     }
 
     private fun buildFormatTextButton(
@@ -373,7 +400,7 @@ class SymbolsStripView @JvmOverloads constructor(
         chipStrokeColor: Int,
         rippleColor: Int,
         onClick: () -> Unit
-    ): FrameLayout {
+    ): Pair<FrameLayout, View> {
         val contentBg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(chipBgColor)
@@ -392,20 +419,94 @@ class SymbolsStripView @JvmOverloads constructor(
             isFocusable = false
             isClickable = false
         }
-        return FrameLayout(context).apply {
+        val wrapper = FrameLayout(context).apply {
             this.contentDescription = contentDesc
             background = RippleDrawable(ColorStateList.valueOf(rippleColor), contentBg, maskBg)
             isClickable = true
             isFocusable = false
             addView(
                 dot,
-                FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER)
+                FrameLayout.LayoutParams(dp(13), dp(13), Gravity.CENTER)
             )
             setOnClickListener { v ->
                 onClick()
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 MotionTokens.popView(v, 0.86f)
             }
+        }
+        return wrapper to dot
+    }
+
+    private fun applyActiveFormatIndicators(style: RichTextDocument.ActiveStyle) {
+        if (activeTab != Tab.FORMAT) return
+        val palette = AppThemeManager.palette(context)
+        val darkAccent = AppThemeManager.accentPrimary(palette.accent, isDark = true)
+        val isDarkPalette = darkGlassStyle || palette.isDark
+
+        val inactiveBg = if (darkGlassStyle) Color.parseColor("#1FE8EEF7") else palette.card
+        val inactiveStroke = if (darkGlassStyle) Color.parseColor("#33D0DAE8") else palette.stroke
+        val inactiveText = if (darkGlassStyle) {
+            ContextCompat.getColor(context, R.color.viewer_text_primary)
+        } else {
+            palette.textPrimary
+        }
+        val activeBg = if (darkGlassStyle) {
+            androidx.core.graphics.ColorUtils.setAlphaComponent(darkAccent, 86)
+        } else {
+            palette.primaryContainer
+        }
+        val activeStroke = if (darkGlassStyle) darkAccent else palette.primary
+        val activeText = if (darkGlassStyle) Color.WHITE else palette.onPrimaryContainer
+        val rippleColor = if (darkGlassStyle) {
+            androidx.core.graphics.ColorUtils.setAlphaComponent(darkAccent, 68)
+        } else {
+            palette.rippleSubtle
+        }
+
+        fun styleToggleButton(btn: TextView?, active: Boolean) {
+            if (btn == null) return
+            val contentBg = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(8).toFloat()
+                setColor(if (active) activeBg else inactiveBg)
+                setStroke(
+                    if (active) maxOf(2, (1.5f * density).toInt()) else maxOf(1, (0.75f * density).toInt()),
+                    if (active) activeStroke else inactiveStroke
+                )
+            }
+            val maskBg = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.WHITE)
+            }
+            btn.background = RippleDrawable(ColorStateList.valueOf(rippleColor), contentBg, maskBg)
+            btn.setTextColor(if (active) activeText else inactiveText)
+        }
+
+        styleToggleButton(boldButtonView, style.bold)
+        styleToggleButton(underlineButtonView, style.underline)
+
+        val ringColor = if (darkGlassStyle) Color.WHITE else palette.textPrimary
+        for (action in COLOR_ACTIONS) {
+            val wrapper = colorDotButtons[action.colorName] ?: continue
+            val dot = colorDotInnerViews[action.colorName] ?: continue
+            val isSelected = style.color == action.colorName
+            val dotColor = if (isDarkPalette) action.darkColor else action.lightColor
+            val contentBg = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (isSelected) androidx.core.graphics.ColorUtils.setAlphaComponent(dotColor, 64) else inactiveBg)
+                setStroke(
+                    if (isSelected) maxOf(2, (2f * density).toInt()) else maxOf(1, (0.75f * density).toInt()),
+                    if (isSelected) ringColor else inactiveStroke
+                )
+            }
+            val maskBg = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.WHITE)
+            }
+            wrapper.background = RippleDrawable(ColorStateList.valueOf(rippleColor), contentBg, maskBg)
+            dot.scaleX = if (isSelected) 1.12f else 1f
+            dot.scaleY = if (isSelected) 1.12f else 1f
         }
     }
 
@@ -472,9 +573,37 @@ class SymbolsStripView @JvmOverloads constructor(
         }
     }
 
-    private fun wrapWithToken(prefix: String, suffix: String) {
+    private fun toggleBoldAction() {
         val target = targetProvider?.invoke() ?: attachedTarget ?: return
-        SolutionTextFormatter.wrapSelection(target, prefix, suffix)
+        val controller = RichTextEditorController.get(target)
+        if (controller != null) {
+            controller.toggleBold()
+            refreshActiveStates()
+        } else {
+            SolutionTextFormatter.wrapSelection(target, "**", "**")
+        }
+    }
+
+    private fun toggleUnderlineAction() {
+        val target = targetProvider?.invoke() ?: attachedTarget ?: return
+        val controller = RichTextEditorController.get(target)
+        if (controller != null) {
+            controller.toggleUnderline()
+            refreshActiveStates()
+        } else {
+            SolutionTextFormatter.wrapSelection(target, "__", "__")
+        }
+    }
+
+    private fun toggleColorAction(action: ColorAction) {
+        val target = targetProvider?.invoke() ?: attachedTarget ?: return
+        val controller = RichTextEditorController.get(target)
+        if (controller != null) {
+            controller.toggleColor(action.colorName)
+            refreshActiveStates()
+        } else {
+            SolutionTextFormatter.wrapSelection(target, "[${action.tagName}]", "[/${action.tagName}]")
+        }
     }
 
     private fun insertSymbol(symbol: String) {
@@ -489,6 +618,7 @@ class SymbolsStripView @JvmOverloads constructor(
         editable.replace(minIdx, maxIdx, symbol)
         val nextCursor = (minIdx + symbol.length).coerceIn(0, editable.length)
         target.setSelection(nextCursor)
+        refreshActiveStates()
         if (!target.hasFocus()) {
             target.requestFocus()
         }
@@ -498,10 +628,10 @@ class SymbolsStripView @JvmOverloads constructor(
 
     companion object {
         private val COLOR_ACTIONS = listOf(
-            ColorAction("Red", "red", SolutionTextFormatter.DARK_PALETTE.red, SolutionTextFormatter.LIGHT_PALETTE.red),
-            ColorAction("Green", "green", SolutionTextFormatter.DARK_PALETTE.green, SolutionTextFormatter.LIGHT_PALETTE.green),
-            ColorAction("Yellow", "yellow", SolutionTextFormatter.DARK_PALETTE.yellow, SolutionTextFormatter.LIGHT_PALETTE.yellow),
-            ColorAction("Blue", "blue", SolutionTextFormatter.DARK_PALETTE.blue, SolutionTextFormatter.LIGHT_PALETTE.blue)
+            ColorAction("Red", RichTextMarkup.ColorName.RED, "red", SolutionTextFormatter.DARK_PALETTE.red, SolutionTextFormatter.LIGHT_PALETTE.red),
+            ColorAction("Green", RichTextMarkup.ColorName.GREEN, "green", SolutionTextFormatter.DARK_PALETTE.green, SolutionTextFormatter.LIGHT_PALETTE.green),
+            ColorAction("Yellow", RichTextMarkup.ColorName.YELLOW, "yellow", SolutionTextFormatter.DARK_PALETTE.yellow, SolutionTextFormatter.LIGHT_PALETTE.yellow),
+            ColorAction("Blue", RichTextMarkup.ColorName.BLUE, "blue", SolutionTextFormatter.DARK_PALETTE.blue, SolutionTextFormatter.LIGHT_PALETTE.blue)
         )
 
         val MATH_SYMBOLS = listOf(

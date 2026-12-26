@@ -370,6 +370,10 @@ object ImageViewerDialog {
         binding.ivViewerShareIcon.imageTintList = viewerAccentTint
         binding.tvViewerEditCropLabel.text = if (onEditClick != null) "Edit / Crop" else "Crop"
         binding.symbolsStripViewer.setDarkGlassStyle(true)
+        val panelEditorController = RichTextEditorController.attach(binding.etViewerPanelText, darkSurface = true)
+        panelEditorController.setActiveStyleListener {
+            binding.symbolsStripViewer.refreshActiveStates()
+        }
         binding.symbolsStripViewer.attachTarget(binding.etViewerPanelText)
         syncHeaderForCurrentItem()
 
@@ -625,7 +629,6 @@ object ImageViewerDialog {
         val enterPanelEditMode: (NotePanelMode, Boolean) -> Unit = { mode, requestFocusKeyboard ->
             val isSolution = mode == NotePanelMode.SOLUTION
             val rawText = if (isSolution) currentItem.solutionText else currentItem.content
-            panelOriginalText = rawText
             isPanelEditing = true
             binding.svViewerPanelView.visibility = View.GONE
             binding.layoutViewerPanelEdit.visibility = View.VISIBLE
@@ -637,8 +640,8 @@ object ImageViewerDialog {
             } else {
                 "Write your full doubt note here..."
             }
-            binding.etViewerPanelText.setText(rawText)
-            binding.etViewerPanelText.setSelection(rawText.length)
+            panelEditorController.loadMarkup(rawText)
+            panelOriginalText = panelEditorController.exportMarkup()
             if (requestFocusKeyboard) {
                 showKeyboard()
             }
@@ -677,7 +680,7 @@ object ImageViewerDialog {
             } else if (!isPanelEditing) {
                 closeNotePanel()
             } else {
-                val currentText = binding.etViewerPanelText.text?.toString().orEmpty()
+                val currentText = panelEditorController.exportMarkup()
                 val existingText = if (mode == NotePanelMode.SOLUTION) currentItem.solutionText else currentItem.content
                 val exitAction: () -> Unit = {
                     if (!openedEmptyIntoEdit && existingText.isNotBlank()) {
@@ -990,7 +993,7 @@ object ImageViewerDialog {
 
         binding.btnViewerPanelSave.setOnClickListener {
             val mode = activePanelMode ?: return@setOnClickListener
-            val trimmed = binding.etViewerPanelText.text?.toString()?.trim().orEmpty()
+            val trimmed = panelEditorController.exportMarkup().trim()
             when (mode) {
                 NotePanelMode.DOUBT -> {
                     if (!repository.updateScreenshotDoubtNote(currentItem.id, trimmed) && repository.lastWriteError != null) {
@@ -1118,6 +1121,7 @@ object ImageViewerDialog {
                 MotionTokens.cancelAllSprings(view)
             }
             binding.rvViewerPager.adapter = null
+            panelEditorController.detach()
             bitmapCache.evictAll()
             binding.cropOverlayView.visibility = View.GONE
         }

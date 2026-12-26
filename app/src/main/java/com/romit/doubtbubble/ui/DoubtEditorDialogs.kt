@@ -40,8 +40,11 @@ object DoubtEditorDialogs {
         dialogBinding.tilEditContent.hint = "Doubt details"
         dialogBinding.chipGroupEditCategory.check(R.id.chipEditCatNote)
         val activeTags = mutableListOf<String>()
-        wireSolutionToggle(dialogBinding, initialSolution = "")
-        wireSymbolsStrip(dialogBinding)
+        val palette = AppThemeManager.palette(activity)
+        val contentEditor = RichTextEditorController.attach(dialogBinding.etEditContent, palette.isDark)
+        val solutionEditor = RichTextEditorController.attach(dialogBinding.etEditSolution, palette.isDark)
+        wireSolutionToggle(dialogBinding, initialSolution = "", solutionEditor = solutionEditor)
+        wireSymbolsStrip(dialogBinding, contentEditor, solutionEditor)
         wireSectionAndQNumberBar(dialogBinding)
         wireTagEditor(
             context = activity,
@@ -52,7 +55,6 @@ object DoubtEditorDialogs {
             activeTags = activeTags
         )
 
-        val palette = AppThemeManager.palette(activity)
         val chipBg = AppThemeManager.chipBgStateList(palette.primaryContainer, palette.chipBg)
         val chipText = AppThemeManager.chipTextStateList(palette.onPrimaryContainer, palette.textSecondary)
         for (i in 0 until dialogBinding.chipGroupEditCategory.childCount) {
@@ -79,6 +81,10 @@ object DoubtEditorDialogs {
             .create()
 
         dialog.setCanceledOnTouchOutside(false)
+        dialog.setOnDismissListener {
+            contentEditor.detach()
+            solutionEditor.detach()
+        }
 
         dialog.window?.setSoftInputMode(
             WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
@@ -88,8 +94,8 @@ object DoubtEditorDialogs {
             AppThemeManager.styleAlertDialog(dialog, palette)
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val title = dialogBinding.etEditTitle.text?.toString()?.trim().orEmpty()
-                val content = dialogBinding.etEditContent.text?.toString()?.trim().orEmpty()
-                val solutionText = dialogBinding.etEditSolution.text?.toString()?.trim().orEmpty()
+                val content = contentEditor.exportMarkup().trim()
+                val solutionText = solutionEditor.exportMarkup().trim()
                 if (title.isEmpty() && content.isEmpty() && solutionText.isEmpty()) {
                     dialogBinding.tilEditContent.error = "Enter a title or note first"
                     Toast.makeText(activity, "Enter a title or note first", Toast.LENGTH_SHORT).show()
@@ -325,11 +331,14 @@ object DoubtEditorDialogs {
         onShare: (DoubtItem) -> Unit
     ) {
         val dialogBinding = DialogEditDoubtBinding.inflate(activity.layoutInflater)
+        val palette = AppThemeManager.palette(activity)
         val initialTitle = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
         dialogBinding.etEditTitle.setText(initialTitle)
-        dialogBinding.etEditContent.setText(item.content)
-        wireSolutionToggle(dialogBinding, initialSolution = item.solutionText)
-        wireSymbolsStrip(dialogBinding)
+        val contentEditor = RichTextEditorController.attach(dialogBinding.etEditContent, palette.isDark)
+        val solutionEditor = RichTextEditorController.attach(dialogBinding.etEditSolution, palette.isDark)
+        contentEditor.loadMarkup(item.content)
+        wireSolutionToggle(dialogBinding, initialSolution = item.solutionText, solutionEditor = solutionEditor)
+        wireSymbolsStrip(dialogBinding, contentEditor, solutionEditor)
         dialogBinding.switchEditResolved.isChecked = item.isEffectivelySolved
 
         val initialCatChip = when (item.category) {
@@ -419,7 +428,6 @@ object DoubtEditorDialogs {
             "View / Edit"
         }
 
-        val palette = AppThemeManager.palette(activity)
         val chipBg = AppThemeManager.chipBgStateList(palette.primaryContainer, palette.chipBg)
         val chipText = AppThemeManager.chipTextStateList(palette.onPrimaryContainer, palette.textSecondary)
         for (i in 0 until dialogBinding.chipGroupEditCategory.childCount) {
@@ -454,8 +462,8 @@ object DoubtEditorDialogs {
                     newCategory,
                     forceAppendForCapture = preserveCategorySuffix
                 )
-                val newContent = dialogBinding.etEditContent.text?.toString()?.trim().orEmpty()
-                val newSolutionText = dialogBinding.etEditSolution.text?.toString()?.trim().orEmpty()
+                val newContent = contentEditor.exportMarkup().trim()
+                val newSolutionText = solutionEditor.exportMarkup().trim()
                 val newSubject = when (dialogBinding.chipGroupEditSubject.checkedChipId) {
                     R.id.chipEditMath -> "Math"
                     R.id.chipEditScience -> "Science"
@@ -510,6 +518,8 @@ object DoubtEditorDialogs {
 
         dialog.setOnDismissListener {
             dialogDismissed = true
+            contentEditor.detach()
+            solutionEditor.detach()
             dialogBinding.ivEditThumbnail.tag = null
             dialogBinding.ivEditThumbnail.setImageDrawable(null)
             val bm = dialogBitmap
@@ -566,7 +576,17 @@ object DoubtEditorDialogs {
         )
     }
 
-    private fun wireSymbolsStrip(dialogBinding: DialogEditDoubtBinding) {
+    private fun wireSymbolsStrip(
+        dialogBinding: DialogEditDoubtBinding,
+        contentEditor: RichTextEditorController,
+        solutionEditor: RichTextEditorController
+    ) {
+        val syncListener: (com.romit.doubtbubble.model.RichTextDocument.ActiveStyle) -> Unit = {
+            dialogBinding.symbolsStripEdit.refreshActiveStates()
+        }
+        contentEditor.setActiveStyleListener(syncListener)
+        solutionEditor.setActiveStyleListener(syncListener)
+
         dialogBinding.symbolsStripEdit.setTargetProvider {
             when {
                 dialogBinding.etEditSolution.hasFocus() -> dialogBinding.etEditSolution
@@ -576,14 +596,21 @@ object DoubtEditorDialogs {
                 else -> dialogBinding.etEditContent
             }
         }
+        dialogBinding.etEditContent.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus) dialogBinding.symbolsStripEdit.refreshActiveStates()
+        }
+        dialogBinding.etEditSolution.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus) dialogBinding.symbolsStripEdit.refreshActiveStates()
+        }
     }
 
     private fun wireSolutionToggle(
         dialogBinding: DialogEditDoubtBinding,
-        initialSolution: String
+        initialSolution: String,
+        solutionEditor: RichTextEditorController
     ) {
         val cleanInitial = initialSolution.trim()
-        dialogBinding.etEditSolution.setText(cleanInitial)
+        solutionEditor.loadMarkup(cleanInitial)
         var isExpanded = cleanInitial.isNotEmpty()
 
         val updateBadge: (String) -> Unit = { text ->

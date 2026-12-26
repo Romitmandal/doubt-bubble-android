@@ -198,6 +198,98 @@ object RichTextMarkup {
     fun stripFormatting(raw: CharSequence?): String = parse(raw).plainText
 
     /**
+     * Serializes visible [plainText] and [spans] into minimal, canonical, properly nested markup.
+     * - Plain text with no spans is returned completely unchanged.
+     * - Adjacent identical spans are merged.
+     * - Empty or out-of-bounds spans are discarded.
+     * - Nesting order is strictly `[color]` -> `**` -> `__` (innermost), guaranteeing lossless round-trip.
+     */
+    fun serialize(plainText: String, spans: List<SpanRange>): String {
+        if (plainText.isEmpty() || spans.isEmpty()) return plainText
+        val len = plainText.length
+        val validSpans = spans.mapNotNull { span ->
+            val s = span.start.coerceIn(0, len)
+            val e = span.end.coerceIn(s, len)
+            if (e > s) SpanRange(s, e, span.style) else null
+        }
+        if (validSpans.isEmpty()) return plainText
+
+        val breakpoints = sortedSetOf(0, len)
+        for (s in validSpans) {
+            breakpoints.add(s.start)
+            breakpoints.add(s.end)
+        }
+        val coords = breakpoints.toList()
+
+        val sb = StringBuilder(plainText.length + validSpans.size * 12)
+        var openColor: ColorName? = null
+        var openBold = false
+        var openUnderline = false
+
+        for (i in 0 until coords.lastIndex) {
+            val segStart = coords[i]
+            val segEnd = coords[i + 1]
+            if (segEnd <= segStart) continue
+
+            var segColor: ColorName? = null
+            var segBold = false
+            var segUnderline = false
+            for (span in validSpans) {
+                if (span.start <= segStart && span.end >= segEnd) {
+                    when (val st = span.style) {
+                        Style.Bold -> segBold = true
+                        Style.Underline -> segUnderline = true
+                        is Style.Color -> segColor = st.name
+                    }
+                }
+            }
+
+            // Close only down to the outermost layer that changed (LIFO order).
+            val colorChanged = segColor != openColor
+            val boldChanged = segBold != openBold
+            val underlineChanged = segUnderline != openUnderline
+
+            if (colorChanged || boldChanged || underlineChanged) {
+                if (openUnderline) {
+                    sb.append("__")
+                    openUnderline = false
+                }
+                if (colorChanged || boldChanged) {
+                    if (openBold) {
+                        sb.append("**")
+                        openBold = false
+                    }
+                }
+                if (colorChanged && openColor != null) {
+                    sb.append("[/").append(openColor.tagName).append(']')
+                    openColor = null
+                }
+
+                // Reopen active layers strictly in canonical outer-to-inner order.
+                if (segColor != null && openColor == null) {
+                    sb.append('[').append(segColor.tagName).append(']')
+                    openColor = segColor
+                }
+                if (segBold && !openBold) {
+                    sb.append("**")
+                    openBold = true
+                }
+                if (segUnderline && !openUnderline) {
+                    sb.append("__")
+                    openUnderline = true
+                }
+            }
+
+            sb.append(plainText, segStart, segEnd)
+        }
+
+        if (openUnderline) sb.append("__")
+        if (openBold) sb.append("**")
+        if (openColor != null) sb.append("[/").append(openColor.tagName).append(']')
+        return sb.toString()
+    }
+
+    /**
      * Applies, toggles, or replaces inline formatting tokens cleanly around the selection or cursor.
      *
      * Fixes duplicate/stacked color markup (e.g. `[blue][green][green][red]...`):
