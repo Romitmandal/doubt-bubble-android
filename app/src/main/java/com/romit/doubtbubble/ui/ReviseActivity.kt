@@ -700,12 +700,18 @@ class ReviseActivity : AppCompatActivity() {
         val trimmed = binding.etReviseDrawerInput.text?.toString()?.trim().orEmpty()
         val updated = when (mode) {
             DrawerMode.DOUBT_NOTE -> {
-                repository.updateScreenshotDoubtNote(current.id, trimmed)
+                if (!repository.updateScreenshotDoubtNote(current.id, trimmed) && repository.lastWriteError != null) {
+                    Toast.makeText(this, repository.lastWriteError ?: "Could not save doubt note", Toast.LENGTH_LONG).show()
+                    return
+                }
                 Toast.makeText(this, "Doubt note saved", Toast.LENGTH_SHORT).show()
                 current.copy(content = trimmed)
             }
             DrawerMode.SOLUTION -> {
-                repository.updateSolutionText(current.id, trimmed)
+                if (!repository.updateSolutionText(current.id, trimmed) && repository.lastWriteError != null) {
+                    Toast.makeText(this, repository.lastWriteError ?: "Could not save solution", Toast.LENGTH_LONG).show()
+                    return
+                }
                 Toast.makeText(this, "Solution saved", Toast.LENGTH_SHORT).show()
                 current.copy(solutionText = trimmed)
             }
@@ -816,8 +822,16 @@ class ReviseActivity : AppCompatActivity() {
     }
 
     private fun handleGotIt() {
-        val current = queue.removeFirstOrNull() ?: return
-        repository.setSolved(current.id, true)
+        val current = queue.firstOrNull() ?: return
+        if (!repository.setSolved(current.id, true)) {
+            Toast.makeText(
+                this,
+                repository.lastWriteError ?: "Could not mark item solved",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        queue.removeFirstOrNull()
         masteredCount = (masteredCount + 1).coerceAtMost(totalUniqueCount)
         binding.confettiRevise.burstFromView(binding.layoutReviseDeck, count = 22)
         if (queue.isNotEmpty()) {

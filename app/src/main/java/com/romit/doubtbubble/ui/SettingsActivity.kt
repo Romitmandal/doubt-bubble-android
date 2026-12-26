@@ -835,6 +835,11 @@ class SettingsActivity : AppCompatActivity() {
                                 " (${outcome.skippedDuplicates} duplicate(s) skipped)"
                             } else {
                                 ""
+                            } +
+                            if (outcome.missingImagesCount > 0) {
+                                " • ${outcome.missingImagesCount} missing image(s) not found on device"
+                            } else {
+                                ""
                             }
                         Toast.makeText(this, summary, Toast.LENGTH_LONG).show()
                         updateStorageStatsUi()

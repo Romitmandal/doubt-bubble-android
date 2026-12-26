@@ -32,6 +32,7 @@ import com.romit.doubtbubble.R
 import com.romit.doubtbubble.data.DoubtRepository
 import com.romit.doubtbubble.databinding.DialogImageViewerBinding
 import com.romit.doubtbubble.model.DoubtItem
+import com.romit.doubtbubble.service.OcrHelper
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
@@ -947,11 +948,13 @@ object ImageViewerDialog {
                         binding.actionViewerEditCrop.alpha = if (isDockExpanded) 1f else 0f
                         if (rotated != null && writableFile != null) {
                             val newPath = writableFile.absolutePath
-                            val updatedItem = pageItems[targetIndex].copy(imagePath = newPath)
+                            val updatedItem = pageItems[targetIndex].copy(imagePath = newPath, ocrText = "")
                             pageItems[targetIndex] = updatedItem
                             if (currentIndex == targetIndex) {
                                 currentItem = updatedItem
                             }
+                            repository.updateOcrText(updatedItem.id, "")
+                            OcrHelper.scanItemAsync(context, updatedItem.id, newPath)
                             evictCacheForPath(newPath)
                             val newKey = cacheKeyForFile(writableFile)
                             bitmapCache.put(newKey, rotated)
@@ -990,12 +993,18 @@ object ImageViewerDialog {
             val trimmed = binding.etViewerPanelText.text?.toString()?.trim().orEmpty()
             when (mode) {
                 NotePanelMode.DOUBT -> {
-                    repository.updateScreenshotDoubtNote(currentItem.id, trimmed)
+                    if (!repository.updateScreenshotDoubtNote(currentItem.id, trimmed) && repository.lastWriteError != null) {
+                        Toast.makeText(context, repository.lastWriteError ?: "Could not save doubt note", Toast.LENGTH_LONG).show()
+                        return@setOnClickListener
+                    }
                     currentItem = currentItem.copy(content = trimmed)
                     Toast.makeText(context, "Doubt note saved", Toast.LENGTH_SHORT).show()
                 }
                 NotePanelMode.SOLUTION -> {
-                    repository.updateSolutionText(currentItem.id, trimmed)
+                    if (!repository.updateSolutionText(currentItem.id, trimmed) && repository.lastWriteError != null) {
+                        Toast.makeText(context, repository.lastWriteError ?: "Could not save solution", Toast.LENGTH_LONG).show()
+                        return@setOnClickListener
+                    }
                     currentItem = currentItem.copy(solutionText = trimmed)
                     Toast.makeText(context, "Solution saved", Toast.LENGTH_SHORT).show()
                 }
@@ -1050,11 +1059,13 @@ object ImageViewerDialog {
                         binding.btnViewerCropCancel.isEnabled = true
                         if (cropped != null && writableFile != null) {
                             val newPath = writableFile.absolutePath
-                            val updatedItem = pageItems[targetIndex].copy(imagePath = newPath)
+                            val updatedItem = pageItems[targetIndex].copy(imagePath = newPath, ocrText = "")
                             pageItems[targetIndex] = updatedItem
                             if (currentIndex == targetIndex) {
                                 currentItem = updatedItem
                             }
+                            repository.updateOcrText(updatedItem.id, "")
+                            OcrHelper.scanItemAsync(context, updatedItem.id, newPath)
                             evictCacheForPath(newPath)
                             val newKey = cacheKeyForFile(writableFile)
                             bitmapCache.put(newKey, cropped)

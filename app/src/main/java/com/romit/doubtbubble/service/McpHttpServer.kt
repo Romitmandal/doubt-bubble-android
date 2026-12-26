@@ -418,6 +418,15 @@ class McpHttpServer(
             return errorResponse(401, "Unauthorized", "Missing or invalid bearer token")
         }
 
+        // Fail closed on mutating API requests when either repository is read-only.
+        if (method != "GET" && (doubtRepo.isReadOnly || vaultRepo.isReadOnly)) {
+            return errorResponse(
+                503,
+                "Service Unavailable",
+                "Storage is read-only due to a previous data load error"
+            )
+        }
+
         val segments = path.split('/').filter { it.isNotEmpty() }
 
         // /api/folders

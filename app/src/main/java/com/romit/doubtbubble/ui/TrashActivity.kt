@@ -63,6 +63,8 @@ class TrashActivity : AppCompatActivity() {
                 if (restored != null) {
                     val label = restored.shortCode.ifBlank { restored.title }
                     Toast.makeText(this, "Restored $label", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, repository.lastWriteError ?: "Could not restore item", Toast.LENGTH_LONG).show()
                 }
             },
             onDeleteForeverClick = { item ->
@@ -174,8 +176,11 @@ class TrashActivity : AppCompatActivity() {
                 .setTitle("Delete permanently?")
                 .setMessage("\"$label\" will be removed forever. Shared screenshots used by other doubts are kept safe.")
                 .setPositiveButton("Delete Forever") { _, _ ->
-                    repository.deleteDoubt(item.id)
-                    Toast.makeText(this, "Deleted permanently", Toast.LENGTH_SHORT).show()
+                    if (repository.deleteDoubt(item.id)) {
+                        Toast.makeText(this, "Deleted permanently", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, repository.lastWriteError ?: "Could not delete item", Toast.LENGTH_LONG).show()
+                    }
                 }
                 .setNegativeButton("Cancel", null),
             activePalette
@@ -192,7 +197,11 @@ class TrashActivity : AppCompatActivity() {
                 .setMessage("All items in Trash will return to their original folders and sessions.")
                 .setPositiveButton("Restore All") { _, _ ->
                     val restored = repository.restoreAllTrashed()
-                    Toast.makeText(this, "Restored $restored $word", Toast.LENGTH_SHORT).show()
+                    if (restored > 0) {
+                        Toast.makeText(this, "Restored $restored $word", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, repository.lastWriteError ?: "Could not restore items", Toast.LENGTH_LONG).show()
+                    }
                 }
                 .setNegativeButton("Cancel", null),
             activePalette
@@ -209,7 +218,11 @@ class TrashActivity : AppCompatActivity() {
                 .setMessage("This permanently deletes all items in Trash. Screenshots still used by active doubts will not be deleted.")
                 .setPositiveButton("Empty Trash") { _, _ ->
                     val removed = repository.emptyTrash()
-                    Toast.makeText(this, "Permanently deleted $removed $word", Toast.LENGTH_SHORT).show()
+                    if (removed > 0) {
+                        Toast.makeText(this, "Permanently deleted $removed $word", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, repository.lastWriteError ?: "Could not empty Trash", Toast.LENGTH_LONG).show()
+                    }
                 }
                 .setNegativeButton("Cancel", null),
             activePalette

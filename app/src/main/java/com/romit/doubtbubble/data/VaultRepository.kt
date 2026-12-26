@@ -31,7 +31,22 @@ class VaultRepository private constructor(context: Context) {
         private set
 
     @Volatile
+    var lastLoadWarning: String? = null
+        private set
+
+    @Volatile
+    var lastWriteError: String? = null
+        private set
+
+    @Volatile
     private var loadFailedOnExistingData = false
+
+    val isReadOnly: Boolean
+        get() = loadFailedOnExistingData
+
+    internal fun storageFileRef(): File = storageFile
+
+    internal fun baseDirRef(): File = appContext.filesDir
 
     init {
         loadFromDisk()
@@ -248,6 +263,9 @@ class VaultRepository private constructor(context: Context) {
             ?: SUBJECT_COLORS.first()
         val created: VaultSubject
         synchronized(lock) {
+            if (loadFailedOnExistingData) {
+                throw IllegalStateException(lastLoadError ?: "Vault storage is read-only")
+            }
             val nextOrder = (subjects.maxOfOrNull { it.sortOrder } ?: -1) + 1
             created = VaultSubject(
                 id = UUID.randomUUID().toString(),
@@ -256,8 +274,12 @@ class VaultRepository private constructor(context: Context) {
                 sortOrder = nextOrder,
                 createdAtMillis = System.currentTimeMillis()
             )
+            val prevSize = subjects.size
             subjects.add(created)
-            saveToDiskLocked()
+            if (!saveToDiskLocked()) {
+                subjects.subList(prevSize, subjects.size).clear()
+                throw IllegalStateException(lastWriteError ?: "Could not save Vault subject")
+            }
         }
         notifyListeners()
         return created
@@ -268,6 +290,7 @@ class VaultRepository private constructor(context: Context) {
         if (cleanName.isEmpty()) return false
         var changed = false
         synchronized(lock) {
+            if (loadFailedOnExistingData) return false
             val idx = subjects.indexOfFirst { it.id == id }
             if (idx >= 0) {
                 val cur = subjects[idx]
@@ -275,8 +298,11 @@ class VaultRepository private constructor(context: Context) {
                 val next = cur.copy(name = cleanName, colorHex = nextColor)
                 if (next != cur) {
                     subjects[idx] = next
-                    saveToDiskLocked()
-                    changed = true
+                    if (saveToDiskLocked()) {
+                        changed = true
+                    } else {
+                        subjects[idx] = cur
+                    }
                 }
             }
         }
@@ -292,6 +318,9 @@ class VaultRepository private constructor(context: Context) {
         val removedChapterIds = mutableListOf<String>()
         var changed = false
         synchronized(lock) {
+            if (loadFailedOnExistingData) return emptyList()
+            val prevSubjects = subjects.toList()
+            val prevChapters = chapters.toList()
             val subIter = subjects.iterator()
             while (subIter.hasNext()) {
                 if (subIter.next().id == id) {
@@ -308,8 +337,12 @@ class VaultRepository private constructor(context: Context) {
                     changed = true
                 }
             }
-            if (changed) {
-                saveToDiskLocked()
+            if (changed && !saveToDiskLocked()) {
+                subjects.clear()
+                subjects.addAll(prevSubjects)
+                chapters.clear()
+                chapters.addAll(prevChapters)
+                return emptyList()
             }
         }
         if (lastUsedSubjectId == id) {
@@ -328,6 +361,9 @@ class VaultRepository private constructor(context: Context) {
         val cleanName = sanitizeName(name).ifBlank { "Folder" }
         val created: VaultChapter
         synchronized(lock) {
+            if (loadFailedOnExistingData) {
+                throw IllegalStateException(lastLoadError ?: "Vault storage is read-only")
+            }
             val validParent = parentChapterId?.takeIf { it.isNotBlank() }?.let { pid ->
                 chapters.firstOrNull { it.id == pid && it.subjectId == subjectId }?.id
             }
@@ -342,8 +378,12 @@ class VaultRepository private constructor(context: Context) {
                 createdAtMillis = System.currentTimeMillis(),
                 parentChapterId = validParent
             )
+            val prevSize = chapters.size
             chapters.add(created)
-            saveToDiskLocked()
+            if (!saveToDiskLocked()) {
+                chapters.subList(prevSize, chapters.size).clear()
+                throw IllegalStateException(lastWriteError ?: "Could not save Vault folder")
+            }
         }
         notifyListeners()
         return created
@@ -354,13 +394,17 @@ class VaultRepository private constructor(context: Context) {
         if (cleanName.isEmpty()) return false
         var changed = false
         synchronized(lock) {
+            if (loadFailedOnExistingData) return false
             val idx = chapters.indexOfFirst { it.id == id }
             if (idx >= 0) {
                 val cur = chapters[idx]
                 if (cur.name != cleanName) {
                     chapters[idx] = cur.copy(name = cleanName)
-                    saveToDiskLocked()
-                    changed = true
+                    if (saveToDiskLocked()) {
+                        changed = true
+                    } else {
+                        chapters[idx] = cur
+                    }
                 }
             }
         }
@@ -392,6 +436,10 @@ class VaultRepository private constructor(context: Context) {
         var changed = false
 
         synchronized(lock) {
+            if (loadFailedOnExistingData) {
+                return ChapterUpdateResult.InvalidRequest(lastLoadError ?: "Vault storage is read-only")
+            }
+            val prevChapters = chapters.toList()
             val idx = chapters.indexOfFirst { it.id == id }
             if (idx < 0) return ChapterUpdateResult.NotFound
             val cur = chapters[idx]
@@ -475,8 +523,10 @@ class VaultRepository private constructor(context: Context) {
                     }
                 }
             }
-            if (changed) {
-                saveToDiskLocked()
+            if (changed && !saveToDiskLocked()) {
+                chapters.clear()
+                chapters.addAll(prevChapters)
+                return ChapterUpdateResult.InvalidRequest(lastWriteError ?: "Could not save Vault folder")
             }
             updated = next
         }
@@ -493,6 +543,8 @@ class VaultRepository private constructor(context: Context) {
         val removedIds: List<String>
         var changed = false
         synchronized(lock) {
+            if (loadFailedOnExistingData) return emptyList()
+            val prevChapters = chapters.toList()
             val root = chapters.firstOrNull { it.id == id } ?: return emptyList()
             val toRemove = mutableSetOf<String>()
             val queue = ArrayDeque<String>()
@@ -516,8 +568,10 @@ class VaultRepository private constructor(context: Context) {
                     changed = true
                 }
             }
-            if (changed) {
-                saveToDiskLocked()
+            if (changed && !saveToDiskLocked()) {
+                chapters.clear()
+                chapters.addAll(prevChapters)
+                return emptyList()
             }
             removedIds = toRemove.toList()
         }
@@ -563,16 +617,29 @@ class VaultRepository private constructor(context: Context) {
         }
     }
 
-    fun importFromJsonObject(root: JSONObject?): VaultImportResult {
-        if (root == null) return VaultImportResult(0, 0)
+    internal data class StagedVaultImport(
+        val nextSubjects: List<VaultSubject>,
+        val nextChapters: List<VaultChapter>,
+        val importedSubjects: Int,
+        val importedChapters: Int,
+        val changed: Boolean
+    )
+
+    internal fun stageImportLocked(
+        root: JSONObject?,
+        referencedFolders: List<Triple<String, String?, String>> = emptyList()
+    ): StagedVaultImport {
+        val nextSubjects = subjects.toMutableList()
+        val nextChapters = chapters.toMutableList()
         var addedSubjects = 0
         var addedChapters = 0
-        synchronized(lock) {
-            val existingSubIds = subjects.map { it.id }.toMutableSet()
-            val existingChIds = chapters.map { it.id }.toMutableSet()
+
+        if (root != null) {
+            val existingSubIds = nextSubjects.map { it.id }.toMutableSet()
+            val existingChIds = nextChapters.map { it.id }.toMutableSet()
 
             val subArr = root.optJSONArray("subjects") ?: JSONArray()
-            var nextSubOrder = (subjects.maxOfOrNull { it.sortOrder } ?: -1) + 1
+            var nextSubOrder = (nextSubjects.maxOfOrNull { it.sortOrder } ?: -1) + 1
             for (i in 0 until subArr.length()) {
                 val obj = subArr.optJSONObject(i) ?: continue
                 val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
@@ -581,7 +648,7 @@ class VaultRepository private constructor(context: Context) {
                 val color = obj.optString("colorHex", SUBJECT_COLORS.first())
                     .takeIf { it.startsWith("#") && (it.length == 7 || it.length == 9) }
                     ?: SUBJECT_COLORS.first()
-                subjects.add(
+                nextSubjects.add(
                     VaultSubject(
                         id = id,
                         name = name,
@@ -595,7 +662,7 @@ class VaultRepository private constructor(context: Context) {
 
             val chArr = root.optJSONArray("chapters") ?: JSONArray()
             val maxOrderByParentKey = mutableMapOf<String, Int>()
-            for (ch in chapters) {
+            for (ch in nextChapters) {
                 val key = "${ch.subjectId}::${ch.parentChapterId.orEmpty()}"
                 val cur = maxOrderByParentKey[key] ?: -1
                 if (ch.sortOrder > cur) maxOrderByParentKey[key] = ch.sortOrder
@@ -616,7 +683,7 @@ class VaultRepository private constructor(context: Context) {
                 val key = "$subjectId::${rawParent.orEmpty()}"
                 val nextOrder = (maxOrderByParentKey[key] ?: -1) + 1
                 maxOrderByParentKey[key] = nextOrder
-                chapters.add(
+                nextChapters.add(
                     VaultChapter(
                         id = id,
                         subjectId = subjectId,
@@ -630,20 +697,99 @@ class VaultRepository private constructor(context: Context) {
                 addedChapters++
             }
 
-            // Repair any missing, cross-subject, or cyclic parentChapterId pointers on imported folders.
             if (importedChapterIds.isNotEmpty()) {
                 val importedSet = importedChapterIds.toSet()
-                for (i in chapters.indices) {
-                    val ch = chapters[i]
+                for (i in nextChapters.indices) {
+                    val ch = nextChapters[i]
                     if (ch.id !in importedSet || ch.parentChapterId.isNullOrBlank()) continue
-                    if (effectiveParentIdLocked(ch) == null) {
-                        chapters[i] = ch.copy(parentChapterId = null)
+                    if (effectiveParentIdIn(ch, nextChapters) == null) {
+                        nextChapters[i] = ch.copy(parentChapterId = null)
                     }
                 }
             }
+        }
 
-            if (addedSubjects > 0 || addedChapters > 0) {
-                saveToDiskLocked()
+        for ((subjectId, chapterId, subjectNameHint) in referencedFolders) {
+            if (subjectId.isBlank()) continue
+            if (nextSubjects.none { it.id == subjectId }) {
+                val nextOrder = (nextSubjects.maxOfOrNull { it.sortOrder } ?: -1) + 1
+                val name = sanitizeName(subjectNameHint).ifBlank { "Restored Subject" }
+                nextSubjects.add(
+                    VaultSubject(
+                        id = subjectId,
+                        name = name,
+                        colorHex = SUBJECT_COLORS[nextOrder % SUBJECT_COLORS.size],
+                        sortOrder = nextOrder,
+                        createdAtMillis = System.currentTimeMillis()
+                    )
+                )
+                addedSubjects++
+            }
+            val targetChapterId = chapterId?.takeIf { it.isNotBlank() }
+            if (targetChapterId != null && nextChapters.none { it.id == targetChapterId }) {
+                val nextOrder = (nextChapters
+                    .filter { it.subjectId == subjectId && effectiveParentIdIn(it, nextChapters) == null }
+                    .maxOfOrNull { it.sortOrder } ?: -1) + 1
+                nextChapters.add(
+                    VaultChapter(
+                        id = targetChapterId,
+                        subjectId = subjectId,
+                        name = "Restored Folder",
+                        sortOrder = nextOrder,
+                        createdAtMillis = System.currentTimeMillis(),
+                        parentChapterId = null
+                    )
+                )
+                addedChapters++
+            }
+        }
+
+        return StagedVaultImport(
+            nextSubjects = nextSubjects,
+            nextChapters = nextChapters,
+            importedSubjects = addedSubjects,
+            importedChapters = addedChapters,
+            changed = addedSubjects > 0 || addedChapters > 0
+        )
+    }
+
+    internal fun serializeState(subs: List<VaultSubject>, chs: List<VaultChapter>): String {
+        return buildJsonObject(subs, chs).toString()
+    }
+
+    internal fun applyStagedImportLocked(staged: StagedVaultImport) {
+        if (!staged.changed) return
+        subjects.clear()
+        subjects.addAll(staged.nextSubjects)
+        chapters.clear()
+        chapters.addAll(staged.nextChapters)
+        lastWriteError = null
+    }
+
+    internal fun notifyListenersExternal() {
+        notifyListeners()
+    }
+
+    fun importFromJsonObject(root: JSONObject?): VaultImportResult {
+        if (root == null) return VaultImportResult(0, 0)
+        var addedSubjects = 0
+        var addedChapters = 0
+        synchronized(lock) {
+            if (loadFailedOnExistingData) return VaultImportResult(0, 0)
+            val staged = stageImportLocked(root)
+            if (staged.changed) {
+                val prevSubjects = subjects.toList()
+                val prevChapters = chapters.toList()
+                applyStagedImportLocked(staged)
+                if (!saveToDiskLocked()) {
+                    subjects.clear()
+                    subjects.addAll(prevSubjects)
+                    chapters.clear()
+                    chapters.addAll(prevChapters)
+                    return VaultImportResult(0, 0)
+                }
+                addedSubjects = staged.importedSubjects
+                addedChapters = staged.importedChapters
             }
         }
         if (addedSubjects > 0 || addedChapters > 0) {
@@ -665,39 +811,24 @@ class VaultRepository private constructor(context: Context) {
         var addedSub = 0
         var addedCh = 0
         synchronized(lock) {
-            if (subjects.none { it.id == subjectId }) {
-                val nextOrder = (subjects.maxOfOrNull { it.sortOrder } ?: -1) + 1
-                val name = sanitizeName(subjectNameHint).ifBlank { "Restored Subject" }
-                subjects.add(
-                    VaultSubject(
-                        id = subjectId,
-                        name = name,
-                        colorHex = SUBJECT_COLORS[nextOrder % SUBJECT_COLORS.size],
-                        sortOrder = nextOrder,
-                        createdAtMillis = System.currentTimeMillis()
-                    )
-                )
-                addedSub = 1
-            }
-            val targetChapterId = chapterId?.takeIf { it.isNotBlank() }
-            if (targetChapterId != null && chapters.none { it.id == targetChapterId }) {
-                val nextOrder = (chapters
-                    .filter { it.subjectId == subjectId && effectiveParentIdLocked(it) == null }
-                    .maxOfOrNull { it.sortOrder } ?: -1) + 1
-                chapters.add(
-                    VaultChapter(
-                        id = targetChapterId,
-                        subjectId = subjectId,
-                        name = "Restored Folder",
-                        sortOrder = nextOrder,
-                        createdAtMillis = System.currentTimeMillis(),
-                        parentChapterId = null
-                    )
-                )
-                addedCh = 1
-            }
-            if (addedSub > 0 || addedCh > 0) {
-                saveToDiskLocked()
+            if (loadFailedOnExistingData) return 0 to 0
+            val staged = stageImportLocked(
+                root = null,
+                referencedFolders = listOf(Triple(subjectId, chapterId, subjectNameHint))
+            )
+            if (staged.changed) {
+                val prevSubjects = subjects.toList()
+                val prevChapters = chapters.toList()
+                applyStagedImportLocked(staged)
+                if (!saveToDiskLocked()) {
+                    subjects.clear()
+                    subjects.addAll(prevSubjects)
+                    chapters.clear()
+                    chapters.addAll(prevChapters)
+                    return 0 to 0
+                }
+                addedSub = staged.importedSubjects
+                addedCh = staged.importedChapters
             }
         }
         if (addedSub > 0 || addedCh > 0) {
@@ -711,49 +842,39 @@ class VaultRepository private constructor(context: Context) {
             subjects.clear()
             chapters.clear()
             lastLoadError = null
+            lastLoadWarning = null
+            lastWriteError = null
             loadFailedOnExistingData = false
+            val recovery = AtomicJsonStore.BackupTransaction.recoverIfNeeded(appContext.filesDir)
+            if (recovery.uncertain) {
+                lastLoadError = recovery.warning ?: "Incomplete backup recovery — Vault opened read-only"
+                lastLoadWarning = lastLoadError
+                loadFailedOnExistingData = true
+                Log.e(TAG, lastLoadError!!)
+                return
+            }
+            if (!recovery.warning.isNullOrBlank()) {
+                lastLoadWarning = recovery.warning
+                Log.w(TAG, recovery.warning)
+            }
             if (!storageFile.exists()) return
             try {
                 val raw = storageFile.readText()
                 if (raw.isBlank()) return
-                val root = JSONObject(raw)
-                val subArr = root.optJSONArray("subjects") ?: JSONArray()
-                for (i in 0 until subArr.length()) {
-                    val obj = subArr.optJSONObject(i) ?: continue
-                    val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
-                    val name = obj.optString("name").takeIf { it.isNotBlank() } ?: continue
-                    subjects.add(
-                        VaultSubject(
-                            id = id,
-                            name = name,
-                            colorHex = obj.optString("colorHex", SUBJECT_COLORS.first())
-                                .takeIf { it.startsWith("#") } ?: SUBJECT_COLORS.first(),
-                            sortOrder = obj.optInt("sortOrder", i),
-                            createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis())
-                        )
-                    )
-                }
-                val chArr = root.optJSONArray("chapters") ?: JSONArray()
-                for (i in 0 until chArr.length()) {
-                    val obj = chArr.optJSONObject(i) ?: continue
-                    val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
-                    val subjectId = obj.optString("subjectId").takeIf { it.isNotBlank() } ?: continue
-                    val name = obj.optString("name").takeIf { it.isNotBlank() } ?: continue
-                    val parentChapterId = if (obj.has("parentChapterId") && !obj.isNull("parentChapterId")) {
-                        obj.optString("parentChapterId").takeIf { it.isNotBlank() && it != id }
-                    } else {
-                        null
+                val parsed = parseVaultJson(raw, SUBJECT_COLORS.first())
+                subjects.addAll(parsed.subjects)
+                chapters.addAll(parsed.chapters)
+                if (parsed.skippedEntries > 0) {
+                    val bak = AtomicJsonStore.preserveCorruptBackup(storageFile)
+                    val outcome = resolveSkippedEntriesOutcome(parsed.skippedEntries, bak)
+                    if (outcome.readOnly) {
+                        loadFailedOnExistingData = true
+                        lastLoadError = outcome.loadError
                     }
-                    chapters.add(
-                        VaultChapter(
-                            id = id,
-                            subjectId = subjectId,
-                            name = name,
-                            sortOrder = obj.optInt("sortOrder", i),
-                            createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis()),
-                            parentChapterId = parentChapterId
-                        )
-                    )
+                    lastLoadWarning = outcome.loadWarning
+                    if (lastLoadWarning != null) {
+                        Log.w(TAG, lastLoadWarning!!)
+                    }
                 }
             } catch (e: Exception) {
                 lastLoadError = e.message ?: "Could not read vault_folders.json"
@@ -767,10 +888,13 @@ class VaultRepository private constructor(context: Context) {
      * Resolves a chapter's parentChapterId safely while guarding against missing parents,
      * cross-subject references, self-references, and cycles.
      */
-    private fun effectiveParentIdLocked(chapter: VaultChapter): String? {
+    private fun effectiveParentIdLocked(chapter: VaultChapter): String? =
+        effectiveParentIdIn(chapter, chapters)
+
+    private fun effectiveParentIdIn(chapter: VaultChapter, allChapters: List<VaultChapter>): String? {
         val rawParent = chapter.parentChapterId?.takeIf { it.isNotBlank() && it != chapter.id }
             ?: return null
-        val byId = chapters.associateBy { it.id }
+        val byId = allChapters.associateBy { it.id }
         val parent = byId[rawParent] ?: return null
         if (parent.subjectId != chapter.subjectId) return null
         // Detect cycles starting from parent back toward chapter.id
@@ -786,9 +910,14 @@ class VaultRepository private constructor(context: Context) {
         return rawParent
     }
 
-    private fun buildJsonObjectLocked(): JSONObject {
+    private fun buildJsonObjectLocked(): JSONObject = buildJsonObject(subjects, chapters)
+
+    private fun buildJsonObject(
+        subjectList: List<VaultSubject>,
+        chapterList: List<VaultChapter>
+    ): JSONObject {
         val subArr = JSONArray()
-        for (s in subjects) {
+        for (s in subjectList) {
             subArr.put(
                 JSONObject().apply {
                     put("id", s.id)
@@ -800,7 +929,7 @@ class VaultRepository private constructor(context: Context) {
             )
         }
         val chArr = JSONArray()
-        for (c in chapters) {
+        for (c in chapterList) {
             chArr.put(
                 JSONObject().apply {
                     put("id", c.id)
@@ -820,23 +949,30 @@ class VaultRepository private constructor(context: Context) {
         }
     }
 
-    private fun saveToDiskLocked() {
+    private fun saveToDiskLocked(): Boolean {
         if (loadFailedOnExistingData) {
+            lastWriteError = lastLoadError ?: "Vault storage is read-only"
             Log.w(TAG, "Skipping write to $STORAGE_FILE_NAME to preserve unreadable existing file")
-            return
+            return false
         }
-        val root = buildJsonObjectLocked()
-        val parent = storageFile.parentFile
-        if (parent != null && !parent.exists()) {
-            parent.mkdirs()
+        val payload = try {
+            buildJsonObjectLocked().toString()
+        } catch (e: Exception) {
+            lastWriteError = e.message ?: "Failed to write $STORAGE_FILE_NAME"
+            Log.e(TAG, "Failed to serialize $STORAGE_FILE_NAME", e)
+            return false
         }
-        val tmpFile = File(parent, "$STORAGE_FILE_NAME.tmp")
-        val payload = root.toString()
-        tmpFile.writeText(payload)
-        if (!tmpFile.renameTo(storageFile)) {
-            storageFile.writeText(payload)
-            tmpFile.delete()
+        val (ok, error) = persistPayloadIfWritable(
+            storageFile = storageFile,
+            readOnly = loadFailedOnExistingData,
+            lastLoadError = lastLoadError,
+            payload = payload
+        )
+        lastWriteError = error
+        if (!ok) {
+            Log.e(TAG, "Failed to save $STORAGE_FILE_NAME: $error")
         }
+        return ok
     }
 
     private fun notifyListeners() {
@@ -870,6 +1006,145 @@ class VaultRepository private constructor(context: Context) {
         fun getInstance(context: Context): VaultRepository {
             return instance ?: synchronized(this) {
                 instance ?: VaultRepository(context.applicationContext).also { instance = it }
+            }
+        }
+
+        internal data class ParsedVaultState(
+            val subjects: List<VaultSubject>,
+            val chapters: List<VaultChapter>,
+            val skippedEntries: Int
+        )
+
+        /**
+         * Parses `vault_folders.json` content strictly with respect to container types:
+         * if `"subjects"` or `"chapters"` is present and non-null but not a JSON array,
+         * throws [IllegalArgumentException] so the repository fails closed and preserves the file.
+         */
+        internal fun parseVaultJson(
+            raw: String,
+            defaultColorHex: String = SUBJECT_COLORS.first()
+        ): ParsedVaultState {
+            val root = JSONObject(raw)
+            var skippedEntries = 0
+            val subArr = when {
+                !root.has("subjects") || root.isNull("subjects") -> JSONArray()
+                else -> root.optJSONArray("subjects")
+                    ?: throw IllegalArgumentException("Malformed \"subjects\" field in vault_folders.json: expected array")
+            }
+            val parsedSubjects = mutableListOf<VaultSubject>()
+            for (i in 0 until subArr.length()) {
+                val obj = subArr.optJSONObject(i)
+                if (obj == null) {
+                    skippedEntries++
+                    continue
+                }
+                val id = obj.optString("id").takeIf { it.isNotBlank() }
+                val name = obj.optString("name").takeIf { it.isNotBlank() }
+                if (id == null || name == null) {
+                    skippedEntries++
+                    continue
+                }
+                parsedSubjects.add(
+                    VaultSubject(
+                        id = id,
+                        name = name,
+                        colorHex = obj.optString("colorHex", defaultColorHex)
+                            .takeIf { it.startsWith("#") } ?: defaultColorHex,
+                        sortOrder = obj.optInt("sortOrder", i),
+                        createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis())
+                    )
+                )
+            }
+            val chArr = when {
+                !root.has("chapters") || root.isNull("chapters") -> JSONArray()
+                else -> root.optJSONArray("chapters")
+                    ?: throw IllegalArgumentException("Malformed \"chapters\" field in vault_folders.json: expected array")
+            }
+            val parsedChapters = mutableListOf<VaultChapter>()
+            for (i in 0 until chArr.length()) {
+                val obj = chArr.optJSONObject(i)
+                if (obj == null) {
+                    skippedEntries++
+                    continue
+                }
+                val id = obj.optString("id").takeIf { it.isNotBlank() }
+                val subjectId = obj.optString("subjectId").takeIf { it.isNotBlank() }
+                val name = obj.optString("name").takeIf { it.isNotBlank() }
+                if (id == null || subjectId == null || name == null) {
+                    skippedEntries++
+                    continue
+                }
+                val parentChapterId = if (obj.has("parentChapterId") && !obj.isNull("parentChapterId")) {
+                    obj.optString("parentChapterId").takeIf { it.isNotBlank() && it != id }
+                } else {
+                    null
+                }
+                parsedChapters.add(
+                    VaultChapter(
+                        id = id,
+                        subjectId = subjectId,
+                        name = name,
+                        sortOrder = obj.optInt("sortOrder", i),
+                        createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis()),
+                        parentChapterId = parentChapterId
+                    )
+                )
+            }
+            return ParsedVaultState(
+                subjects = parsedSubjects,
+                chapters = parsedChapters,
+                skippedEntries = skippedEntries
+            )
+        }
+
+        internal data class CorruptBackupOutcome(
+            val readOnly: Boolean,
+            val loadError: String? = null,
+            val loadWarning: String? = null
+        )
+
+        /**
+         * Determines repository read-only/warning state when malformed Vault entries were skipped
+         * during load. If preserving the original file failed, fails closed (`readOnly = true`)
+         * so subsequent writes cannot overwrite the unbacked-up file.
+         */
+        internal fun resolveSkippedEntriesOutcome(
+            skippedEntries: Int,
+            backupFile: File?
+        ): CorruptBackupOutcome {
+            if (skippedEntries <= 0) {
+                return CorruptBackupOutcome(readOnly = false)
+            }
+            val noun = if (skippedEntries == 1) "entry" else "entries"
+            return if (backupFile == null) {
+                CorruptBackupOutcome(
+                    readOnly = true,
+                    loadError = "Could not back up malformed $STORAGE_FILE_NAME; opened read-only to preserve original file",
+                    loadWarning = "Skipped $skippedEntries malformed Vault $noun; backup failed — opened read-only to preserve original file"
+                )
+            } else {
+                CorruptBackupOutcome(
+                    readOnly = false,
+                    loadError = null,
+                    loadWarning = "Skipped $skippedEntries malformed Vault $noun (backup saved as ${backupFile.name})"
+                )
+            }
+        }
+
+        internal fun persistPayloadIfWritable(
+            storageFile: File,
+            readOnly: Boolean,
+            lastLoadError: String?,
+            payload: String
+        ): Pair<Boolean, String?> {
+            if (readOnly) {
+                return false to (lastLoadError ?: "Vault storage is read-only")
+            }
+            return try {
+                AtomicJsonStore.writeAtomically(storageFile, payload)
+                true to null
+            } catch (e: Exception) {
+                false to (e.message ?: "Failed to write ${storageFile.name}")
             }
         }
 

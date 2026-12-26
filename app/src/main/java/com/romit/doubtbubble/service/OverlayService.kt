@@ -20,8 +20,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
+import android.util.Log
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -139,6 +141,14 @@ class OverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        if (!Settings.canDrawOverlays(this)) {
+            Log.w(TAG, "Overlay permission missing; stopping OverlayService safely")
+            isRunning = false
+            hasActiveProjection = false
+            notifyRunningChanged(false)
+            stopSelf()
+            return
+        }
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         repository = DoubtRepository.getInstance(this)
         sessionPrefs = SessionPrefs.getInstance(this)
@@ -160,7 +170,10 @@ class OverlayService : Service() {
         lastAppliedThemeSignature = sessionPrefs.themeSignature
         sessionPrefs.addListener(sessionPrefsThemeListener)
         initOverlayViews()
-        showBubble()
+        if (!showBubble()) {
+            stopSelf()
+            return
+        }
 
         isRunning = true
         hasActiveProjection = false
@@ -168,6 +181,11 @@ class OverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!Settings.canDrawOverlays(this) || !::bubbleBinding.isInitialized || !::screenCaptureHelper.isInitialized) {
+            Log.w(TAG, "Overlay permission revoked or service uninitialized; stopping OverlayService safely")
+            stopSelf()
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_STOP -> {
                 stopSelf()
@@ -260,24 +278,42 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
-        sessionPrefs.removeListener(sessionPrefsThemeListener)
+        if (::sessionPrefs.isInitialized) {
+            sessionPrefs.removeListener(sessionPrefsThemeListener)
+        }
         snapAnimator?.cancel()
         cancelPendingArcHold()
-        clearPendingFocusListener()
+        if (::cardBinding.isInitialized) {
+            clearPendingFocusListener()
+        }
         uiHandler.removeCallbacksAndMessages(null)
         mainHandler.removeCallbacksAndMessages(null)
-        screenCaptureHelper.shutdown()
+        if (::screenCaptureHelper.isInitialized) {
+            screenCaptureHelper.shutdown()
+        }
         if (::radialArcMenuView.isInitialized) {
             radialArcMenuView.cancelAnimations()
             removeViewImmediateSafe(radialArcMenuView, isArcMenuAttached).also { isArcMenuAttached = false }
         }
 
-        removeViewImmediateSafe(bubbleBinding.root, isBubbleAttached).also { isBubbleAttached = false }
-        removeViewImmediateSafe(actionPillBinding.root, isActionPillAttached).also { isActionPillAttached = false }
-        removeViewImmediateSafe(captureBarBinding.root, isCaptureBarAttached).also { isCaptureBarAttached = false }
-        removeViewImmediateSafe(closeTargetBinding.root, isCloseTargetAttached).also { isCloseTargetAttached = false }
-        removeViewImmediateSafe(cardBinding.root, isCardAttached).also { isCardAttached = false }
-        removeViewImmediateSafe(dialBinding.root, isDialAttached).also { isDialAttached = false }
+        if (::bubbleBinding.isInitialized) {
+            removeViewImmediateSafe(bubbleBinding.root, isBubbleAttached).also { isBubbleAttached = false }
+        }
+        if (::actionPillBinding.isInitialized) {
+            removeViewImmediateSafe(actionPillBinding.root, isActionPillAttached).also { isActionPillAttached = false }
+        }
+        if (::captureBarBinding.isInitialized) {
+            removeViewImmediateSafe(captureBarBinding.root, isCaptureBarAttached).also { isCaptureBarAttached = false }
+        }
+        if (::closeTargetBinding.isInitialized) {
+            removeViewImmediateSafe(closeTargetBinding.root, isCloseTargetAttached).also { isCloseTargetAttached = false }
+        }
+        if (::cardBinding.isInitialized) {
+            removeViewImmediateSafe(cardBinding.root, isCardAttached).also { isCardAttached = false }
+        }
+        if (::dialBinding.isInitialized) {
+            removeViewImmediateSafe(dialBinding.root, isDialAttached).also { isDialAttached = false }
+        }
 
         hasActiveProjection = false
         isRunning = false
@@ -430,8 +466,7 @@ class OverlayService : Service() {
         }
 
         closeTargetBinding.root.visibility = View.GONE
-        windowManager.addView(closeTargetBinding.root, closeTargetParams)
-        isCloseTargetAttached = true
+        isCloseTargetAttached = addViewSafe(closeTargetBinding.root, closeTargetParams)
 
         val initialWidth = fullCardWidth(screenW)
         cardParams = WindowManager.LayoutParams(
@@ -755,7 +790,9 @@ class OverlayService : Service() {
         actionPillParams.y = targetY.coerceIn(dp(24), (screenH - pillH - dp(24)).coerceAtLeast(dp(24)))
 
         if (!isActionPillAttached) {
-            windowManager.addView(actionPillBinding.root, actionPillParams)
+            if (!addViewSafe(actionPillBinding.root, actionPillParams)) {
+                return
+            }
             isActionPillAttached = true
         } else {
             updateViewLayoutSafe(actionPillBinding.root, actionPillParams)
@@ -807,12 +844,22 @@ class OverlayService : Service() {
         val applySection: (String) -> Unit = { sec ->
             val id = lastCapturedItemId
             if (id != null) {
+                val prevSection = lastCaptureSection
                 lastCaptureSection = sec
-                repository.updateQuestionLabel(id, buildCurrentCaptureLabel())
-                captureBarBinding.tvCaptureSaved.text = "Tagged $sec"
-                if (!isEditorOpen()) {
-                    uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
-                    uiHandler.postDelayed(captureBarAutoDismissRunnable, TAGGED_CONFIRM_DISMISS_MS)
+                val newLabel = buildCurrentCaptureLabel()
+                if (!repository.updateQuestionLabel(id, newLabel)) {
+                    lastCaptureSection = prevSection
+                    Toast.makeText(
+                        this,
+                        repository.lastWriteError ?: "Could not update label",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    captureBarBinding.tvCaptureSaved.text = "Tagged $sec"
+                    if (!isEditorOpen()) {
+                        uiHandler.removeCallbacks(captureBarAutoDismissRunnable)
+                        uiHandler.postDelayed(captureBarAutoDismissRunnable, TAGGED_CONFIRM_DISMISS_MS)
+                    }
                 }
             }
         }
@@ -864,15 +911,27 @@ class OverlayService : Service() {
             val digits = captureBarBinding.etQuickQNumber.text?.toString()?.trim().orEmpty()
             val id = lastCapturedItemId
             if (id != null && digits.isNotEmpty()) {
+                val prevQNum = lastCaptureQNum
                 lastCaptureQNum = if (digits.startsWith("Q", ignoreCase = true)) {
                     digits.uppercase()
                 } else {
                     "Q$digits"
                 }
-                repository.updateQuestionLabel(id, buildCurrentCaptureLabel())
-                Toast.makeText(this, "Label updated: ${buildCurrentCaptureLabel()}", Toast.LENGTH_SHORT).show()
+                val newLabel = buildCurrentCaptureLabel()
+                if (!repository.updateQuestionLabel(id, newLabel)) {
+                    lastCaptureQNum = prevQNum
+                    Toast.makeText(
+                        this,
+                        repository.lastWriteError ?: "Could not update label",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    Toast.makeText(this, "Label updated: $newLabel", Toast.LENGTH_SHORT).show()
+                    dismissCaptureBar()
+                }
+            } else {
+                dismissCaptureBar()
             }
-            dismissCaptureBar()
         }
 
         captureBarBinding.btnQuickQDone.setOnClickListener { submitQNumber() }
@@ -991,7 +1050,9 @@ class OverlayService : Service() {
         setCaptureBarFocusable(false)
 
         if (!isCaptureBarAttached) {
-            windowManager.addView(captureBarBinding.root, captureBarParams)
+            if (!addViewSafe(captureBarBinding.root, captureBarParams)) {
+                return
+            }
             isCaptureBarAttached = true
         } else {
             updateViewLayoutSafe(captureBarBinding.root, captureBarParams)
@@ -1076,16 +1137,24 @@ class OverlayService : Service() {
                             sessionNamePrefix = prefix,
                             captureGroup = captureGroup
                         )
-                        OcrHelper.scanItemAsync(this, addResult.item.id, result.filePath)
-                        if (openVaultPickerAfter) {
-                            launchVaultPickerActivity(addResult.item.id)
+                        if (!addResult.persisted) {
+                            Toast.makeText(
+                                this,
+                                "Could not save screenshot metadata — storage read-only or full. Image kept safe.",
+                                Toast.LENGTH_LONG
+                            ).show()
                         } else {
-                            showCaptureBar(
-                                item = addResult.item,
-                                captureNumber = addResult.dayDoubtNumber,
-                                category = category,
-                                prefix = prefix
-                            )
+                            OcrHelper.scanItemAsync(this, addResult.item.id, result.filePath)
+                            if (openVaultPickerAfter) {
+                                launchVaultPickerActivity(addResult.item.id)
+                            } else {
+                                showCaptureBar(
+                                    item = addResult.item,
+                                    captureNumber = addResult.dayDoubtNumber,
+                                    category = category,
+                                    prefix = prefix
+                                )
+                            }
                         }
                     }
                     is ScreenCaptureHelper.CaptureResult.Error -> {
@@ -1387,7 +1456,9 @@ class OverlayService : Service() {
         renderDialLabelPill(editing = false)
 
         if (!isDialAttached) {
-            windowManager.addView(dialBinding.root, dialParams)
+            if (!addViewSafe(dialBinding.root, dialParams)) {
+                return
+            }
             isDialAttached = true
             dialBinding.dialRoot.requestFocus()
         }
@@ -1545,7 +1616,11 @@ class OverlayService : Service() {
         }
     }
 
-    private fun showBubble() {
+    private fun showBubble(): Boolean {
+        if (!Settings.canDrawOverlays(this)) {
+            Log.w(TAG, "Cannot show floating bubble without overlay permission")
+            return false
+        }
         hideActionPill()
         if (isCardAttached) {
             isCardAttached = false
@@ -1562,9 +1637,12 @@ class OverlayService : Service() {
             val metrics = resources.displayMetrics
             bubbleParams.x = bubbleParams.x.coerceIn(0, (metrics.widthPixels - dp(52)).coerceAtLeast(0))
             bubbleParams.y = bubbleParams.y.coerceIn(0, (metrics.heightPixels - dp(68)).coerceAtLeast(0))
-            windowManager.addView(bubbleBinding.root, bubbleParams)
+            if (!addViewSafe(bubbleBinding.root, bubbleParams)) {
+                return false
+            }
             isBubbleAttached = true
         }
+        return true
     }
 
     private fun showCard() {
@@ -1614,7 +1692,10 @@ class OverlayService : Service() {
         applyCardSizeParamsOnly()
 
         if (!isCardAttached) {
-            windowManager.addView(cardBinding.root, cardParams)
+            if (!addViewSafe(cardBinding.root, cardParams)) {
+                showBubble()
+                return
+            }
             isCardAttached = true
         } else {
             updateViewLayoutSafe(cardBinding.root, cardParams)
@@ -1641,7 +1722,10 @@ class OverlayService : Service() {
         applyCardSizeParamsOnly()
 
         if (!isCardAttached) {
-            windowManager.addView(cardBinding.root, cardParams)
+            if (!addViewSafe(cardBinding.root, cardParams)) {
+                showBubble()
+                return
+            }
             isCardAttached = true
         } else {
             updateViewLayoutSafe(cardBinding.root, cardParams)
@@ -1962,6 +2046,16 @@ class OverlayService : Service() {
             category = DoubtItem.CATEGORY_NOTE,
             captureGroup = captureGroup
         )
+        if (!result.persisted) {
+            val reason = repository.lastWriteError?.takeIf { it.isNotBlank() }
+                ?: "storage is read-only or unavailable"
+            Toast.makeText(
+                this,
+                "Could not save ($reason). Draft kept safe.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
 
         val toastText = if (result.wasAutoNamed) {
             "Saved as Doubt #${result.dayDoubtNumber}"
@@ -1971,6 +2065,23 @@ class OverlayService : Service() {
         Toast.makeText(this, toastText, Toast.LENGTH_SHORT).show()
 
         collapseToBubble(clearDraft = true)
+    }
+
+    private fun addViewSafe(view: View, params: WindowManager.LayoutParams): Boolean {
+        if (!Settings.canDrawOverlays(this)) return false
+        return try {
+            windowManager.addView(view, params)
+            true
+        } catch (e: WindowManager.BadTokenException) {
+            Log.w(TAG, "addView failed (BadTokenException)", e)
+            false
+        } catch (e: SecurityException) {
+            Log.w(TAG, "addView failed (SecurityException)", e)
+            false
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "addView failed (IllegalStateException)", e)
+            false
+        }
     }
 
     private fun updateViewLayoutSafe(view: View, params: WindowManager.LayoutParams) {
@@ -1998,6 +2109,7 @@ class OverlayService : Service() {
     }
 
     companion object {
+        private const val TAG = "OverlayService"
         private const val CHANNEL_ID = "doubt_bubble_overlay_channel"
         private const val NOTIFICATION_ID = 1001
         private const val ACTION_STOP = "com.romit.doubtbubble.action.STOP"

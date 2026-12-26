@@ -40,7 +40,8 @@ class DoubtRepository private constructor(context: Context) {
         val importedDoubts: Int,
         val importedSubjects: Int,
         val importedChapters: Int,
-        val skippedDuplicates: Int
+        val skippedDuplicates: Int,
+        val missingImagesCount: Int = 0
     )
 
     data class StorageStats(
@@ -77,7 +78,8 @@ class DoubtRepository private constructor(context: Context) {
     data class AddResult(
         val item: DoubtItem,
         val wasAutoNamed: Boolean,
-        val dayDoubtNumber: Int
+        val dayDoubtNumber: Int,
+        val persisted: Boolean = true
     )
 
     data class MetaUpdateResult(
@@ -116,7 +118,18 @@ class DoubtRepository private constructor(context: Context) {
         private set
 
     @Volatile
+    var lastLoadWarning: String? = null
+        private set
+
+    @Volatile
+    var lastWriteError: String? = null
+        private set
+
+    @Volatile
     private var loadFailedOnExistingData = false
+
+    val isReadOnly: Boolean
+        get() = loadFailedOnExistingData
 
     init {
         loadFromDisk()
@@ -296,6 +309,7 @@ class DoubtRepository private constructor(context: Context) {
             val nextNum = computeNextNumberForSessionLocked(today, resolvedSid)
             val wasAutoNamed = trimmedTitle.isEmpty()
             val finalTitle = if (wasAutoNamed) "Doubt $nextNum" else trimmedTitle
+            val (nextCodeCounter, shortCode) = peekShortCodeCandidateLocked()
             val item = DoubtItem(
                 id = UUID.randomUUID().toString(),
                 title = finalTitle,
@@ -312,11 +326,20 @@ class DoubtRepository private constructor(context: Context) {
                 category = category,
                 questionLabel = null,
                 isSolved = false,
-                shortCode = allocateShortCodeLocked()
+                shortCode = shortCode
             )
+            if (loadFailedOnExistingData) {
+                lastWriteError = lastLoadError ?: "Storage is read-only"
+                return AddResult(item = item, wasAutoNamed = wasAutoNamed, dayDoubtNumber = nextNum, persisted = false)
+            }
+            val prevSize = doubts.size
             doubts.add(item)
-            saveToDiskLocked()
-            result = AddResult(item = item, wasAutoNamed = wasAutoNamed, dayDoubtNumber = nextNum)
+            if (!saveToDiskLocked()) {
+                doubts.subList(prevSize, doubts.size).clear()
+                return AddResult(item = item, wasAutoNamed = wasAutoNamed, dayDoubtNumber = nextNum, persisted = false)
+            }
+            commitShortCodeCounterLocked(nextCodeCounter)
+            result = AddResult(item = item, wasAutoNamed = wasAutoNamed, dayDoubtNumber = nextNum, persisted = true)
         }
         SessionPrefs.getInstance(appContext).recordActiveSessionDoubtNumber(resolvedSid, result.dayDoubtNumber)
 
@@ -362,6 +385,7 @@ class DoubtRepository private constructor(context: Context) {
             } else {
                 "#$padded • $tagShort"
             }
+            val (nextCodeCounter, shortCode) = peekShortCodeCandidateLocked()
             val item = DoubtItem(
                 id = UUID.randomUUID().toString(),
                 title = label,
@@ -378,11 +402,20 @@ class DoubtRepository private constructor(context: Context) {
                 category = category,
                 questionLabel = label,
                 isSolved = false,
-                shortCode = allocateShortCodeLocked()
+                shortCode = shortCode
             )
+            if (loadFailedOnExistingData) {
+                lastWriteError = lastLoadError ?: "Storage is read-only"
+                return AddResult(item = item, wasAutoNamed = true, dayDoubtNumber = nextNum, persisted = false)
+            }
+            val prevSize = doubts.size
             doubts.add(item)
-            saveToDiskLocked()
-            result = AddResult(item = item, wasAutoNamed = true, dayDoubtNumber = nextNum)
+            if (!saveToDiskLocked()) {
+                doubts.subList(prevSize, doubts.size).clear()
+                return AddResult(item = item, wasAutoNamed = true, dayDoubtNumber = nextNum, persisted = false)
+            }
+            commitShortCodeCounterLocked(nextCodeCounter)
+            result = AddResult(item = item, wasAutoNamed = true, dayDoubtNumber = nextNum, persisted = true)
         }
         SessionPrefs.getInstance(appContext).recordActiveSessionDoubtNumber(resolvedSid, result.dayDoubtNumber)
 
@@ -394,13 +427,13 @@ class DoubtRepository private constructor(context: Context) {
         var changed = false
         val trimmed = note.trim()
         synchronized(lock) {
+            if (loadFailedOnExistingData) return false
             val idx = doubts.indexOfFirst { it.id == id }
             if (idx >= 0) {
                 val current = doubts[idx]
                 if (current.content != trimmed) {
                     doubts[idx] = current.copy(content = trimmed)
-                    saveToDiskLocked()
-                    changed = true
+                    if (saveToDiskLocked()) changed = true else doubts[idx] = current
                 }
             }
         }
@@ -414,13 +447,13 @@ class DoubtRepository private constructor(context: Context) {
         var changed = false
         val trimmed = solutionText.trim()
         synchronized(lock) {
+            if (loadFailedOnExistingData) return false
             val idx = doubts.indexOfFirst { it.id == id }
             if (idx >= 0) {
                 val current = doubts[idx]
                 if (current.solutionText != trimmed) {
                     doubts[idx] = current.copy(solutionText = trimmed)
-                    saveToDiskLocked()
-                    changed = true
+                    if (saveToDiskLocked()) changed = true else doubts[idx] = current
                 }
             }
         }
@@ -440,6 +473,7 @@ class DoubtRepository private constructor(context: Context) {
     ): Boolean {
         var changed = false
         synchronized(lock) {
+            if (loadFailedOnExistingData) return false
             val idx = doubts.indexOfFirst { it.id == id }
             if (idx >= 0) {
                 val current = doubts[idx]
@@ -452,8 +486,7 @@ class DoubtRepository private constructor(context: Context) {
                 )
                 if (next != current) {
                     doubts[idx] = next
-                    saveToDiskLocked()
-                    changed = true
+                    if (saveToDiskLocked()) changed = true else doubts[idx] = current
                 }
             }
         }
@@ -463,68 +496,82 @@ class DoubtRepository private constructor(context: Context) {
         return changed
     }
 
-    fun updateQuestionLabel(id: String, newLabel: String) {
+    fun updateQuestionLabel(id: String, newLabel: String): Boolean {
         val clean = newLabel.trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty()) return false
+        var changed = false
         synchronized(lock) {
+            if (loadFailedOnExistingData) return false
             val idx = doubts.indexOfFirst { it.id == id }
             if (idx >= 0) {
-                doubts[idx] = doubts[idx].copy(
+                val prev = doubts[idx]
+                doubts[idx] = prev.copy(
                     title = clean,
                     questionLabel = clean
                 )
-                saveToDiskLocked()
+                if (saveToDiskLocked()) changed = true else doubts[idx] = prev
             }
         }
-        notifyListeners()
+        if (changed) notifyListeners()
+        return changed
     }
 
-    fun updateDoubt(updated: DoubtItem) {
-        synchronized(lock) {
-            val idx = doubts.indexOfFirst { it.id == updated.id }
-            if (idx >= 0) {
-                doubts[idx] = updated
-                saveToDiskLocked()
-            }
-        }
-        notifyListeners()
-    }
-
-    fun setSolved(id: String, solved: Boolean) {
+    fun updateDoubt(updated: DoubtItem): Boolean {
         var changed = false
         synchronized(lock) {
+            if (loadFailedOnExistingData) return false
+            val idx = doubts.indexOfFirst { it.id == updated.id }
+            if (idx >= 0) {
+                val prev = doubts[idx]
+                doubts[idx] = updated
+                if (saveToDiskLocked()) changed = true else doubts[idx] = prev
+            }
+        }
+        if (changed) notifyListeners()
+        return changed
+    }
+
+    fun setSolved(id: String, solved: Boolean): Boolean {
+        var changed = false
+        synchronized(lock) {
+            if (loadFailedOnExistingData) return false
             val idx = doubts.indexOfFirst { it.id == id }
             if (idx >= 0) {
                 val cur = doubts[idx]
                 if (cur.resolved != solved || cur.isSolved != solved) {
                     doubts[idx] = cur.copy(resolved = solved, isSolved = solved)
-                    saveToDiskLocked()
-                    changed = true
+                    if (saveToDiskLocked()) changed = true else doubts[idx] = cur
                 }
             }
         }
         if (changed) {
             notifyListeners()
         }
+        return changed
     }
 
-    fun toggleResolved(id: String) {
+    fun toggleResolved(id: String): Boolean {
+        var changed = false
         synchronized(lock) {
+            if (loadFailedOnExistingData) return false
             val idx = doubts.indexOfFirst { it.id == id }
             if (idx >= 0) {
                 val cur = doubts[idx]
                 val next = !cur.isEffectivelySolved
                 doubts[idx] = cur.copy(resolved = next, isSolved = next)
-                saveToDiskLocked()
+                if (saveToDiskLocked()) changed = true else doubts[idx] = cur
             }
         }
-        notifyListeners()
+        if (changed) notifyListeners()
+        return changed
     }
 
-    fun deleteDoubt(id: String) {
+    fun deleteDoubt(id: String): Boolean {
         val pathsToDelete = mutableListOf<String>()
         var changed = false
         synchronized(lock) {
+            if (loadFailedOnExistingData) return false
+            val prevSnapshot = doubts.toList()
             val iterator = doubts.iterator()
             while (iterator.hasNext()) {
                 val item = iterator.next()
@@ -534,16 +581,18 @@ class DoubtRepository private constructor(context: Context) {
                     changed = true
                 }
             }
-            if (changed) {
-                saveToDiskLocked()
+            if (!changed) return false
+            if (!saveToDiskLocked()) {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+                return false
             }
             if (pathsToDelete.isNotEmpty()) {
                 deleteCaptureFilesLocked(pathsToDelete)
             }
         }
-        if (changed) {
-            notifyListeners()
-        }
+        notifyListeners()
+        return true
     }
 
     fun getTrashedDoubts(): List<DoubtItem> {
@@ -563,6 +612,8 @@ class DoubtRepository private constructor(context: Context) {
     fun restoreAllTrashed(): Int {
         var count = 0
         synchronized(lock) {
+            if (loadFailedOnExistingData) return 0
+            val prevSnapshot = doubts.toList()
             for (i in doubts.indices) {
                 val cur = doubts[i]
                 if (cur.trashed || cur.trashedAt != null) {
@@ -570,7 +621,11 @@ class DoubtRepository private constructor(context: Context) {
                     count++
                 }
             }
-            if (count > 0) saveToDiskLocked()
+            if (count > 0 && !saveToDiskLocked()) {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+                return 0
+            }
         }
         if (count > 0) notifyListeners()
         return count
@@ -580,6 +635,8 @@ class DoubtRepository private constructor(context: Context) {
         var count = 0
         val pathsToCheck = mutableListOf<String>()
         synchronized(lock) {
+            if (loadFailedOnExistingData) return 0
+            val prevSnapshot = doubts.toList()
             val iterator = doubts.iterator()
             while (iterator.hasNext()) {
                 val item = iterator.next()
@@ -589,8 +646,14 @@ class DoubtRepository private constructor(context: Context) {
                     count++
                 }
             }
-            if (count > 0) saveToDiskLocked()
-            if (pathsToCheck.isNotEmpty()) deleteCaptureFilesLocked(pathsToCheck)
+            if (count > 0) {
+                if (!saveToDiskLocked()) {
+                    doubts.clear()
+                    doubts.addAll(prevSnapshot)
+                    return 0
+                }
+                if (pathsToCheck.isNotEmpty()) deleteCaptureFilesLocked(pathsToCheck)
+            }
         }
         if (count > 0) notifyListeners()
         return count
@@ -603,6 +666,8 @@ class DoubtRepository private constructor(context: Context) {
         var count = 0
         val pathsToCheck = mutableListOf<String>()
         synchronized(lock) {
+            if (loadFailedOnExistingData) return 0
+            val prevSnapshot = doubts.toList()
             val iterator = doubts.iterator()
             while (iterator.hasNext()) {
                 val item = iterator.next()
@@ -614,8 +679,14 @@ class DoubtRepository private constructor(context: Context) {
                     count++
                 }
             }
-            if (count > 0) saveToDiskLocked()
-            if (pathsToCheck.isNotEmpty()) deleteCaptureFilesLocked(pathsToCheck)
+            if (count > 0) {
+                if (!saveToDiskLocked()) {
+                    doubts.clear()
+                    doubts.addAll(prevSnapshot)
+                    return 0
+                }
+                if (pathsToCheck.isNotEmpty()) deleteCaptureFilesLocked(pathsToCheck)
+            }
         }
         if (count > 0) notifyListeners()
         return count
@@ -651,6 +722,11 @@ class DoubtRepository private constructor(context: Context) {
         val copiedItems = mutableListOf<DoubtItem>()
 
         synchronized(lock) {
+            if (loadFailedOnExistingData) {
+                return CopyItemsResult(0, emptyList(), emptyList())
+            }
+            val prevSize = doubts.size
+            var nextCodeCounter = peekNextShortCodeNumberLocked()
             for ((idxOffset, ref) in uniqueRefs.withIndex()) {
                 val srcIdx = resolveItemIndexLocked(ref)
                 if (srcIdx < 0) continue
@@ -664,7 +740,7 @@ class DoubtRepository private constructor(context: Context) {
                 }
                 val copy = src.copy(
                     id = UUID.randomUUID().toString(),
-                    shortCode = allocateShortCodeLocked(),
+                    shortCode = DoubtItem.formatShortCode(nextCodeCounter++),
                     dateIso = today,
                     createdAtMillis = baseTime + idxOffset,
                     subject = if (isVaultTarget && cleanSubjectName.isNotEmpty()) {
@@ -688,7 +764,11 @@ class DoubtRepository private constructor(context: Context) {
                 copiedItems.add(copy)
             }
             if (copiedItems.isNotEmpty()) {
-                saveToDiskLocked()
+                if (!saveToDiskLocked()) {
+                    doubts.subList(prevSize, doubts.size).clear()
+                    return CopyItemsResult(0, emptyList(), emptyList())
+                }
+                commitShortCodeCounterLocked(nextCodeCounter)
             }
         }
         if (copiedItems.isNotEmpty()) notifyListeners()
@@ -733,13 +813,13 @@ class DoubtRepository private constructor(context: Context) {
         val cleaned = DoubtItem.cleanOcrText(rawOcrText)
         var changed = false
         synchronized(lock) {
+            if (loadFailedOnExistingData) return false
             val idx = doubts.indexOfFirst { it.id == id }
             if (idx >= 0) {
                 val cur = doubts[idx]
                 if (cur.ocrText != cleaned) {
                     doubts[idx] = cur.copy(ocrText = cleaned)
-                    saveToDiskLocked()
-                    changed = true
+                    if (saveToDiskLocked()) changed = true else doubts[idx] = cur
                 }
             }
         }
@@ -756,18 +836,35 @@ class DoubtRepository private constructor(context: Context) {
         }
     }
 
-    private fun allocateShortCodeLocked(): String {
+    private fun peekNextShortCodeNumberLocked(): Int {
         val stored = refPrefs.getInt(KEY_NEXT_SHORT_CODE, 1).coerceAtLeast(1)
         val maxExisting = doubts.mapNotNull { DoubtItem.parseShortCodeNumber(it.shortCode) }.maxOrNull() ?: 0
-        val nextNum = maxOf(stored, maxExisting + 1)
-        refPrefs.edit().putInt(KEY_NEXT_SHORT_CODE, nextNum + 1).commit()
-        return DoubtItem.formatShortCode(nextNum)
+        return maxOf(stored, maxExisting + 1)
+    }
+
+    private fun peekShortCodeCandidateLocked(): Pair<Int, String> {
+        val nextNum = peekNextShortCodeNumberLocked()
+        return (nextNum + 1) to DoubtItem.formatShortCode(nextNum)
+    }
+
+    private fun commitShortCodeCounterLocked(nextCounter: Int) {
+        val stored = refPrefs.getInt(KEY_NEXT_SHORT_CODE, 1)
+        if (nextCounter > stored) {
+            refPrefs.edit().putInt(KEY_NEXT_SHORT_CODE, nextCounter).commit()
+        }
+    }
+
+    private fun allocateShortCodeLocked(): String {
+        val (nextCounter, code) = peekShortCodeCandidateLocked()
+        commitShortCodeCounterLocked(nextCounter)
+        return code
     }
 
     fun softDeleteDoubt(id: String): DoubtItem? {
         var result: DoubtItem? = null
         var changed = false
         synchronized(lock) {
+            if (loadFailedOnExistingData) return null
             val idx = resolveItemIndexLocked(id)
             if (idx >= 0) {
                 val cur = doubts[idx]
@@ -777,9 +874,13 @@ class DoubtRepository private constructor(context: Context) {
                         trashedAt = System.currentTimeMillis()
                     )
                     doubts[idx] = next
-                    saveToDiskLocked()
-                    result = next
-                    changed = true
+                    if (saveToDiskLocked()) {
+                        result = next
+                        changed = true
+                    } else {
+                        doubts[idx] = cur
+                        return null
+                    }
                 } else {
                     result = cur
                 }
@@ -793,6 +894,7 @@ class DoubtRepository private constructor(context: Context) {
         var result: DoubtItem? = null
         var changed = false
         synchronized(lock) {
+            if (loadFailedOnExistingData) return null
             val idx = resolveItemIndexLocked(id)
             if (idx >= 0) {
                 val cur = doubts[idx]
@@ -802,9 +904,13 @@ class DoubtRepository private constructor(context: Context) {
                         trashedAt = null
                     )
                     doubts[idx] = next
-                    saveToDiskLocked()
-                    result = next
-                    changed = true
+                    if (saveToDiskLocked()) {
+                        result = next
+                        changed = true
+                    } else {
+                        doubts[idx] = cur
+                        return null
+                    }
                 } else {
                     result = cur
                 }
@@ -841,6 +947,9 @@ class DoubtRepository private constructor(context: Context) {
         val created: DoubtItem
 
         synchronized(lock) {
+            if (loadFailedOnExistingData) {
+                throw IllegalStateException(lastLoadError ?: "Storage is read-only")
+            }
             val nextNum = if (isVaulted) {
                 computeNextNumberForDateLocked(today)
             } else {
@@ -853,6 +962,7 @@ class DoubtRepository private constructor(context: Context) {
             } else {
                 null
             }
+            val (nextCodeCounter, shortCode) = peekShortCodeCandidateLocked()
             created = DoubtItem(
                 id = UUID.randomUUID().toString(),
                 title = finalTitle,
@@ -876,11 +986,16 @@ class DoubtRepository private constructor(context: Context) {
                 tags = cleanTags,
                 trashed = false,
                 trashedAt = null,
-                shortCode = allocateShortCodeLocked(),
+                shortCode = shortCode,
                 solutionText = trimmedSolution
             )
+            val prevSize = doubts.size
             doubts.add(created)
-            saveToDiskLocked()
+            if (!saveToDiskLocked()) {
+                doubts.subList(prevSize, doubts.size).clear()
+                throw IllegalStateException(lastWriteError ?: "Could not save doubt")
+            }
+            commitShortCodeCounterLocked(nextCodeCounter)
         }
         notifyListeners()
         return created
@@ -902,6 +1017,7 @@ class DoubtRepository private constructor(context: Context) {
         var result: DoubtItem? = null
         var changed = false
         synchronized(lock) {
+            if (loadFailedOnExistingData) return null
             val idx = resolveItemIndexLocked(id)
             if (idx < 0) return null
             val cur = doubts[idx]
@@ -969,8 +1085,12 @@ class DoubtRepository private constructor(context: Context) {
             )
             if (next != cur) {
                 doubts[idx] = next
-                saveToDiskLocked()
-                changed = true
+                if (saveToDiskLocked()) {
+                    changed = true
+                } else {
+                    doubts[idx] = cur
+                    return null
+                }
             }
             result = next
         }
@@ -997,6 +1117,8 @@ class DoubtRepository private constructor(context: Context) {
         val movedIndices = mutableSetOf<Int>()
 
         synchronized(lock) {
+            if (loadFailedOnExistingData) return MoveItemsResult(0, emptyList())
+            val prevSnapshot = doubts.toList()
             for (ref in uniqueRefs) {
                 val idx = resolveItemIndexLocked(ref)
                 if (idx < 0) continue
@@ -1022,8 +1144,10 @@ class DoubtRepository private constructor(context: Context) {
                     moved++
                 }
             }
-            if (moved > 0) {
-                saveToDiskLocked()
+            if (moved > 0 && !saveToDiskLocked()) {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+                return MoveItemsResult(0, emptyList())
             }
         }
         if (moved > 0) notifyListeners()
@@ -1035,6 +1159,8 @@ class DoubtRepository private constructor(context: Context) {
         if (chapterIds.isEmpty() || newSubjectId.isBlank()) return 0
         var count = 0
         synchronized(lock) {
+            if (loadFailedOnExistingData) return 0
+            val prevSnapshot = doubts.toList()
             for (i in doubts.indices) {
                 val cur = doubts[i]
                 if (cur.isVaulted && cur.vaultChapterId != null && cur.vaultChapterId in chapterIds &&
@@ -1044,7 +1170,11 @@ class DoubtRepository private constructor(context: Context) {
                     count++
                 }
             }
-            if (count > 0) saveToDiskLocked()
+            if (count > 0 && !saveToDiskLocked()) {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+                return 0
+            }
         }
         if (count > 0) notifyListeners()
         return count
@@ -1262,6 +1392,7 @@ class DoubtRepository private constructor(context: Context) {
         val cleanChapter = chapterId?.takeIf { it.isNotBlank() }
         var changed = false
         synchronized(lock) {
+            if (loadFailedOnExistingData) return false
             val idx = doubts.indexOfFirst { it.id == id }
             if (idx >= 0) {
                 val cur = doubts[idx]
@@ -1272,8 +1403,7 @@ class DoubtRepository private constructor(context: Context) {
                 )
                 if (next != cur) {
                     doubts[idx] = next
-                    saveToDiskLocked()
-                    changed = true
+                    if (saveToDiskLocked()) changed = true else doubts[idx] = cur
                 }
             }
         }
@@ -1284,6 +1414,7 @@ class DoubtRepository private constructor(context: Context) {
     fun removeFromVault(id: String): Boolean {
         var changed = false
         synchronized(lock) {
+            if (loadFailedOnExistingData) return false
             val idx = doubts.indexOfFirst { it.id == id }
             if (idx >= 0) {
                 val cur = doubts[idx]
@@ -1294,8 +1425,7 @@ class DoubtRepository private constructor(context: Context) {
                         isVaulted = false,
                         isDirectVaultNote = false
                     )
-                    saveToDiskLocked()
-                    changed = true
+                    if (saveToDiskLocked()) changed = true else doubts[idx] = cur
                 }
             }
         }
@@ -1306,6 +1436,8 @@ class DoubtRepository private constructor(context: Context) {
     fun unvaultBySubject(subjectId: String): Int {
         var count = 0
         synchronized(lock) {
+            if (loadFailedOnExistingData) return 0
+            val prevSnapshot = doubts.toList()
             for (i in doubts.indices) {
                 val cur = doubts[i]
                 if (cur.vaultSubjectId == subjectId) {
@@ -1318,7 +1450,11 @@ class DoubtRepository private constructor(context: Context) {
                     count++
                 }
             }
-            if (count > 0) saveToDiskLocked()
+            if (count > 0 && !saveToDiskLocked()) {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+                return 0
+            }
         }
         if (count > 0) notifyListeners()
         return count
@@ -1330,6 +1466,8 @@ class DoubtRepository private constructor(context: Context) {
         if (chapterIds.isEmpty()) return 0
         var count = 0
         synchronized(lock) {
+            if (loadFailedOnExistingData) return 0
+            val prevSnapshot = doubts.toList()
             for (i in doubts.indices) {
                 val cur = doubts[i]
                 if (cur.vaultChapterId != null && cur.vaultChapterId in chapterIds) {
@@ -1342,53 +1480,124 @@ class DoubtRepository private constructor(context: Context) {
                     count++
                 }
             }
-            if (count > 0) saveToDiskLocked()
+            if (count > 0 && !saveToDiskLocked()) {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+                return 0
+            }
         }
         if (count > 0) notifyListeners()
         return count
     }
 
+    fun countTrashedBySubject(subjectId: String): Int {
+        synchronized(lock) {
+            return doubts.count { it.trashed && it.vaultSubjectId == subjectId }
+        }
+    }
+
+    fun countTrashedByChapters(chapterIds: Set<String>): Int {
+        if (chapterIds.isEmpty()) return 0
+        synchronized(lock) {
+            return doubts.count { it.trashed && it.vaultChapterId != null && it.vaultChapterId in chapterIds }
+        }
+    }
+
+    /**
+     * Permanently deletes active (non-trashed) items in [subjectId].
+     * Trashed items referencing [subjectId] are unvaulted and safely kept in Trash.
+     */
     fun deleteItemsBySubject(subjectId: String): Int {
-        var count = 0
+        var deletedCount = 0
+        var mutated = false
         val pathsToDelete = mutableListOf<String>()
         synchronized(lock) {
-            val iterator = doubts.iterator()
-            while (iterator.hasNext()) {
-                val item = iterator.next()
+            if (loadFailedOnExistingData) return 0
+            val prevSnapshot = doubts.toList()
+            var i = 0
+            while (i < doubts.size) {
+                val item = doubts[i]
                 if (item.vaultSubjectId == subjectId) {
-                    item.imagePath?.let { pathsToDelete.add(it) }
-                    iterator.remove()
-                    count++
+                    if (item.trashed) {
+                        doubts[i] = item.copy(
+                            vaultSubjectId = null,
+                            vaultChapterId = null,
+                            isVaulted = false,
+                            isDirectVaultNote = false
+                        )
+                        mutated = true
+                        i++
+                    } else {
+                        item.imagePath?.let { pathsToDelete.add(it) }
+                        doubts.removeAt(i)
+                        deletedCount++
+                        mutated = true
+                    }
+                } else {
+                    i++
                 }
             }
-            if (count > 0) saveToDiskLocked()
-            if (pathsToDelete.isNotEmpty()) deleteCaptureFilesLocked(pathsToDelete)
+            if (mutated) {
+                if (!saveToDiskLocked()) {
+                    doubts.clear()
+                    doubts.addAll(prevSnapshot)
+                    return 0
+                }
+                if (pathsToDelete.isNotEmpty()) deleteCaptureFilesLocked(pathsToDelete)
+            }
         }
-        if (count > 0) notifyListeners()
-        return count
+        if (mutated) notifyListeners()
+        return deletedCount
     }
 
     fun deleteItemsByChapter(chapterId: String): Int = deleteItemsByChapters(setOf(chapterId))
 
+    /**
+     * Permanently deletes active (non-trashed) items in [chapterIds].
+     * Trashed items referencing [chapterIds] are unvaulted and safely kept in Trash.
+     */
     fun deleteItemsByChapters(chapterIds: Set<String>): Int {
         if (chapterIds.isEmpty()) return 0
-        var count = 0
+        var deletedCount = 0
+        var mutated = false
         val pathsToDelete = mutableListOf<String>()
         synchronized(lock) {
-            val iterator = doubts.iterator()
-            while (iterator.hasNext()) {
-                val item = iterator.next()
+            if (loadFailedOnExistingData) return 0
+            val prevSnapshot = doubts.toList()
+            var i = 0
+            while (i < doubts.size) {
+                val item = doubts[i]
                 if (item.vaultChapterId != null && item.vaultChapterId in chapterIds) {
-                    item.imagePath?.let { pathsToDelete.add(it) }
-                    iterator.remove()
-                    count++
+                    if (item.trashed) {
+                        doubts[i] = item.copy(
+                            vaultSubjectId = null,
+                            vaultChapterId = null,
+                            isVaulted = false,
+                            isDirectVaultNote = false
+                        )
+                        mutated = true
+                        i++
+                    } else {
+                        item.imagePath?.let { pathsToDelete.add(it) }
+                        doubts.removeAt(i)
+                        deletedCount++
+                        mutated = true
+                    }
+                } else {
+                    i++
                 }
             }
-            if (count > 0) saveToDiskLocked()
-            if (pathsToDelete.isNotEmpty()) deleteCaptureFilesLocked(pathsToDelete)
+            if (mutated) {
+                if (!saveToDiskLocked()) {
+                    doubts.clear()
+                    doubts.addAll(prevSnapshot)
+                    return 0
+                }
+                if (pathsToDelete.isNotEmpty()) deleteCaptureFilesLocked(pathsToDelete)
+            }
         }
-        if (count > 0) notifyListeners()
-        return count
+        if (mutated) notifyListeners()
+        return deletedCount
     }
 
     fun addVaultNote(
@@ -1407,6 +1616,7 @@ class DoubtRepository private constructor(context: Context) {
             val nextNum = computeNextNumberForDateLocked(today)
             val wasAutoNamed = trimmedTitle.isEmpty()
             val finalTitle = if (wasAutoNamed) "Doubt $nextNum" else trimmedTitle
+            val (nextCodeCounter, shortCode) = peekShortCodeCandidateLocked()
             val item = DoubtItem(
                 id = UUID.randomUUID().toString(),
                 title = finalTitle,
@@ -1428,11 +1638,20 @@ class DoubtRepository private constructor(context: Context) {
                 vaultChapterId = cleanChapter,
                 isVaulted = true,
                 isDirectVaultNote = true,
-                shortCode = allocateShortCodeLocked()
+                shortCode = shortCode
             )
+            if (loadFailedOnExistingData) {
+                lastWriteError = lastLoadError ?: "Storage is read-only"
+                return AddResult(item = item, wasAutoNamed = wasAutoNamed, dayDoubtNumber = nextNum, persisted = false)
+            }
+            val prevSize = doubts.size
             doubts.add(item)
-            saveToDiskLocked()
-            result = AddResult(item = item, wasAutoNamed = wasAutoNamed, dayDoubtNumber = nextNum)
+            if (!saveToDiskLocked()) {
+                doubts.subList(prevSize, doubts.size).clear()
+                return AddResult(item = item, wasAutoNamed = wasAutoNamed, dayDoubtNumber = nextNum, persisted = false)
+            }
+            commitShortCodeCounterLocked(nextCodeCounter)
+            result = AddResult(item = item, wasAutoNamed = wasAutoNamed, dayDoubtNumber = nextNum, persisted = true)
         }
         notifyListeners()
         return result
@@ -1489,6 +1708,7 @@ class DoubtRepository private constructor(context: Context) {
             }
             val finalQuestionLabel = questionLabel?.takeIf { it.isNotBlank() }
                 ?: if (cleanImage != null) finalTitle else null
+            val (nextCodeCounter, shortCode) = peekShortCodeCandidateLocked()
             val item = DoubtItem(
                 id = UUID.randomUUID().toString(),
                 title = finalTitle,
@@ -1506,12 +1726,21 @@ class DoubtRepository private constructor(context: Context) {
                 questionLabel = finalQuestionLabel,
                 isSolved = isSolved,
                 tags = cleanTags,
-                shortCode = allocateShortCodeLocked(),
+                shortCode = shortCode,
                 solutionText = trimmedSolution
             )
+            if (loadFailedOnExistingData) {
+                lastWriteError = lastLoadError ?: "Storage is read-only"
+                return AddResult(item = item, wasAutoNamed = wasAutoNamed, dayDoubtNumber = nextNum, persisted = false)
+            }
+            val prevSize = doubts.size
             doubts.add(item)
-            saveToDiskLocked()
-            result = AddResult(item = item, wasAutoNamed = wasAutoNamed, dayDoubtNumber = nextNum)
+            if (!saveToDiskLocked()) {
+                doubts.subList(prevSize, doubts.size).clear()
+                return AddResult(item = item, wasAutoNamed = wasAutoNamed, dayDoubtNumber = nextNum, persisted = false)
+            }
+            commitShortCodeCounterLocked(nextCodeCounter)
+            result = AddResult(item = item, wasAutoNamed = wasAutoNamed, dayDoubtNumber = nextNum, persisted = true)
         }
 
         notifyListeners()
@@ -1538,9 +1767,27 @@ class DoubtRepository private constructor(context: Context) {
             tags = tags,
             rawTitle = rawTitle,
             content = content
-        ).first()
-        notifyListeners()
-        return result
+        ).firstOrNull()
+        if (result != null) {
+            notifyListeners()
+            return result
+        }
+        val fallbackItem = DoubtItem(
+            id = UUID.randomUUID().toString(),
+            title = rawTitle.trim().ifEmpty { "Doubt" },
+            content = content.trim(),
+            subject = subjectName.trim(),
+            dateIso = LocalDate.now().toString(),
+            createdAtMillis = System.currentTimeMillis(),
+            imagePath = imagePath,
+            category = category,
+            vaultSubjectId = subjectId,
+            vaultChapterId = cleanChapter,
+            isVaulted = true,
+            isDirectVaultNote = true,
+            tags = DoubtItem.normalizeTags(tags)
+        )
+        return AddResult(item = fallbackItem, wasAutoNamed = rawTitle.isBlank(), dayDoubtNumber = 0, persisted = false)
     }
 
     fun addVaultImagesBatch(
@@ -1583,6 +1830,12 @@ class DoubtRepository private constructor(context: Context) {
         val results = mutableListOf<AddResult>()
         val baseTime = System.currentTimeMillis()
         synchronized(lock) {
+            if (loadFailedOnExistingData) {
+                lastWriteError = lastLoadError ?: "Storage is read-only"
+                return emptyList()
+            }
+            val prevSize = doubts.size
+            var nextCodeCounter = peekNextShortCodeNumberLocked()
             imagePaths.forEachIndexed { idx, imagePath ->
                 val nextNum = computeNextCaptureNumberForDateLocked(today)
                 val wasAutoNamed = trimmedTitle.isEmpty()
@@ -1617,13 +1870,17 @@ class DoubtRepository private constructor(context: Context) {
                     isVaulted = true,
                     isDirectVaultNote = true,
                     tags = cleanTags,
-                    shortCode = allocateShortCodeLocked()
+                    shortCode = DoubtItem.formatShortCode(nextCodeCounter++)
                 )
                 doubts.add(item)
-                results.add(AddResult(item = item, wasAutoNamed = wasAutoNamed, dayDoubtNumber = nextNum))
+                results.add(AddResult(item = item, wasAutoNamed = wasAutoNamed, dayDoubtNumber = nextNum, persisted = true))
             }
             if (results.isNotEmpty()) {
-                saveToDiskLocked()
+                if (!saveToDiskLocked()) {
+                    doubts.subList(prevSize, doubts.size).clear()
+                    return emptyList()
+                }
+                commitShortCodeCounterLocked(nextCodeCounter)
             }
         }
         return results
@@ -1649,6 +1906,12 @@ class DoubtRepository private constructor(context: Context) {
         val results = mutableListOf<AddResult>()
         val baseTime = System.currentTimeMillis()
         synchronized(lock) {
+            if (loadFailedOnExistingData) {
+                lastWriteError = lastLoadError ?: "Storage is read-only"
+                return emptyList()
+            }
+            val prevSize = doubts.size
+            var nextCodeCounter = peekNextShortCodeNumberLocked()
             imagePaths.forEachIndexed { idx, imagePath ->
                 val nextNum = computeNextCaptureNumberForSessionLocked(cleanDateIso, cleanSid)
                 val padded = nextNum.toString().padStart(2, '0')
@@ -1674,13 +1937,17 @@ class DoubtRepository private constructor(context: Context) {
                     questionLabel = finalTitle,
                     isSolved = false,
                     tags = cleanTags,
-                    shortCode = allocateShortCodeLocked()
+                    shortCode = DoubtItem.formatShortCode(nextCodeCounter++)
                 )
                 doubts.add(item)
-                results.add(AddResult(item = item, wasAutoNamed = true, dayDoubtNumber = nextNum))
+                results.add(AddResult(item = item, wasAutoNamed = true, dayDoubtNumber = nextNum, persisted = true))
             }
             if (results.isNotEmpty()) {
-                saveToDiskLocked()
+                if (!saveToDiskLocked()) {
+                    doubts.subList(prevSize, doubts.size).clear()
+                    return emptyList()
+                }
+                commitShortCodeCounterLocked(nextCodeCounter)
             }
         }
         if (results.isNotEmpty()) notifyListeners()
@@ -1707,6 +1974,8 @@ class DoubtRepository private constructor(context: Context) {
         val shouldPromoteToCustom = sessionId == null ||
             sessionId.startsWith(SessionPrefs.QUICK_SECTION_ID_PREFIX)
         synchronized(lock) {
+            if (loadFailedOnExistingData) return 0
+            val prevSnapshot = doubts.toList()
             val promotedCustomId = if (shouldPromoteToCustom) {
                 "${SessionPrefs.CUSTOM_SECTION_ID_PREFIX}${UUID.randomUUID()}"
             } else {
@@ -1732,8 +2001,10 @@ class DoubtRepository private constructor(context: Context) {
                     count++
                 }
             }
-            if (count > 0) {
-                saveToDiskLocked()
+            if (count > 0 && !saveToDiskLocked()) {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+                return 0
             }
         }
         if (sessionId != null && !shouldPromoteToCustom) {
@@ -1756,6 +2027,8 @@ class DoubtRepository private constructor(context: Context) {
         if (ids.isEmpty()) return 0
         var count = 0
         synchronized(lock) {
+            if (loadFailedOnExistingData) return 0
+            val prevSnapshot = doubts.toList()
             count = moveItemsToSessionLocked(
                 ids = ids,
                 targetSessionId = targetSessionId,
@@ -1764,8 +2037,10 @@ class DoubtRepository private constructor(context: Context) {
                 targetEndMillis = targetEndMillis,
                 targetDateIso = targetDateIso
             )
-            if (count > 0) {
-                saveToDiskLocked()
+            if (count > 0 && !saveToDiskLocked()) {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+                return 0
             }
         }
         if (count > 0) {
@@ -1790,6 +2065,8 @@ class DoubtRepository private constructor(context: Context) {
         }
         var count = 0
         synchronized(lock) {
+            if (loadFailedOnExistingData) return 0
+            val prevSnapshot = doubts.toList()
             val ids = doubts
                 .filter {
                     !it.trashed &&
@@ -1808,8 +2085,10 @@ class DoubtRepository private constructor(context: Context) {
                 targetEndMillis = targetEndMillis,
                 targetDateIso = targetDateIso
             )
-            if (count > 0) {
-                saveToDiskLocked()
+            if (count > 0 && !saveToDiskLocked()) {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+                return 0
             }
         }
         if (count > 0) {
@@ -1857,6 +2136,8 @@ class DoubtRepository private constructor(context: Context) {
         val cleanChapter = chapterId?.takeIf { it.isNotBlank() }
         var count = 0
         synchronized(lock) {
+            if (loadFailedOnExistingData) return 0
+            val prevSnapshot = doubts.toList()
             for (i in doubts.indices) {
                 val cur = doubts[i]
                 if (!ids.contains(cur.id)) continue
@@ -1870,8 +2151,10 @@ class DoubtRepository private constructor(context: Context) {
                     count++
                 }
             }
-            if (count > 0) {
-                saveToDiskLocked()
+            if (count > 0 && !saveToDiskLocked()) {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+                return 0
             }
         }
         if (count > 0) notifyListeners()
@@ -1882,6 +2165,8 @@ class DoubtRepository private constructor(context: Context) {
         if (ids.isEmpty()) return 0
         var count = 0
         synchronized(lock) {
+            if (loadFailedOnExistingData) return 0
+            val prevSnapshot = doubts.toList()
             for (i in doubts.indices) {
                 val cur = doubts[i]
                 if (!ids.contains(cur.id)) continue
@@ -1895,8 +2180,10 @@ class DoubtRepository private constructor(context: Context) {
                     count++
                 }
             }
-            if (count > 0) {
-                saveToDiskLocked()
+            if (count > 0 && !saveToDiskLocked()) {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+                return 0
             }
         }
         if (count > 0) notifyListeners()
@@ -1926,6 +2213,8 @@ class DoubtRepository private constructor(context: Context) {
         var count = 0
         var cappedCount = 0
         synchronized(lock) {
+            if (loadFailedOnExistingData) return MetaUpdateResult(0, 0)
+            val prevSnapshot = doubts.toList()
             for (i in doubts.indices) {
                 val cur = doubts[i]
                 if (!ids.contains(cur.id)) continue
@@ -1972,8 +2261,10 @@ class DoubtRepository private constructor(context: Context) {
                     count++
                 }
             }
-            if (count > 0) {
-                saveToDiskLocked()
+            if (count > 0 && !saveToDiskLocked()) {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+                return MetaUpdateResult(0, 0)
             }
         }
         if (count > 0) notifyListeners()
@@ -1984,6 +2275,8 @@ class DoubtRepository private constructor(context: Context) {
         if (states.isEmpty()) return 0
         var count = 0
         synchronized(lock) {
+            if (loadFailedOnExistingData) return 0
+            val prevSnapshot = doubts.toList()
             for (i in doubts.indices) {
                 val cur = doubts[i]
                 val prev = states[cur.id] ?: continue
@@ -1992,7 +2285,11 @@ class DoubtRepository private constructor(context: Context) {
                     count++
                 }
             }
-            if (count > 0) saveToDiskLocked()
+            if (count > 0 && !saveToDiskLocked()) {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+                return 0
+            }
         }
         if (count > 0) notifyListeners()
         return count
@@ -2002,6 +2299,8 @@ class DoubtRepository private constructor(context: Context) {
         if (states.isEmpty()) return 0
         var count = 0
         synchronized(lock) {
+            if (loadFailedOnExistingData) return 0
+            val prevSnapshot = doubts.toList()
             for (i in doubts.indices) {
                 val cur = doubts[i]
                 val snap = states[cur.id] ?: continue
@@ -2016,7 +2315,11 @@ class DoubtRepository private constructor(context: Context) {
                     count++
                 }
             }
-            if (count > 0) saveToDiskLocked()
+            if (count > 0 && !saveToDiskLocked()) {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+                return 0
+            }
         }
         if (count > 0) notifyListeners()
         return count
@@ -2027,6 +2330,8 @@ class DoubtRepository private constructor(context: Context) {
         val byId = snapshots.associateBy { it.id }
         var count = 0
         synchronized(lock) {
+            if (loadFailedOnExistingData) return 0
+            val prevSnapshot = doubts.toList()
             for (i in doubts.indices) {
                 val cur = doubts[i]
                 val snap = byId[cur.id] ?: continue
@@ -2043,7 +2348,11 @@ class DoubtRepository private constructor(context: Context) {
                     count++
                 }
             }
-            if (count > 0) saveToDiskLocked()
+            if (count > 0 && !saveToDiskLocked()) {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+                return 0
+            }
         }
         if (count > 0) notifyListeners()
         return count
@@ -2054,6 +2363,8 @@ class DoubtRepository private constructor(context: Context) {
         val byId = snapshots.associateBy { it.id }
         var count = 0
         synchronized(lock) {
+            if (loadFailedOnExistingData) return 0
+            val prevSnapshot = doubts.toList()
             for (i in doubts.indices) {
                 val cur = doubts[i]
                 val snap = byId[cur.id] ?: continue
@@ -2069,7 +2380,11 @@ class DoubtRepository private constructor(context: Context) {
                     count++
                 }
             }
-            if (count > 0) saveToDiskLocked()
+            if (count > 0 && !saveToDiskLocked()) {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+                return 0
+            }
         }
         if (count > 0) notifyListeners()
         return count
@@ -2079,6 +2394,8 @@ class DoubtRepository private constructor(context: Context) {
         if (ids.isEmpty()) return 0
         var count = 0
         synchronized(lock) {
+            if (loadFailedOnExistingData) return 0
+            val prevSnapshot = doubts.toList()
             for (i in doubts.indices) {
                 val cur = doubts[i]
                 if (!ids.contains(cur.id)) continue
@@ -2087,8 +2404,58 @@ class DoubtRepository private constructor(context: Context) {
                     count++
                 }
             }
-            if (count > 0) {
-                saveToDiskLocked()
+            if (count > 0 && !saveToDiskLocked()) {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+                return 0
+            }
+        }
+        if (count > 0) notifyListeners()
+        return count
+    }
+
+    fun bulkSoftDeleteDoubts(ids: Set<String>): List<String> {
+        if (ids.isEmpty()) return emptyList()
+        val trashedIds = mutableListOf<String>()
+        val now = System.currentTimeMillis()
+        synchronized(lock) {
+            if (loadFailedOnExistingData) return emptyList()
+            val prevSnapshot = doubts.toList()
+            for (i in doubts.indices) {
+                val cur = doubts[i]
+                if (!ids.contains(cur.id) || cur.trashed) continue
+                doubts[i] = cur.copy(trashed = true, trashedAt = now)
+                trashedIds.add(cur.id)
+            }
+            if (trashedIds.isNotEmpty() && !saveToDiskLocked()) {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+                return emptyList()
+            }
+        }
+        if (trashedIds.isNotEmpty()) notifyListeners()
+        return trashedIds
+    }
+
+    fun bulkRestoreDoubts(ids: Collection<String>): Int {
+        if (ids.isEmpty()) return 0
+        val idSet = ids.toSet()
+        var count = 0
+        synchronized(lock) {
+            if (loadFailedOnExistingData) return 0
+            val prevSnapshot = doubts.toList()
+            for (i in doubts.indices) {
+                val cur = doubts[i]
+                if (!idSet.contains(cur.id)) continue
+                if (cur.trashed || cur.trashedAt != null) {
+                    doubts[i] = cur.copy(trashed = false, trashedAt = null)
+                    count++
+                }
+            }
+            if (count > 0 && !saveToDiskLocked()) {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+                return 0
             }
         }
         if (count > 0) notifyListeners()
@@ -2100,6 +2467,8 @@ class DoubtRepository private constructor(context: Context) {
         var count = 0
         val pathsToDelete = mutableListOf<String>()
         synchronized(lock) {
+            if (loadFailedOnExistingData) return 0
+            val prevSnapshot = doubts.toList()
             val iterator = doubts.iterator()
             while (iterator.hasNext()) {
                 val item = iterator.next()
@@ -2110,10 +2479,14 @@ class DoubtRepository private constructor(context: Context) {
                 }
             }
             if (count > 0) {
-                saveToDiskLocked()
-            }
-            if (pathsToDelete.isNotEmpty()) {
-                deleteCaptureFilesLocked(pathsToDelete)
+                if (!saveToDiskLocked()) {
+                    doubts.clear()
+                    doubts.addAll(prevSnapshot)
+                    return 0
+                }
+                if (pathsToDelete.isNotEmpty()) {
+                    deleteCaptureFilesLocked(pathsToDelete)
+                }
             }
         }
         if (count > 0) notifyListeners()
@@ -2138,6 +2511,8 @@ class DoubtRepository private constructor(context: Context) {
         var count = 0
         val pathsToDelete = mutableListOf<String>()
         synchronized(lock) {
+            if (loadFailedOnExistingData) return 0
+            val prevSnapshot = doubts.toList()
             val iterator = doubts.iterator()
             while (iterator.hasNext()) {
                 val item = iterator.next()
@@ -2153,10 +2528,14 @@ class DoubtRepository private constructor(context: Context) {
                 }
             }
             if (count > 0) {
-                saveToDiskLocked()
-            }
-            if (pathsToDelete.isNotEmpty()) {
-                deleteCaptureFilesLocked(pathsToDelete)
+                if (!saveToDiskLocked()) {
+                    doubts.clear()
+                    doubts.addAll(prevSnapshot)
+                    return 0
+                }
+                if (pathsToDelete.isNotEmpty()) {
+                    deleteCaptureFilesLocked(pathsToDelete)
+                }
             }
         }
         if (count > 0) {
@@ -2171,6 +2550,8 @@ class DoubtRepository private constructor(context: Context) {
         var count = 0
         val pathsToDelete = mutableListOf<String>()
         synchronized(lock) {
+            if (loadFailedOnExistingData) return 0
+            val prevSnapshot = doubts.toList()
             val iterator = doubts.iterator()
             while (iterator.hasNext()) {
                 val item = iterator.next()
@@ -2189,10 +2570,14 @@ class DoubtRepository private constructor(context: Context) {
                 }
             }
             if (count > 0) {
-                saveToDiskLocked()
-            }
-            if (pathsToDelete.isNotEmpty()) {
-                deleteCaptureFilesLocked(pathsToDelete)
+                if (!saveToDiskLocked()) {
+                    doubts.clear()
+                    doubts.addAll(prevSnapshot)
+                    return 0
+                }
+                if (pathsToDelete.isNotEmpty()) {
+                    deleteCaptureFilesLocked(pathsToDelete)
+                }
             }
         }
         if (count > 0) {
@@ -2260,18 +2645,37 @@ class DoubtRepository private constructor(context: Context) {
         // Stage and validate Vault data and every doubt record BEFORE mutating any repository.
         vaultRepo.validateImportJson(vaultObj)
         val parsedItems = ArrayList<DoubtItem>(doubtsArr.length())
+        var missingImagesCount = 0
         for (i in 0 until doubtsArr.length()) {
             val obj = doubtsArr.optJSONObject(i)
                 ?: throw IllegalArgumentException("Invalid doubt entry at index $i")
-            parsedItems.add(parseDoubtJson(obj, validateLocalImageExists = true))
+            val hadRawImage = obj.has("imagePath") && !obj.isNull("imagePath") &&
+                obj.optString("imagePath").isNotBlank()
+            val parsed = parseDoubtJson(obj, validateLocalImageExists = true)
+            if (hadRawImage && parsed.imagePath == null) {
+                missingImagesCount++
+            }
+            parsedItems.add(parsed)
         }
 
         var importedSubs = 0
         var importedChs = 0
         var importedDoubts = 0
         var skippedDuplicates = 0
+        var vaultChanged = false
 
         synchronized(lock) {
+            if (loadFailedOnExistingData) {
+                throw IllegalStateException(
+                    lastLoadError ?: "Cannot restore backup while doubts.json failed to load"
+                )
+            }
+            if (vaultRepo.isReadOnly) {
+                throw IllegalStateException(
+                    vaultRepo.lastLoadError ?: "Cannot restore backup while vault_folders.json failed to load"
+                )
+            }
+
             val existingIds = doubts.map { it.id }.toMutableSet()
             val existingCodes = doubts
                 .mapNotNull { it.shortCode.trim().takeIf(String::isNotEmpty)?.lowercase(Locale.ROOT) }
@@ -2284,7 +2688,7 @@ class DoubtRepository private constructor(context: Context) {
             }
             val initialShortCodeCounter = refPrefs.getInt(KEY_NEXT_SHORT_CODE, 1)
 
-            val stagedItems = mutableListOf<DoubtItem>()
+            val stagedNewItems = mutableListOf<DoubtItem>()
             for (item in parsedItems) {
                 if (!existingIds.add(item.id)) {
                     skippedDuplicates++
@@ -2306,41 +2710,62 @@ class DoubtRepository private constructor(context: Context) {
                     }
                     item
                 }
-                stagedItems.add(finalItem)
+                stagedNewItems.add(finalItem)
             }
 
-            // Commit phase: apply Vault import and doubts together while holding RepoLock.
-            val vaultImport = vaultRepo.importFromJsonObject(vaultObj)
-            importedSubs = vaultImport.importedSubjects
-            importedChs = vaultImport.importedChapters
+            val referencedFolders = stagedNewItems
+                .filter { it.isVaulted && !it.vaultSubjectId.isNullOrBlank() }
+                .map { Triple(it.vaultSubjectId!!, it.vaultChapterId, it.subject) }
 
-            val prevDoubtsSize = doubts.size
-            try {
-                for (item in stagedItems) {
-                    if (item.isVaulted && !item.vaultSubjectId.isNullOrBlank()) {
-                        val (addedSub, addedCh) = vaultRepo.ensureFolderExistsForImport(
-                            subjectId = item.vaultSubjectId,
-                            chapterId = item.vaultChapterId,
-                            subjectNameHint = item.subject
-                        )
-                        importedSubs += addedSub
-                        importedChs += addedCh
+            val stagedVault = vaultRepo.stageImportLocked(vaultObj, referencedFolders)
+            val chapterSubjectById = stagedVault.nextChapters.associate { it.id to it.subjectId }
+            val normalizedNewItems = stagedNewItems.map { item ->
+                if (item.isVaulted && !item.vaultChapterId.isNullOrBlank()) {
+                    val actualSubjectId = chapterSubjectById[item.vaultChapterId]
+                    if (actualSubjectId != null && actualSubjectId != item.vaultSubjectId) {
+                        item.copy(vaultSubjectId = actualSubjectId)
+                    } else {
+                        item
                     }
-                    doubts.add(item)
+                } else {
+                    item
                 }
-                if (stagedItems.isNotEmpty()) {
-                    saveToDiskLocked()
-                    importedDoubts = stagedItems.size
+            }
+
+            val stagedAllDoubts = ArrayList<DoubtItem>(doubts.size + normalizedNewItems.size).apply {
+                addAll(doubts)
+                addAll(normalizedNewItems)
+            }
+
+            if (stagedVault.changed || normalizedNewItems.isNotEmpty()) {
+                val vaultPayload = vaultRepo.serializeState(stagedVault.nextSubjects, stagedVault.nextChapters)
+                val doubtsPayload = buildJsonArrayFrom(stagedAllDoubts).toString()
+
+                AtomicJsonStore.BackupTransaction.commitTwoFiles(
+                    baseDir = appContext.filesDir,
+                    vaultFile = vaultRepo.storageFileRef(),
+                    vaultPayload = vaultPayload,
+                    doubtsFile = storageFile,
+                    doubtsPayload = doubtsPayload
+                )
+
+                vaultRepo.applyStagedImportLocked(stagedVault)
+                vaultChanged = stagedVault.changed
+                importedSubs = stagedVault.importedSubjects
+                importedChs = stagedVault.importedChapters
+
+                if (normalizedNewItems.isNotEmpty()) {
+                    doubts.addAll(normalizedNewItems)
+                    importedDoubts = normalizedNewItems.size
                     if (nextShortCodeCandidate != initialShortCodeCounter) {
                         refPrefs.edit().putInt(KEY_NEXT_SHORT_CODE, nextShortCodeCandidate).commit()
                     }
                 }
-            } catch (e: Exception) {
-                if (doubts.size > prevDoubtsSize) {
-                    doubts.subList(prevDoubtsSize, doubts.size).clear()
-                }
-                throw e
+                lastWriteError = null
             }
+        }
+        if (vaultChanged) {
+            vaultRepo.notifyListenersExternal()
         }
         if (importedDoubts > 0) {
             notifyListeners()
@@ -2349,7 +2774,8 @@ class DoubtRepository private constructor(context: Context) {
             importedDoubts = importedDoubts,
             importedSubjects = importedSubs,
             importedChapters = importedChs,
-            skippedDuplicates = skippedDuplicates
+            skippedDuplicates = skippedDuplicates,
+            missingImagesCount = missingImagesCount
         )
     }
 
@@ -2468,6 +2894,7 @@ class DoubtRepository private constructor(context: Context) {
     fun getWritableImagePath(itemId: String): String? {
         var changed = false
         val resultPath: String? = synchronized(lock) {
+            if (loadFailedOnExistingData) return null
             val idx = doubts.indexOfFirst { it.id == itemId }
             if (idx < 0) return null
             val target = doubts[idx]
@@ -2502,7 +2929,11 @@ class DoubtRepository private constructor(context: Context) {
                     return null
                 }
                 doubts[idx] = target.copy(imagePath = newFile.absolutePath)
-                saveToDiskLocked()
+                if (!saveToDiskLocked()) {
+                    doubts[idx] = target
+                    runCatching { newFile.delete() }
+                    return null
+                }
                 changed = true
                 newFile.absolutePath
             } catch (e: Exception) {
@@ -2520,6 +2951,7 @@ class DoubtRepository private constructor(context: Context) {
 
     fun cleanOrphanCaptureFiles(): Int {
         synchronized(lock) {
+            if (loadFailedOnExistingData) return 0
             if (!capturesDir.exists()) return 0
             val dirPrefix = capturesDirCanonicalPrefix()
             val referencedCanonicalPaths = doubts
@@ -2643,17 +3075,54 @@ class DoubtRepository private constructor(context: Context) {
         synchronized(lock) {
             doubts.clear()
             lastLoadError = null
+            lastLoadWarning = null
+            lastWriteError = null
             loadFailedOnExistingData = false
+            val recovery = AtomicJsonStore.BackupTransaction.recoverIfNeeded(appContext.filesDir)
+            if (recovery.uncertain) {
+                lastLoadError = recovery.warning ?: "Incomplete backup recovery — storage opened read-only"
+                lastLoadWarning = lastLoadError
+                loadFailedOnExistingData = true
+                Log.e(TAG, lastLoadError!!)
+                return
+            }
+            if (!recovery.warning.isNullOrBlank()) {
+                lastLoadWarning = recovery.warning
+                Log.w(TAG, recovery.warning)
+            }
             if (!storageFile.exists()) return
             try {
                 val raw = storageFile.readText()
                 if (raw.isBlank()) return
                 val arr = JSONArray(raw)
+                var skippedEntries = 0
                 for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
+                    val obj = arr.optJSONObject(i)
+                    if (obj == null) {
+                        skippedEntries++
+                        continue
+                    }
                     doubts.add(parseDoubtJson(obj, validateLocalImageExists = false))
                 }
-                backfillMissingShortCodesLocked()
+                val bak = if (skippedEntries > 0) {
+                    AtomicJsonStore.preserveCorruptBackup(storageFile)
+                } else {
+                    null
+                }
+                if (skippedEntries > 0) {
+                    if (bak == null) {
+                        lastLoadError = "Could not back up malformed doubts.json; opened read-only to preserve original file"
+                        lastLoadWarning = "Skipped $skippedEntries malformed doubt entr${if (skippedEntries == 1) "y" else "ies"}; backup failed — opened read-only to preserve original file"
+                        loadFailedOnExistingData = true
+                        Log.w(TAG, lastLoadWarning!!)
+                    } else {
+                        lastLoadWarning = "Skipped $skippedEntries malformed doubt entr${if (skippedEntries == 1) "y" else "ies"} (backup saved as ${bak.name})"
+                        Log.w(TAG, lastLoadWarning!!)
+                    }
+                }
+                if (shouldRunAutoBackfill(skippedEntries, bak)) {
+                    backfillMissingShortCodesLocked()
+                }
             } catch (e: Exception) {
                 lastLoadError = e.message ?: "Could not read doubts.json"
                 loadFailedOnExistingData = true
@@ -2670,6 +3139,7 @@ class DoubtRepository private constructor(context: Context) {
 
         val seenCodes = mutableSetOf<String>()
         val orderedIndices = doubts.indices.sortedBy { doubts[it].createdAtMillis }
+        val prevSnapshot = doubts.toList()
         var changed = false
 
         for (idx in orderedIndices) {
@@ -2685,11 +3155,15 @@ class DoubtRepository private constructor(context: Context) {
             changed = true
         }
 
-        if (nextNum != storedCounter) {
-            refPrefs.edit().putInt(KEY_NEXT_SHORT_CODE, nextNum).commit()
-        }
         if (changed) {
-            saveToDiskLocked()
+            if (saveToDiskLocked()) {
+                commitShortCodeCounterLocked(nextNum)
+            } else {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+            }
+        } else if (nextNum != storedCounter) {
+            commitShortCodeCounterLocked(nextNum)
         }
     }
 
@@ -2810,9 +3284,11 @@ class DoubtRepository private constructor(context: Context) {
         )
     }
 
-    private fun buildJsonArrayLocked(): JSONArray {
+    private fun buildJsonArrayLocked(): JSONArray = buildJsonArrayFrom(doubts)
+
+    private fun buildJsonArrayFrom(items: List<DoubtItem>): JSONArray {
         val arr = JSONArray()
-        for (item in doubts) {
+        for (item in items) {
             val obj = JSONObject().apply {
                 put("id", item.id)
                 put("title", item.title)
@@ -2860,21 +3336,21 @@ class DoubtRepository private constructor(context: Context) {
         return arr
     }
 
-    private fun saveToDiskLocked() {
+    private fun saveToDiskLocked(): Boolean {
         if (loadFailedOnExistingData) {
+            lastWriteError = lastLoadError ?: "Storage is read-only"
             Log.w(TAG, "Skipping write to doubts.json to preserve unreadable existing file")
-            return
+            return false
         }
-        val arr = buildJsonArrayLocked()
-        val parent = storageFile.parentFile
-        if (parent != null && !parent.exists()) {
-            parent.mkdirs()
-        }
-        val tmpFile = File(parent, "doubts.json.tmp")
-        tmpFile.writeText(arr.toString())
-        if (!tmpFile.renameTo(storageFile)) {
-            storageFile.writeText(arr.toString())
-            tmpFile.delete()
+        return try {
+            val payload = buildJsonArrayLocked().toString()
+            AtomicJsonStore.writeAtomically(storageFile, payload)
+            lastWriteError = null
+            true
+        } catch (e: Exception) {
+            lastWriteError = e.message ?: "Failed to write doubts.json"
+            Log.e(TAG, "Failed to save doubts.json", e)
+            false
         }
     }
 
@@ -2912,9 +3388,10 @@ class DoubtRepository private constructor(context: Context) {
          * 1. Existing `imagePath` deduplication: keeps a single canonical item when multiple items
          *    in the same subject share the same non-blank `imagePath` (preferring non-copy,
          *    DOUBT/SKIPPED_OR over NOTE, earliest `createdAtMillis`).
-         * 2. Text-only copied NOTE deduplication: excludes a `NOTE` with no image when another
-         *    non-trashed item in the same `vaultSubjectId` has `type == DOUBT` (or a non-blank
-         *    `imagePath`) with the same `DoubtItem.normalizeQuestionTitle(title)`.
+         * 2. Text-only copied NOTE deduplication: excludes a `NOTE` with `isCopy == true` and no image
+         *    when another non-trashed item in the same `vaultSubjectId` has `type == DOUBT` (or a
+         *    non-blank `imagePath`) with the same `DoubtItem.normalizeQuestionTitle(title)`.
+         *    Unrelated non-copy notes sharing a title are always preserved.
          */
         fun deduplicateAggregatedItems(items: List<DoubtItem>): List<DoubtItem> {
             val active = items.filterNot { it.trashed }
@@ -2949,7 +3426,7 @@ class DoubtRepository private constructor(context: Context) {
                 if (hasImage && item.id !in canonicalIdsByImage) {
                     return@filter false
                 }
-                if (item.category == DoubtItem.CATEGORY_NOTE && !hasImage) {
+                if (item.category == DoubtItem.CATEGORY_NOTE && !hasImage && item.isCopy) {
                     val normTitle = DoubtItem.normalizeQuestionTitle(item.title)
                     if (normTitle.isNotEmpty() && (subjectKey to normTitle) in canonicalTitleKeys) {
                         return@filter false
@@ -2975,6 +3452,9 @@ class DoubtRepository private constructor(context: Context) {
             DoubtItem.CATEGORY_SKIPPED_OR -> 1
             else -> 0
         }
+
+        internal fun shouldRunAutoBackfill(skippedEntries: Int, backupFile: File?): Boolean =
+            skippedEntries == 0 || backupFile != null
 
         fun getInstance(context: Context): DoubtRepository {
             return instance ?: synchronized(this) {

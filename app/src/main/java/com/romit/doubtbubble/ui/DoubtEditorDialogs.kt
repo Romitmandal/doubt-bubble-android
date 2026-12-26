@@ -124,7 +124,7 @@ object DoubtEditorDialogs {
                     R.id.chipEditOther -> "Other"
                     else -> ""
                 }
-                repository.addItemToSpecificSession(
+                val addRes = repository.addItemToSpecificSession(
                     rawTitle = title,
                     content = content,
                     subject = subject,
@@ -139,6 +139,14 @@ object DoubtEditorDialogs {
                     isSolved = dialogBinding.switchEditResolved.isChecked,
                     solutionText = solutionText
                 )
+                if (!addRes.persisted) {
+                    Toast.makeText(
+                        activity,
+                        repository.lastWriteError ?: "Could not save note — storage read-only",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@setOnClickListener
+                }
                 Toast.makeText(activity, "Added note to ${session.title}", Toast.LENGTH_SHORT).show()
                 dialog.dismiss()
             }
@@ -471,7 +479,7 @@ object DoubtEditorDialogs {
                     ).show()
                 }
                 val solved = dialogBinding.switchEditResolved.isChecked
-                repository.updateDoubt(
+                val updatedOk = repository.updateDoubt(
                     item.copy(
                         title = newTitle,
                         questionLabel = if (item.questionLabel != null || !item.imagePath.isNullOrBlank()) newTitle else null,
@@ -484,6 +492,13 @@ object DoubtEditorDialogs {
                         isSolved = solved
                     )
                 )
+                if (!updatedOk) {
+                    Toast.makeText(
+                        activity,
+                        repository.lastWriteError ?: "Could not save changes — storage read-only",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             }
             .setNeutralButton("Share") { _, _ ->
                 onShare(item)
@@ -538,7 +553,13 @@ object DoubtEditorDialogs {
                 .setTitle("Move \"$displayTitle\" to Trash?")
                 .setMessage("You can restore it or delete it permanently from Settings → Trash Bin.")
                 .setPositiveButton("Move to Trash") { _, _ ->
-                    repository.softDeleteDoubt(item.id)
+                    if (repository.softDeleteDoubt(item.id) == null) {
+                        Toast.makeText(
+                            context,
+                            repository.lastWriteError ?: "Could not move item to Trash",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
                 .setNegativeButton("Cancel", null),
             AppThemeManager.palette(context)
