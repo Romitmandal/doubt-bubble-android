@@ -16,6 +16,7 @@ import android.view.ViewConfiguration
 import androidx.appcompat.widget.AppCompatImageView
 import androidx.dynamicanimation.animation.DynamicAnimation
 import kotlin.math.abs
+import kotlin.math.atan2
 
 class ZoomableImageView @JvmOverloads constructor(
     context: Context,
@@ -32,6 +33,8 @@ class ZoomableImageView @JvmOverloads constructor(
     var swipeDownListener: SwipeDownListener? = null
     var onSingleTapListener: (() -> Unit)? = null
     var onZoomOrPanListener: (() -> Unit)? = null
+    var onMultiTouchListener: (() -> Unit)? = null
+    var onRawTouchListener: ((MotionEvent) -> Unit)? = null
     var isInteractionEnabled: Boolean = true
 
     private val matrixValues = FloatArray(9)
@@ -40,9 +43,15 @@ class ZoomableImageView @JvmOverloads constructor(
 
     private var baseScale = 1f
     private var currentScaleFactor = 1f
+    private var currentRotationDeg = 0f
+    private var prevFingerAngleDeg = 0f
+    private var rotationAccumDelta = 0f
+    private var isRotating = false
+    private var hasPassedRotationDeadzone = false
     private val minScaleFactor = 1f
     private val maxScaleFactor = 4f
     private val doubleTapScaleFactor = 2.5f
+    private val mappedRect = RectF()
 
     private val lastTouch = PointF()
     private var downRawX = 0f
@@ -56,6 +65,10 @@ class ZoomableImageView @JvmOverloads constructor(
     fun isAtBaseZoom(): Boolean = currentScaleFactor <= 1.05f
 
     fun isZoomedIn(): Boolean = currentScaleFactor > 1.05f
+
+    fun isRotated(): Boolean = abs(normalizeAngleDeg(currentRotationDeg)) > 0.5f
+
+    fun isTransformed(): Boolean = isZoomedIn() || isRotated()
 
     fun resetZoom() {
         fitToScreen()
@@ -112,7 +125,7 @@ class ZoomableImageView @JvmOverloads constructor(
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                if (currentScaleFactor > 1.2f) {
+                if (currentScaleFactor > 1.2f || isRotated()) {
                     fitToScreen()
                 } else {
                     onZoomOrPanListener?.invoke()
@@ -151,6 +164,7 @@ class ZoomableImageView @JvmOverloads constructor(
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!isInteractionEnabled) return false
+        onRawTouchListener?.invoke(event)
         scaleDetector.onTouchEvent(event)
         gestureDetector.onTouchEvent(event)
 
@@ -161,15 +175,25 @@ class ZoomableImageView @JvmOverloads constructor(
                 downRawY = event.rawY
                 isDragging = true
                 isSwipeDownActive = false
+                isRotating = false
+                hasPassedRotationDeadzone = false
+                rotationAccumDelta = 0f
                 hasNotifiedPanThisGesture = false
                 velocityTracker?.recycle()
                 velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
-                if (isZoomedIn()) {
+                if (isTransformed()) {
                     parent?.requestDisallowInterceptTouchEvent(true)
                 }
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
+                onMultiTouchListener?.invoke()
+                if (event.pointerCount == 2) {
+                    prevFingerAngleDeg = computePointerAngleDeg(event)
+                    rotationAccumDelta = 0f
+                    hasPassedRotationDeadzone = false
+                    isRotating = true
+                }
                 if (isSwipeDownActive) {
                     isSwipeDownActive = false
                     swipeDownListener?.onSwipeRelease(0f, 0f)
@@ -183,9 +207,35 @@ class ZoomableImageView @JvmOverloads constructor(
                         isSwipeDownActive = false
                         swipeDownListener?.onSwipeRelease(0f, 0f)
                     }
+                    if (event.pointerCount >= 2 && isRotating) {
+                        val currentAngle = computePointerAngleDeg(event)
+                        val delta = normalizeAngleDelta(currentAngle - prevFingerAngleDeg)
+                        prevFingerAngleDeg = currentAngle
+                        val fx = (event.getX(0) + event.getX(1)) / 2f - paddingLeft
+                        val fy = (event.getY(0) + event.getY(1)) / 2f - paddingTop
+                        if (!hasPassedRotationDeadzone) {
+                            rotationAccumDelta += delta
+                            if (abs(rotationAccumDelta) >= ROTATION_DEADZONE_DEG) {
+                                hasPassedRotationDeadzone = true
+                                onZoomOrPanListener?.invoke()
+                                val applyDelta = rotationAccumDelta
+                                rotationAccumDelta = 0f
+                                currentRotationDeg = normalizeAngleDeg(currentRotationDeg + applyDelta)
+                                imgMatrix.postRotate(applyDelta, fx, fy)
+                                clampTranslation()
+                                imageMatrix = imgMatrix
+                            }
+                        } else if (abs(delta) > 0.01f) {
+                            onZoomOrPanListener?.invoke()
+                            currentRotationDeg = normalizeAngleDeg(currentRotationDeg + delta)
+                            imgMatrix.postRotate(delta, fx, fy)
+                            clampTranslation()
+                            imageMatrix = imgMatrix
+                        }
+                    }
                     return true
                 }
-                if (isDragging && isZoomedIn()) {
+                if (isDragging && isTransformed()) {
                     parent?.requestDisallowInterceptTouchEvent(true)
                     val dx = event.x - lastTouch.x
                     val dy = event.y - lastTouch.y
@@ -197,7 +247,7 @@ class ZoomableImageView @JvmOverloads constructor(
                     clampTranslation()
                     imageMatrix = imgMatrix
                     lastTouch.set(event.x, event.y)
-                } else if (isDragging && isAtBaseZoom() && event.pointerCount == 1 && swipeDownListener != null) {
+                } else if (isDragging && isAtBaseZoom() && !isRotated() && event.pointerCount == 1 && swipeDownListener != null) {
                     val dyRaw = event.rawY - downRawY
                     val dxRaw = event.rawX - downRawX
                     if (!isSwipeDownActive && dyRaw > touchSlop && abs(dyRaw) > abs(dxRaw) * 1.2f) {
@@ -213,6 +263,12 @@ class ZoomableImageView @JvmOverloads constructor(
                 }
             }
             MotionEvent.ACTION_POINTER_UP -> {
+                if (isRotating && event.pointerCount <= 2) {
+                    snapToCardinalIfClose()
+                    isRotating = false
+                    hasPassedRotationDeadzone = false
+                    rotationAccumDelta = 0f
+                }
                 val upIndex = event.actionIndex
                 val remainingIndex = if (upIndex == 0) 1 else 0
                 if (remainingIndex < event.pointerCount) {
@@ -220,6 +276,12 @@ class ZoomableImageView @JvmOverloads constructor(
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (isRotating) {
+                    snapToCardinalIfClose()
+                    isRotating = false
+                    hasPassedRotationDeadzone = false
+                    rotationAccumDelta = 0f
+                }
                 parent?.requestDisallowInterceptTouchEvent(false)
                 velocityTracker?.addMovement(event)
                 velocityTracker?.computeCurrentVelocity(1000)
@@ -253,6 +315,10 @@ class ZoomableImageView @JvmOverloads constructor(
         val scale = minOf(vw / dw, vh / dh)
         baseScale = scale
         currentScaleFactor = 1f
+        currentRotationDeg = 0f
+        isRotating = false
+        hasPassedRotationDeadzone = false
+        rotationAccumDelta = 0f
 
         val tx = (vw - dw * scale) / 2f
         val ty = (vh - dh * scale) / 2f
@@ -263,31 +329,85 @@ class ZoomableImageView @JvmOverloads constructor(
         imageMatrix = imgMatrix
     }
 
+    private fun computePointerAngleDeg(event: MotionEvent): Float {
+        if (event.pointerCount < 2) return 0f
+        val dx = (event.getX(1) - event.getX(0)).toDouble()
+        val dy = (event.getY(1) - event.getY(0)).toDouble()
+        return Math.toDegrees(atan2(dy, dx)).toFloat()
+    }
+
+    private fun normalizeAngleDelta(delta: Float): Float {
+        var d = delta
+        while (d > 180f) d -= 360f
+        while (d < -180f) d += 360f
+        return d
+    }
+
+    private fun normalizeAngleDeg(angle: Float): Float {
+        var a = angle % 360f
+        if (a > 180f) a -= 360f
+        if (a < -180f) a += 360f
+        return a
+    }
+
+    private fun snapToCardinalIfClose() {
+        if (!hasPassedRotationDeadzone) return
+        val d = drawable ?: return
+        val cur = normalizeAngleDeg(currentRotationDeg)
+        var bestTarget = cur
+        var bestDiff = Float.MAX_VALUE
+        for (c in CARDINAL_ANGLES_DEG) {
+            val diff = abs(normalizeAngleDelta(c - cur))
+            if (diff < bestDiff) {
+                bestDiff = diff
+                bestTarget = c
+            }
+        }
+        if (bestDiff in 0.05f..CARDINAL_SNAP_THRESHOLD_DEG) {
+            val adjust = normalizeAngleDelta(bestTarget - cur)
+            mappedRect.set(0f, 0f, d.intrinsicWidth.toFloat(), d.intrinsicHeight.toFloat())
+            imgMatrix.mapRect(mappedRect)
+            currentRotationDeg = normalizeAngleDeg(bestTarget)
+            imgMatrix.postRotate(adjust, mappedRect.centerX(), mappedRect.centerY())
+            clampTranslation()
+            imageMatrix = imgMatrix
+        }
+    }
+
     private fun clampTranslation() {
         val d = drawable ?: return
         val vw = availWidth()
         val vh = availHeight()
-        val contentW = d.intrinsicWidth * baseScale * currentScaleFactor
-        val contentH = d.intrinsicHeight * baseScale * currentScaleFactor
+        mappedRect.set(0f, 0f, d.intrinsicWidth.toFloat(), d.intrinsicHeight.toFloat())
+        imgMatrix.mapRect(mappedRect)
 
-        imgMatrix.getValues(matrixValues)
-        var tx = matrixValues[Matrix.MTRANS_X]
-        var ty = matrixValues[Matrix.MTRANS_Y]
+        var dx = 0f
+        var dy = 0f
+        val mw = mappedRect.width()
+        val mh = mappedRect.height()
 
-        tx = if (contentW <= vw) {
-            (vw - contentW) / 2f
+        if (mw <= vw) {
+            dx = (vw - mw) / 2f - mappedRect.left
         } else {
-            tx.coerceIn(vw - contentW, 0f)
+            if (mappedRect.left > 0f) dx = -mappedRect.left
+            else if (mappedRect.right < vw) dx = vw - mappedRect.right
         }
 
-        ty = if (contentH <= vh) {
-            (vh - contentH) / 2f
+        if (mh <= vh) {
+            dy = (vh - mh) / 2f - mappedRect.top
         } else {
-            ty.coerceIn(vh - contentH, 0f)
+            if (mappedRect.top > 0f) dy = -mappedRect.top
+            else if (mappedRect.bottom < vh) dy = vh - mappedRect.bottom
         }
 
-        matrixValues[Matrix.MTRANS_X] = tx
-        matrixValues[Matrix.MTRANS_Y] = ty
-        imgMatrix.setValues(matrixValues)
+        if (dx != 0f || dy != 0f) {
+            imgMatrix.postTranslate(dx, dy)
+        }
+    }
+
+    companion object {
+        private const val ROTATION_DEADZONE_DEG = 3.5f
+        private const val CARDINAL_SNAP_THRESHOLD_DEG = 5.0f
+        private val CARDINAL_ANGLES_DEG = floatArrayOf(0f, 90f, 180f, -180f, -90f)
     }
 }
