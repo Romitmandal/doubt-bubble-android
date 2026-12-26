@@ -74,6 +74,7 @@ class ReviseActivity : AppCompatActivity() {
     private lateinit var outsideTapDetector: GestureDetector
     private var activeNoteSheet: BottomSheetDialog? = null
     private var landDimRunnable: Runnable? = null
+    private var isResolvingSnap = false
     private lateinit var quickTagHold: QuickTagHoldDetector
     private lateinit var quickTagLadder: QuickTagLadderOverlay
 
@@ -138,15 +139,7 @@ class ReviseActivity : AppCompatActivity() {
             }
             else -> false
         }
-        val skippedCopiedCount: Int
-        val loaded = if (isParentQueue) {
-            val filtered = rawLoaded.filterNot { it.isCopy }
-            skippedCopiedCount = rawLoaded.size - filtered.size
-            filtered
-        } else {
-            skippedCopiedCount = 0
-            rawLoaded
-        }
+        val (loaded, skippedCopiedCount) = filterDeckItems(rawLoaded, isParentQueue)
 
         val density = resources.displayMetrics.density
         binding.btnReviseStuck.cameraDistance = 12000f * density
@@ -366,43 +359,55 @@ class ReviseActivity : AppCompatActivity() {
         mainHandler.postDelayed(task, LAND_CONTROLS_IDLE_MS)
     }
 
+    private fun findSnappedPosition(): Int {
+        if (deckItems.isEmpty() || !::snapHelper.isInitialized || !::pagerLayoutManager.isInitialized) {
+            return RecyclerView.NO_POSITION
+        }
+        if (isResolvingSnap) {
+            return if (currentIndex in deckItems.indices) currentIndex else RecyclerView.NO_POSITION
+        }
+        isResolvingSnap = true
+        return try {
+            val snapped = snapHelper.findSnapView(pagerLayoutManager) ?: return RecyclerView.NO_POSITION
+            pagerLayoutManager.getPosition(snapped)
+        } catch (_: IllegalStateException) {
+            RecyclerView.NO_POSITION
+        } finally {
+            isResolvingSnap = false
+        }
+    }
+
     private fun resolveCurrentIndex(): Int {
         if (deckItems.isEmpty()) return -1
-        val snapped = if (::snapHelper.isInitialized && ::pagerLayoutManager.isInitialized) {
-            snapHelper.findSnapView(pagerLayoutManager)
-        } else {
-            null
+        val snappedPos = findSnappedPosition()
+        val resolved = resolveDeckIndex(snappedPos, currentIndex, deckItems.size)
+        if (resolved >= 0) {
+            currentIndex = resolved
         }
-        val snappedPos = if (snapped != null) {
-            pagerLayoutManager.getPosition(snapped)
-        } else {
-            RecyclerView.NO_POSITION
-        }
-        return when {
-            snappedPos != RecyclerView.NO_POSITION && snappedPos in deckItems.indices -> {
-                currentIndex = snappedPos
-                snappedPos
-            }
-            currentIndex in deckItems.indices -> currentIndex
-            else -> {
-                currentIndex = 0
-                0
-            }
-        }
+        return resolved
+    }
+
+    private fun zoomViewAt(position: Int): ZoomableImageView? {
+        if (position !in deckItems.indices) return null
+        val vh = binding.rvRevisePager.findViewHolderForAdapterPosition(position) as? RevisePageViewHolder
+        return vh?.imageView
     }
 
     private fun activeZoomView(): ZoomableImageView? {
         val idx = resolveCurrentIndex()
         if (idx < 0) return null
-        val vh = binding.rvRevisePager.findViewHolderForAdapterPosition(idx) as? RevisePageViewHolder
-        return vh?.imageView
+        return zoomViewAt(idx)
     }
 
     private fun setupPager() {
         pagerLayoutManager = object : LinearLayoutManager(this, HORIZONTAL, false) {
             override fun canScrollHorizontally(): Boolean {
-                val transformed = activeZoomView()?.isTransformed() == true
-                return !transformed && !quickTagLadder.isShowing && deckItems.size > 1 && super.canScrollHorizontally()
+                // Allow PagerSnapHelper.findSnapView() to inspect the horizontal axis without
+                // recursing back into activeZoomView() -> resolveCurrentIndex() -> findSnapView().
+                if (isResolvingSnap) return super.canScrollHorizontally()
+                val transformed = zoomViewAt(currentIndex)?.isTransformed() == true
+                val menuShowing = ::quickTagLadder.isInitialized && quickTagLadder.isShowing
+                return !transformed && !menuShowing && deckItems.size > 1 && super.canScrollHorizontally()
             }
         }
         snapHelper = PagerSnapHelper()
@@ -416,14 +421,13 @@ class ReviseActivity : AppCompatActivity() {
 
         binding.rvRevisePager.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                val snapped = snapHelper.findSnapView(pagerLayoutManager) ?: return
-                val pos = pagerLayoutManager.getPosition(snapped)
+                val pos = findSnappedPosition()
                 if (pos != RecyclerView.NO_POSITION && pos in deckItems.indices && pos != currentIndex) {
                     val prevIdx = currentIndex
                     currentIndex = pos
                     quickTagHold.cancel()
                     if (quickTagLadder.isShowing) quickTagLadder.dismiss(animate = true)
-                    (binding.rvRevisePager.findViewHolderForAdapterPosition(prevIdx) as? RevisePageViewHolder)?.imageView?.resetZoom()
+                    zoomViewAt(prevIdx)?.resetZoom()
                     if (isInfoMode) setInfoMode(false, animate = true)
                     updateEdgeArrows()
                 }
@@ -435,8 +439,7 @@ class ReviseActivity : AppCompatActivity() {
                     quickTagHold.cancel()
                 }
                 if (newState == RecyclerView.SCROLL_STATE_IDLE) {
-                    val snapped = snapHelper.findSnapView(pagerLayoutManager) ?: return
-                    val pos = pagerLayoutManager.getPosition(snapped)
+                    val pos = findSnappedPosition()
                     if (pos != RecyclerView.NO_POSITION && pos in deckItems.indices) {
                         val changed = pos != currentIndex
                         val prevIdx = currentIndex
@@ -444,7 +447,7 @@ class ReviseActivity : AppCompatActivity() {
                         if (changed) {
                             quickTagHold.cancel()
                             if (quickTagLadder.isShowing) quickTagLadder.dismiss(animate = true)
-                            (binding.rvRevisePager.findViewHolderForAdapterPosition(prevIdx) as? RevisePageViewHolder)?.imageView?.resetZoom()
+                            zoomViewAt(prevIdx)?.resetZoom()
                             if (isInfoMode) setInfoMode(false, animate = true)
                         }
                         updateEdgeArrows()
@@ -1084,7 +1087,7 @@ class ReviseActivity : AppCompatActivity() {
         }
 
         override fun onBindViewHolder(holder: RevisePageViewHolder, position: Int) {
-            val item = deckItems[position]
+            val item = deckItems.getOrNull(position) ?: return
             val imgPath = item.imagePath?.takeIf { it.isNotBlank() }
             val file = imgPath?.let { File(it) }
             if (file != null && file.exists() && file.isFile) {
@@ -1148,19 +1151,21 @@ class ReviseActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        quickTagHold.cancel()
-        quickTagLadder.dismiss(animate = false)
+        if (::quickTagHold.isInitialized) quickTagHold.cancel()
+        if (::quickTagLadder.isInitialized) quickTagLadder.dismiss(animate = false)
         cancelLandscapeControlsDim()
-        binding.layoutReviseActions.animate().cancel()
+        if (::binding.isInitialized) {
+            binding.layoutReviseActions.animate().cancel()
+            binding.btnReviseStuck.animate().cancel()
+            binding.btnReviseGotIt.animate().cancel()
+            binding.btnReviseModeToggle.animate().cancel()
+            binding.rvRevisePager.adapter = null
+        }
         activeNoteSheet?.dismiss()
         activeNoteSheet = null
-        binding.btnReviseStuck.animate().cancel()
-        binding.btnReviseGotIt.animate().cancel()
-        binding.btnReviseModeToggle.animate().cancel()
         mainHandler.removeCallbacksAndMessages(null)
         imageExecutor.shutdownNow()
-        binding.rvRevisePager.adapter = null
-        bitmapCache.evictAll()
+        if (::bitmapCache.isInitialized) bitmapCache.evictAll()
         super.onDestroy()
     }
 
@@ -1182,6 +1187,35 @@ class ReviseActivity : AppCompatActivity() {
         private const val STATE_MASTERED_COUNT = "state_revise_mastered_count"
         private const val STATE_TOTAL_COUNT = "state_revise_total_count"
         private const val STATE_CELEBRATED_COMPLETE = "state_revise_celebrated_complete"
+
+        /**
+         * Pure helper resolving the active Revise deck index without querying RecyclerView directly.
+         * Prefers a valid snapped position, falls back to a clamped cached index, or -1 if empty.
+         */
+        internal fun resolveDeckIndex(snappedPos: Int, cachedIndex: Int, deckSize: Int): Int {
+            if (deckSize <= 0) return -1
+            return when {
+                snappedPos in 0 until deckSize -> snappedPos
+                cachedIndex in 0 until deckSize -> cachedIndex
+                else -> 0
+            }
+        }
+
+        /**
+         * Pure helper filtering copied items out of parent-level Revise queues while keeping
+         * leaf folder queues intact. Returns `(filteredItems, skippedCopiedCount)`.
+         */
+        internal fun filterDeckItems(
+            rawLoaded: List<DoubtItem>,
+            isParentQueue: Boolean
+        ): Pair<List<DoubtItem>, Int> {
+            return if (isParentQueue) {
+                val filtered = rawLoaded.filterNot { it.isCopy }
+                filtered to (rawLoaded.size - filtered.size)
+            } else {
+                rawLoaded to 0
+            }
+        }
 
         fun createIntent(
             context: Context,

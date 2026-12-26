@@ -531,6 +531,8 @@ class DoubtAdapter(
             binding.root.translationX = 0f
             binding.root.translationY = 0f
             binding.root.alpha = 1f
+            binding.root.isEnabled = true
+            binding.root.isClickable = true
             val ctx = binding.root.context
             val palette = AppThemeManager.palette(ctx)
             val accent = subjectTintOverride ?: palette.primary

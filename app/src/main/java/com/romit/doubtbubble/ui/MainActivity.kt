@@ -576,21 +576,24 @@ class MainActivity : AppCompatActivity() {
             },
             onShareClick = { item -> DoubtShareHelper.shareDoubt(this, item) },
             onSetSolved = { item, solved, anchorView ->
-                val prev = item.isEffectivelySolved
-                if (!repository.setSolved(item.id, solved)) {
+                val fresh = repository.findDoubtByIdOrShortCode(item.id) ?: item
+                val prev = fresh.isEffectivelySolved
+                if (!repository.setSolved(fresh.id, solved)) {
                     Toast.makeText(
                         this,
                         repository.lastWriteError ?: "Could not update solved state",
                         Toast.LENGTH_LONG
                     ).show()
                 } else {
+                    refreshAllViews()
                     if (solved) {
                         binding.confettiOverlay.burstFromView(anchorView, count = 20)
                     }
                     showSolvedUndoPill(
                         if (solved) "Marked solved" else "Marked unsolved"
                     ) {
-                        repository.restoreSolvedStates(mapOf(item.id to prev))
+                        repository.restoreSolvedStates(mapOf(fresh.id to prev))
+                        refreshAllViews()
                     }
                 }
             },
@@ -696,12 +699,13 @@ class MainActivity : AppCompatActivity() {
                 if (pos in 0 until recentAdapter.itemCount) recentAdapter.currentList[pos] else null
             },
             onToggleSolved = { item ->
-                val prev = item.isEffectivelySolved
+                val fresh = repository.findDoubtByIdOrShortCode(item.id) ?: item
+                val prev = fresh.isEffectivelySolved
                 val next = !prev
                 val pos = recentAdapter.currentList.indexOfFirst {
-                    it is DoubtAdapter.Row.DoubtRow && it.doubt.id == item.id
+                    it is DoubtAdapter.Row.DoubtRow && it.doubt.id == fresh.id
                 }
-                if (!repository.setSolved(item.id, next)) {
+                if (!repository.setSolved(fresh.id, next)) {
                     if (pos >= 0) recentAdapter.notifyItemChanged(pos)
                     Toast.makeText(
                         this,
@@ -709,11 +713,13 @@ class MainActivity : AppCompatActivity() {
                         Toast.LENGTH_LONG
                     ).show()
                 } else {
+                    refreshAllViews()
                     if (next) {
                         burstConfettiAtAdapterItem(binding.rvDoubts, pos)
                     }
                     showSolvedUndoPill(if (next) "Marked solved" else "Marked unsolved") {
-                        repository.restoreSolvedStates(mapOf(item.id to prev))
+                        repository.restoreSolvedStates(mapOf(fresh.id to prev))
+                        refreshAllViews()
                     }
                 }
             },
@@ -845,19 +851,22 @@ class MainActivity : AppCompatActivity() {
             },
             onShareClick = { item -> DoubtShareHelper.shareDoubt(this, item) },
             onSetSolved = { item, solved, anchorView ->
-                val prev = item.isEffectivelySolved
-                if (!repository.setSolved(item.id, solved)) {
+                val fresh = repository.findDoubtByIdOrShortCode(item.id) ?: item
+                val prev = fresh.isEffectivelySolved
+                if (!repository.setSolved(fresh.id, solved)) {
                     Toast.makeText(
                         this,
                         repository.lastWriteError ?: "Could not update solved state",
                         Toast.LENGTH_LONG
                     ).show()
                 } else {
+                    refreshAllViews()
                     if (solved) {
                         binding.confettiOverlay.burstFromView(anchorView, count = 20)
                     }
                     showSolvedUndoPill(if (solved) "Marked solved" else "Marked unsolved") {
-                        repository.restoreSolvedStates(mapOf(item.id to prev))
+                        repository.restoreSolvedStates(mapOf(fresh.id to prev))
+                        refreshAllViews()
                     }
                 }
             },
@@ -946,12 +955,13 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onToggleSolved = { item ->
-                val prev = item.isEffectivelySolved
+                val fresh = repository.findDoubtByIdOrShortCode(item.id) ?: item
+                val prev = fresh.isEffectivelySolved
                 val next = !prev
                 val localIdx = vaultItemsAdapter.currentList.indexOfFirst {
-                    it is DoubtAdapter.Row.DoubtRow && it.doubt.id == item.id
+                    it is DoubtAdapter.Row.DoubtRow && it.doubt.id == fresh.id
                 }
-                if (!repository.setSolved(item.id, next)) {
+                if (!repository.setSolved(fresh.id, next)) {
                     if (localIdx >= 0) vaultItemsAdapter.notifyItemChanged(localIdx)
                     Toast.makeText(
                         this,
@@ -959,6 +969,7 @@ class MainActivity : AppCompatActivity() {
                         Toast.LENGTH_LONG
                     ).show()
                 } else {
+                    refreshAllViews()
                     if (next && localIdx >= 0) {
                         val globalPos = if (binding.rvVault.adapter === vaultConcatAdapter) {
                             vaultFolderAdapter.itemCount + localIdx
@@ -968,7 +979,8 @@ class MainActivity : AppCompatActivity() {
                         burstConfettiAtAdapterItem(binding.rvVault, globalPos)
                     }
                     showSolvedUndoPill(if (next) "Marked solved" else "Marked unsolved") {
-                        repository.restoreSolvedStates(mapOf(item.id to prev))
+                        repository.restoreSolvedStates(mapOf(fresh.id to prev))
+                        refreshAllViews()
                     }
                 }
             },
@@ -2261,9 +2273,11 @@ class MainActivity : AppCompatActivity() {
                 binding.confettiOverlay.burstFromView(it, count = 22)
             }
             exitSelectionMode(animate = true)
+            refreshAllViews()
             if (updated > 0) {
                 showSolvedUndoPill("Marked $updated item(s) as $label") {
                     repository.restoreSolvedStates(prevStates)
+                    refreshAllViews()
                 }
             }
         }
@@ -4488,10 +4502,12 @@ class MainActivity : AppCompatActivity() {
             items = items,
             pickerTitle = pickerTitle,
             onFiled = { subject, chapter ->
+                refreshAllViews()
                 val path = vaultRepo.formatBreadcrumbPath(subject.id, chapter?.id).ifBlank { subject.name }
                 val msg = if (items.size == 1) "Saved to $path" else "Saved ${items.size} items to $path"
                 showUndoPill(msg) {
                     repository.restoreVaultStates(snapshots)
+                    refreshAllViews()
                 }
                 onFiled?.invoke(subject, chapter)
             }

@@ -58,8 +58,11 @@ class DoubtSwipeCallback(
 
     private var lastThresholdPosition = RecyclerView.NO_POSITION
     private var lastThresholdCrossed = false
+    private var attachedRecyclerView: RecyclerView? = null
     private val pendingSwipeActions = WeakHashMap<View, () -> Unit>()
     private val pendingResetRunnables = WeakHashMap<View, Runnable>()
+    private val suppressedDrawViews = WeakHashMap<View, Boolean>()
+    private val resettingViews = WeakHashMap<View, Boolean>()
 
     override fun getSwipeDirs(
         recyclerView: RecyclerView,
@@ -83,6 +86,39 @@ class DoubtSwipeCallback(
 
     override fun getSwipeThreshold(viewHolder: RecyclerView.ViewHolder): Float = SWIPE_THRESHOLD
 
+    override fun getAnimationDuration(
+        recyclerView: RecyclerView,
+        animationType: Int,
+        animateDx: Float,
+        animateDy: Float
+    ): Long {
+        // Hand control straight to onSwiped() for non-dismissing card actions so ItemTouchHelper
+        // never stalls the card displaced at maxSwipe showing the action background.
+        if (animationType == ItemTouchHelper.ANIMATION_TYPE_SWIPE_SUCCESS) {
+            return 1L
+        }
+        return super.getAnimationDuration(recyclerView, animationType, animateDx, animateDy)
+    }
+
+    private fun resetViewVisualState(itemView: View, viewHolder: RecyclerView.ViewHolder?) {
+        MotionTokens.cancelViewSprings(
+            itemView,
+            DynamicAnimation.TRANSLATION_X,
+            DynamicAnimation.TRANSLATION_Y,
+            DynamicAnimation.SCALE_X,
+            DynamicAnimation.SCALE_Y
+        )
+        itemView.translationX = 0f
+        itemView.translationY = 0f
+        itemView.scaleX = 1f
+        itemView.scaleY = 1f
+        itemView.isEnabled = true
+        itemView.isClickable = true
+        val pos = viewHolder?.bindingAdapterPosition ?: RecyclerView.NO_POSITION
+        val row = if (pos != RecyclerView.NO_POSITION) getRowAt(pos) as? DoubtAdapter.Row.DoubtRow else null
+        itemView.alpha = if (row?.doubt?.isEffectivelySolved == true) 0.78f else 1.0f
+    }
+
     override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) {
         val pos = viewHolder.bindingAdapterPosition
         if (pos == RecyclerView.NO_POSITION) return
@@ -92,9 +128,17 @@ class DoubtSwipeCallback(
 
         val itemView = viewHolder.itemView
         val adapter = viewHolder.bindingAdapter
+        val doubt = row.doubt
         // Flush any prior unfinished swipe action on this same card before replacing it.
         pendingResetRunnables.remove(itemView)?.let { itemView.removeCallbacks(it) }
+        MotionTokens.cancelViewSprings(itemView, DynamicAnimation.TRANSLATION_X)
         pendingSwipeActions.remove(itemView)?.invoke()
+
+        // Suppress stale ItemTouchHelper RecoverAnimation redraws immediately so the green/indigo
+        // background and clamped dX never stay stuck after a right or left swipe.
+        suppressedDrawViews[itemView] = true
+        resettingViews[itemView] = true
+        attachedRecyclerView?.invalidate()
 
         var dispatched = false
         val dispatchAction = {
@@ -102,8 +146,8 @@ class DoubtSwipeCallback(
                 dispatched = true
                 pendingSwipeActions.remove(itemView)
                 when (direction) {
-                    ItemTouchHelper.RIGHT -> onToggleSolved(row.doubt)
-                    ItemTouchHelper.LEFT -> onSaveToVault(row.doubt)
+                    ItemTouchHelper.RIGHT -> onToggleSolved(doubt)
+                    ItemTouchHelper.LEFT -> onSaveToVault(doubt)
                 }
             }
         }
@@ -112,22 +156,29 @@ class DoubtSwipeCallback(
             if (!finished) {
                 finished = true
                 pendingResetRunnables.remove(itemView)?.let { itemView.removeCallbacks(it) }
-                MotionTokens.cancelViewSprings(itemView, DynamicAnimation.TRANSLATION_X)
-                itemView.translationX = 0f
-                itemView.translationY = 0f
-                itemView.scaleX = 1f
-                itemView.scaleY = 1f
-                itemView.isEnabled = true
-                itemView.isClickable = true
-                val curPos = viewHolder.bindingAdapterPosition
-                if (curPos != RecyclerView.NO_POSITION) {
-                    adapter?.notifyItemChanged(curPos)
-                }
+                resettingViews.remove(itemView)
+                resetViewVisualState(itemView, viewHolder)
+                itemView.invalidate()
+                attachedRecyclerView?.invalidate()
                 dispatchAction()
+                // Notify only AFTER the return animation finishes (never mid-animation) and only
+                // if clearView() hasn't already cleared ItemTouchHelper's mPendingCleanup.
+                val rv = attachedRecyclerView
+                if (rv != null) {
+                    rv.post {
+                        val curPos = viewHolder.bindingAdapterPosition
+                        if (curPos != RecyclerView.NO_POSITION &&
+                            suppressedDrawViews[itemView] == true &&
+                            !rv.isComputingLayout
+                        ) {
+                            adapter?.notifyItemChanged(curPos)
+                        }
+                    }
+                }
             }
         }
 
-        // Smoothly spring the card back to 0 before notifying adapter reset so there is no snap/flicker.
+        // Smoothly spring the card back to 0 without drawing a stuck background underneath.
         // Guard against canceled return springs (e.g. fast re-swipe or DiffUtil rebind) with a timeout
         // runnable so the card translation and touch state NEVER freeze.
         pendingSwipeActions[itemView] = dispatchAction
@@ -162,15 +213,30 @@ class DoubtSwipeCallback(
             return
         }
 
+        attachedRecyclerView = recyclerView
         val itemView = viewHolder.itemView
         if (isCurrentlyActive) {
+            pendingResetRunnables.remove(itemView)?.let { itemView.removeCallbacks(it) }
+            suppressedDrawViews.remove(itemView)
+            resettingViews.remove(itemView)
             MotionTokens.cancelViewSprings(itemView, DynamicAnimation.TRANSLATION_X)
             pendingSwipeActions.remove(itemView)?.let { pending ->
                 itemView.post { pending() }
             }
+        } else if (suppressedDrawViews[itemView] == true) {
+            // ItemTouchHelper keeps invoking onChildDraw with the old swiped dX while the view sits
+            // in mPendingCleanup. Never redraw the background or overwrite our reset translationX.
+            if (resettingViews[itemView] != true) {
+                resetViewVisualState(itemView, viewHolder)
+            }
+            return
         }
         val maxSwipe = itemView.width * MAX_SWIPE_FRACTION
         val clampedDx = dX.coerceIn(-maxSwipe, maxSwipe)
+        if (abs(clampedDx) <= 1f) {
+            itemView.translationX = 0f
+            return
+        }
         val thresholdPx = itemView.width * SWIPE_THRESHOLD
         val crossed = abs(dX) >= thresholdPx
         val pos = viewHolder.bindingAdapterPosition
@@ -250,14 +316,35 @@ class DoubtSwipeCallback(
     fun clearPendingForView(view: View) {
         pendingResetRunnables.remove(view)?.let { view.removeCallbacks(it) }
         pendingSwipeActions.remove(view)
-        MotionTokens.cancelViewSprings(view, DynamicAnimation.TRANSLATION_X)
+        resettingViews.remove(view)
+        suppressedDrawViews.remove(view)
+        MotionTokens.cancelViewSprings(
+            view,
+            DynamicAnimation.TRANSLATION_X,
+            DynamicAnimation.TRANSLATION_Y,
+            DynamicAnimation.SCALE_X,
+            DynamicAnimation.SCALE_Y
+        )
     }
 
     fun flushPendingForView(view: View) {
         pendingResetRunnables.remove(view)?.let { view.removeCallbacks(it) }
-        MotionTokens.cancelViewSprings(view, DynamicAnimation.TRANSLATION_X)
+        resettingViews.remove(view)
+        suppressedDrawViews.remove(view)
+        MotionTokens.cancelViewSprings(
+            view,
+            DynamicAnimation.TRANSLATION_X,
+            DynamicAnimation.TRANSLATION_Y,
+            DynamicAnimation.SCALE_X,
+            DynamicAnimation.SCALE_Y
+        )
         view.translationX = 0f
         view.translationY = 0f
+        view.scaleX = 1f
+        view.scaleY = 1f
+        view.alpha = 1f
+        view.isEnabled = true
+        view.isClickable = true
         pendingSwipeActions.remove(view)?.let { pending ->
             view.post { pending() }
         }
@@ -265,20 +352,17 @@ class DoubtSwipeCallback(
 
     override fun clearView(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder) {
         super.clearView(recyclerView, viewHolder)
+        attachedRecyclerView = recyclerView
         val itemView = viewHolder.itemView
         pendingResetRunnables.remove(itemView)?.let { itemView.removeCallbacks(it) }
-        itemView.translationX = 0f
-        itemView.translationY = 0f
-        itemView.scaleX = 1f
-        itemView.scaleY = 1f
-        itemView.isEnabled = true
-        itemView.isClickable = true
+        resettingViews.remove(itemView)
+        suppressedDrawViews.remove(itemView)
         val pos = viewHolder.bindingAdapterPosition
         if (pos == RecyclerView.NO_POSITION) {
             flushPendingForView(itemView)
         }
-        val row = if (pos != RecyclerView.NO_POSITION) getRowAt(pos) as? DoubtAdapter.Row.DoubtRow else null
-        itemView.alpha = if (row?.doubt?.isEffectivelySolved == true) 0.78f else 1.0f
+        resetViewVisualState(itemView, viewHolder)
+        recyclerView.invalidate()
         lastThresholdPosition = RecyclerView.NO_POSITION
         lastThresholdCrossed = false
     }
@@ -286,6 +370,6 @@ class DoubtSwipeCallback(
     companion object {
         private const val SWIPE_THRESHOLD = 0.28f
         private const val MAX_SWIPE_FRACTION = 0.42f
-        private const val SWIPE_RESET_TIMEOUT_MS = 260L
+        private const val SWIPE_RESET_TIMEOUT_MS = 240L
     }
 }
