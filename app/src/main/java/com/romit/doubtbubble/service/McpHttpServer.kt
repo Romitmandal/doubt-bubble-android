@@ -9,6 +9,7 @@ import com.romit.doubtbubble.data.McpBridgePrefs
 import com.romit.doubtbubble.data.RepoLock
 import com.romit.doubtbubble.data.VaultRepository
 import com.romit.doubtbubble.model.DoubtItem
+import com.romit.doubtbubble.model.RichTextMarkup
 import com.romit.doubtbubble.model.VaultChapter
 import com.romit.doubtbubble.model.VaultSubject
 import org.json.JSONArray
@@ -18,115 +19,52 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.OutputStream
-import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.ServerSocket
 import java.net.Socket
-import java.net.SocketException
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
-import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
 class McpHttpServer(
     context: Context,
     private val host: String = DEFAULT_HOST,
-    private val port: Int = DEFAULT_PORT
+    private val port: Int = DEFAULT_PORT,
+    private val onUnexpectedStop: ((String) -> Unit)? = null
 ) {
     private val appContext = context.applicationContext
     private val doubtRepo = DoubtRepository.getInstance(appContext)
     private val vaultRepo = VaultRepository.getInstance(appContext)
 
-    private val running = AtomicBoolean(false)
-    @Volatile
-    private var serverSocket: ServerSocket? = null
-    @Volatile
-    private var acceptThread: Thread? = null
-    @Volatile
-    private var workerPool: ExecutorService? = null
+    private val socketServer = McpSocketServer(
+        host = host,
+        port = port,
+        coreWorkers = CORE_WORKERS,
+        maxWorkers = MAX_WORKERS,
+        workerKeepAliveSeconds = WORKER_KEEP_ALIVE_SECONDS,
+        maxQueuedRequests = MAX_QUEUED_REQUESTS,
+        onClient = { client -> handleClient(client) },
+        onLogInfo = { msg -> Log.i(TAG, msg) },
+        onLogWarn = { msg -> Log.w(TAG, msg) },
+        onUnexpectedStop = { reason -> onUnexpectedStop?.invoke(reason) }
+    )
 
     val isRunning: Boolean
-        get() = running.get()
+        get() = socketServer.isListening
+
+    val isListening: Boolean
+        get() = socketServer.isListening
+
+    val localPort: Int
+        get() = socketServer.localPort
+
+    val lastError: String?
+        get() = socketServer.lastError
 
     fun start() {
-        if (!running.compareAndSet(false, true)) return
-
-        var socket: ServerSocket? = null
-        try {
-            val bindAddress = InetAddress.getByName(host)
-            socket = ServerSocket().apply {
-                reuseAddress = true
-                bind(InetSocketAddress(bindAddress, port), 50)
-            }
-            serverSocket = socket
-            val pool = ThreadPoolExecutor(
-                CORE_WORKERS,
-                MAX_WORKERS,
-                WORKER_KEEP_ALIVE_SECONDS,
-                TimeUnit.SECONDS,
-                ArrayBlockingQueue(MAX_QUEUED_REQUESTS),
-                { runnable -> Thread(runnable, "McpBridgeWorker").apply { isDaemon = true } },
-                ThreadPoolExecutor.AbortPolicy()
-            )
-            workerPool = pool
-
-            val thread = Thread({
-                acceptLoop(socket, pool)
-            }, "McpBridgeAccept").apply { isDaemon = true }
-            acceptThread = thread
-            thread.start()
-            Log.i(TAG, "MCP Bridge HTTP server listening on $host:$port")
-        } catch (e: Exception) {
-            running.set(false)
-            runCatching { socket?.close() }
-            serverSocket = null
-            workerPool?.shutdownNow()
-            workerPool = null
-            acceptThread = null
-            throw e
-        }
+        socketServer.start()
     }
 
     fun stop() {
-        running.set(false)
-        val socket = serverSocket
-        serverSocket = null
-        if (socket != null) {
-            runCatching { socket.close() }
-        }
-        acceptThread?.interrupt()
-        acceptThread = null
-        workerPool?.shutdownNow()
-        workerPool = null
-        Log.i(TAG, "MCP Bridge HTTP server stopped")
-    }
-
-    private fun acceptLoop(socket: ServerSocket, pool: ExecutorService) {
-        while (running.get() && !socket.isClosed) {
-            val client = try {
-                socket.accept()
-            } catch (_: SocketException) {
-                break
-            } catch (e: IOException) {
-                if (running.get()) {
-                    Log.w(TAG, "Accept loop error: ${e.message}")
-                }
-                break
-            }
-
-            try {
-                pool.execute { handleClient(client) }
-            } catch (_: RejectedExecutionException) {
-                runCatching { client.close() }
-            } catch (_: Exception) {
-                runCatching { client.close() }
-            }
-        }
+        socketServer.stop()
     }
 
     private data class RequestHead(
@@ -408,7 +346,9 @@ class McpHttpServer(
                 JSONObject().apply {
                     put("ok", true)
                     put("app", "DoubtBubble")
+                    put("package", appContext.packageName)
                     put("version", resolveAppVersion())
+                    put("readOnly", doubtRepo.isReadOnly || vaultRepo.isReadOnly)
                 }
             )
         }
@@ -782,10 +722,12 @@ class McpHttpServer(
             if (searchQ != null) {
                 items = items.filter { item ->
                     val breadcrumb = vaultRepo.formatBreadcrumbPath(item.vaultSubjectId, item.vaultChapterId)
+                    val cleanContent = RichTextMarkup.stripFormatting(item.content)
+                    val cleanSolution = RichTextMarkup.stripFormatting(item.solutionText)
                     item.shortCode.lowercase(Locale.ROOT).contains(searchQ) ||
                         item.title.lowercase(Locale.ROOT).contains(searchQ) ||
-                        item.content.lowercase(Locale.ROOT).contains(searchQ) ||
-                        item.solutionText.lowercase(Locale.ROOT).contains(searchQ) ||
+                        cleanContent.lowercase(Locale.ROOT).contains(searchQ) ||
+                        cleanSolution.lowercase(Locale.ROOT).contains(searchQ) ||
                         item.ocrText.lowercase(Locale.ROOT).contains(searchQ) ||
                         item.subject.lowercase(Locale.ROOT).contains(searchQ) ||
                         item.questionLabel.orEmpty().lowercase(Locale.ROOT).contains(searchQ) ||
@@ -1216,6 +1158,6 @@ class McpHttpServer(
         private const val MAX_BODY_BYTES = 5 * 1024 * 1024
         private const val MAX_CHUNKS = 2048
         private const val MAX_TRAILER_LINES = 64
-        private const val FALLBACK_VERSION = "3.1.2"
+        private const val FALLBACK_VERSION = "3.1.3"
     }
 }

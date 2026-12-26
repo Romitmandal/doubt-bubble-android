@@ -10,18 +10,13 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.text.style.UnderlineSpan
 import android.widget.EditText
+import com.romit.doubtbubble.model.RichTextMarkup
 import java.util.Locale
 
 /**
- * Lightweight, offline, pure-Kotlin inline formatter for doubt & solution study notes.
- *
- * Supported plain-text tokens (100% JSON/copy/MCP backward compatible):
- * - Bold: `**text**`
- * - Underline: `__text__`
- * - Colors: `[red]...[/red]`, `[green]...[/green]`, `[yellow]...[/yellow]`, `[blue]...[/blue]`
- *
- * Also auto-styles common study-note prefixes (e.g., `Shortcut:`, `MCQ Shortcut:`, `Trick:`,
- * `Exact:`, `Step 1:`, `Ans:`, `Final Answer:`, `Formula:`, `Note:`) with bold + subtle accent color.
+ * Lightweight, offline inline formatter for doubt & solution study notes.
+ * Delegates parsing and editing token management to pure-Kotlin [RichTextMarkup]
+ * so display views, search, copy/share, and JVM unit tests share a single contract.
  */
 object SolutionTextFormatter {
 
@@ -65,204 +60,73 @@ object SolutionTextFormatter {
     fun format(raw: CharSequence?, darkSurface: Boolean): CharSequence {
         if (raw.isNullOrEmpty()) return ""
         val palette = paletteFor(darkSurface)
-        val ssb = SpannableStringBuilder(raw)
+        val parsed = RichTextMarkup.parse(raw)
+        val ssb = SpannableStringBuilder(parsed.plainText)
 
-        // 1. Apply inline color tags first (case-insensitive, supports nesting)
-        applyColorTagSpan(ssb, "red", palette.red)
-        applyColorTagSpan(ssb, "green", palette.green)
-        applyColorTagSpan(ssb, "yellow", palette.yellow)
-        applyColorTagSpan(ssb, "blue", palette.blue)
+        for (span in parsed.spans) {
+            val start = span.start.coerceIn(0, ssb.length)
+            val end = span.end.coerceIn(start, ssb.length)
+            if (end <= start) continue
+            when (val style = span.style) {
+                RichTextMarkup.Style.Bold -> ssb.setSpan(
+                    StyleSpan(Typeface.BOLD),
+                    start,
+                    end,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+                RichTextMarkup.Style.Underline -> ssb.setSpan(
+                    UnderlineSpan(),
+                    start,
+                    end,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+                is RichTextMarkup.Style.Color -> ssb.setSpan(
+                    ForegroundColorSpan(colorFor(palette, style.name)),
+                    start,
+                    end,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+        }
 
-        // 2. Apply bold (**text**) and underline (__text__) tokens
-        applyDelimitedSpan(ssb, "**") { StyleSpan(Typeface.BOLD) }
-        applyDelimitedSpan(ssb, "__") { UnderlineSpan() }
-
-        // 3. Auto-style common study-note prefixes at the start of lines
+        // Auto-style common study-note prefixes at the start of lines (without overriding explicit colors).
         applyStudyPrefixHighlights(ssb, palette)
-
         return ssb
     }
 
+    fun stripFormatting(raw: CharSequence?): String = RichTextMarkup.stripFormatting(raw)
+
     /**
-     * Wraps the current selection in [editText] with [prefix] and [suffix].
-     * If the selected text is already wrapped with the exact pair, toggles it off.
-     * If nothing is selected, inserts `prefix + suffix` and places the cursor inside.
-     * Keeps keyboard focus active on [editText].
+     * Wraps, toggles, or replaces inline formatting around the selection/cursor in [editText]
+     * via [RichTextMarkup.applyWrapper], keeping keyboard focus active.
      */
     fun wrapSelection(editText: EditText, prefix: String, suffix: String) {
         val editable = editText.text ?: return
-        val selStartRaw = editText.selectionStart
-        val selEndRaw = editText.selectionEnd
-        val rawStart = if (selStartRaw < 0 || selEndRaw < 0) editable.length else selStartRaw.coerceAtLeast(0)
-        val rawEnd = if (selStartRaw < 0 || selEndRaw < 0) editable.length else selEndRaw.coerceAtLeast(0)
-        val start = minOf(rawStart, rawEnd).coerceIn(0, editable.length)
-        val end = maxOf(rawStart, rawEnd).coerceIn(start, editable.length)
-
-        if (end > start) {
-            val selected = editable.subSequence(start, end).toString()
-            val candidateInner = if (selected.length >= prefix.length + suffix.length &&
-                selected.startsWith(prefix, ignoreCase = true) &&
-                selected.endsWith(suffix, ignoreCase = true)
-            ) {
-                selected.substring(prefix.length, selected.length - suffix.length)
-            } else {
-                null
-            }
-            // Guard against falsely unwrapping multi-span selections like "**a** **b**".
-            val alreadyWrappedInside = candidateInner != null &&
-                (if (prefix.equals(suffix, ignoreCase = true)) {
-                    !candidateInner.contains(prefix, ignoreCase = true)
-                } else {
-                    !candidateInner.contains(suffix, ignoreCase = true) ||
-                        candidateInner.indexOf(prefix, ignoreCase = true) in 0 until candidateInner.indexOf(suffix, ignoreCase = true)
-                })
-            val alreadyWrappedOutside = start >= prefix.length &&
-                end + suffix.length <= editable.length &&
-                editable.subSequence(start - prefix.length, start).toString()
-                    .equals(prefix, ignoreCase = true) &&
-                editable.subSequence(end, end + suffix.length).toString()
-                    .equals(suffix, ignoreCase = true)
-
-            when {
-                alreadyWrappedInside -> {
-                    val inner = selected.substring(prefix.length, selected.length - suffix.length)
-                    editable.replace(start, end, inner)
-                    editText.setSelection(start, (start + inner.length).coerceIn(0, editable.length))
-                }
-                alreadyWrappedOutside -> {
-                    editable.delete(end, end + suffix.length)
-                    editable.delete(start - prefix.length, start)
-                    val newStart = (start - prefix.length).coerceAtLeast(0)
-                    val newEnd = (end - prefix.length).coerceIn(newStart, editable.length)
-                    editText.setSelection(newStart, newEnd)
-                }
-                else -> {
-                    val wrapped = "$prefix$selected$suffix"
-                    editable.replace(start, end, wrapped)
-                    val selStart = (start + prefix.length).coerceIn(0, editable.length)
-                    val selEnd = (selStart + selected.length).coerceIn(selStart, editable.length)
-                    editText.setSelection(selStart, selEnd)
-                }
-            }
-        } else {
-            val pair = "$prefix$suffix"
-            editable.replace(start, start, pair)
-            val cursor = (start + prefix.length).coerceIn(0, editable.length)
-            editText.setSelection(cursor)
+        val currentText = editable.toString()
+        val result = RichTextMarkup.applyWrapper(
+            text = currentText,
+            selStartRaw = editText.selectionStart,
+            selEndRaw = editText.selectionEnd,
+            prefix = prefix,
+            suffix = suffix
+        )
+        if (result.text != currentText) {
+            editable.replace(0, editable.length, result.text)
         }
+        val selStart = result.selectionStart.coerceIn(0, editable.length)
+        val selEnd = result.selectionEnd.coerceIn(selStart, editable.length)
+        editText.setSelection(selStart, selEnd)
 
         if (!editText.hasFocus()) {
             editText.requestFocus()
         }
     }
 
-    private fun applyColorTagSpan(ssb: SpannableStringBuilder, tagName: String, color: Int) {
-        val openToken = "[$tagName]"
-        val closeToken = "[/$tagName]"
-        val openLen = openToken.length
-        val closeLen = closeToken.length
-
-        var searchFrom = 0
-        while (searchFrom < ssb.length) {
-            val openIdx = indexOfAsciiIgnoreCase(ssb, openToken, searchFrom)
-            if (openIdx < 0) break
-
-            // Support nesting of identical tags by tracking open/close depth
-            var depth = 1
-            var scan = openIdx + openLen
-            var matchCloseIdx = -1
-            while (scan < ssb.length) {
-                val nextOpen = indexOfAsciiIgnoreCase(ssb, openToken, scan)
-                val nextClose = indexOfAsciiIgnoreCase(ssb, closeToken, scan)
-                if (nextClose < 0) break
-                if (nextOpen in 0 until nextClose) {
-                    depth++
-                    scan = nextOpen + openLen
-                } else {
-                    depth--
-                    if (depth == 0) {
-                        matchCloseIdx = nextClose
-                        break
-                    }
-                    scan = nextClose + closeLen
-                }
-            }
-
-            if (matchCloseIdx < 0) {
-                // Unclosed tag: leave it literal and continue past it
-                searchFrom = openIdx + openLen
-                continue
-            }
-
-            val innerStart = openIdx + openLen
-            if (matchCloseIdx > innerStart) {
-                ssb.setSpan(
-                    ForegroundColorSpan(color),
-                    innerStart,
-                    matchCloseIdx,
-                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
-                // Remove closing tag first so opening index remains valid
-                ssb.delete(matchCloseIdx, matchCloseIdx + closeLen)
-                ssb.delete(openIdx, openIdx + openLen)
-                // Keep searchFrom at openIdx so nested identical tags inside are also processed
-                searchFrom = openIdx
-            } else {
-                // Empty pair like [red][/red]: skip without hanging
-                searchFrom = matchCloseIdx + closeLen
-            }
-        }
-    }
-
-    private fun indexOfAsciiIgnoreCase(text: CharSequence, tokenLower: String, fromIndex: Int): Int {
-        val tokenLen = tokenLower.length
-        val lastStart = text.length - tokenLen
-        if (fromIndex > lastStart || tokenLen == 0) return -1
-        for (i in fromIndex.coerceAtLeast(0)..lastStart) {
-            var matched = true
-            for (j in 0 until tokenLen) {
-                val ch = text[i + j]
-                val folded = if (ch in 'A'..'Z') (ch.code + 32).toChar() else ch
-                if (folded != tokenLower[j]) {
-                    matched = false
-                    break
-                }
-            }
-            if (matched) return i
-        }
-        return -1
-    }
-
-    private fun applyDelimitedSpan(
-        ssb: SpannableStringBuilder,
-        token: String,
-        spanFactory: () -> Any
-    ) {
-        val tokenLen = token.length
-        var searchFrom = 0
-        while (searchFrom < ssb.length) {
-            val text = ssb.toString()
-            val openIdx = text.indexOf(token, searchFrom)
-            if (openIdx < 0) break
-            val closeIdx = text.indexOf(token, openIdx + tokenLen)
-            if (closeIdx < 0) break
-
-            val innerStart = openIdx + tokenLen
-            if (closeIdx > innerStart) {
-                ssb.setSpan(
-                    spanFactory(),
-                    innerStart,
-                    closeIdx,
-                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
-                ssb.delete(closeIdx, closeIdx + tokenLen)
-                ssb.delete(openIdx, openIdx + tokenLen)
-                searchFrom = closeIdx - tokenLen
-            } else {
-                // Empty token pair (e.g. **** or ____): skip safely
-                searchFrom = closeIdx + tokenLen
-            }
-        }
+    private fun colorFor(palette: Palette, name: RichTextMarkup.ColorName): Int = when (name) {
+        RichTextMarkup.ColorName.RED -> palette.red
+        RichTextMarkup.ColorName.GREEN -> palette.green
+        RichTextMarkup.ColorName.YELLOW -> palette.yellow
+        RichTextMarkup.ColorName.BLUE -> palette.blue
     }
 
     private fun applyStudyPrefixHighlights(ssb: SpannableStringBuilder, palette: Palette) {
@@ -276,7 +140,6 @@ object SolutionTextFormatter {
             val spanEnd = (colonIdx + 1).coerceIn(spanStart, ssb.length)
             if (spanEnd <= spanStart) continue
 
-            // Always bold the study prefix label (unless an empty match)
             ssb.setSpan(
                 StyleSpan(Typeface.BOLD),
                 spanStart,
@@ -284,7 +147,7 @@ object SolutionTextFormatter {
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
             )
 
-            // Only apply auto-accent color if user didn't already apply an explicit color span there
+            // Only apply auto-accent color if user didn't already apply an explicit color span there.
             val existingColors = ssb.getSpans(spanStart, spanEnd, ForegroundColorSpan::class.java)
             if (existingColors.isEmpty()) {
                 val key = labelGroup.value.lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")

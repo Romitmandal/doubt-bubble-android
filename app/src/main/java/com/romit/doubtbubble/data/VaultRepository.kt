@@ -628,133 +628,15 @@ class VaultRepository private constructor(context: Context) {
     internal fun stageImportLocked(
         root: JSONObject?,
         referencedFolders: List<Triple<String, String?, String>> = emptyList()
-    ): StagedVaultImport {
-        val nextSubjects = subjects.toMutableList()
-        val nextChapters = chapters.toMutableList()
-        var addedSubjects = 0
-        var addedChapters = 0
-
-        if (root != null) {
-            val existingSubIds = nextSubjects.map { it.id }.toMutableSet()
-            val existingChIds = nextChapters.map { it.id }.toMutableSet()
-
-            val subArr = root.optJSONArray("subjects") ?: JSONArray()
-            var nextSubOrder = (nextSubjects.maxOfOrNull { it.sortOrder } ?: -1) + 1
-            for (i in 0 until subArr.length()) {
-                val obj = subArr.optJSONObject(i) ?: continue
-                val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
-                val name = sanitizeName(obj.optString("name")).takeIf { it.isNotBlank() } ?: continue
-                if (!existingSubIds.add(id)) continue
-                val color = obj.optString("colorHex", SUBJECT_COLORS.first())
-                    .takeIf { it.startsWith("#") && (it.length == 7 || it.length == 9) }
-                    ?: SUBJECT_COLORS.first()
-                nextSubjects.add(
-                    VaultSubject(
-                        id = id,
-                        name = name,
-                        colorHex = color,
-                        sortOrder = nextSubOrder++,
-                        createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis())
-                    )
-                )
-                addedSubjects++
-            }
-
-            val chArr = root.optJSONArray("chapters") ?: JSONArray()
-            val maxOrderByParentKey = mutableMapOf<String, Int>()
-            for (ch in nextChapters) {
-                val key = "${ch.subjectId}::${ch.parentChapterId.orEmpty()}"
-                val cur = maxOrderByParentKey[key] ?: -1
-                if (ch.sortOrder > cur) maxOrderByParentKey[key] = ch.sortOrder
-            }
-            val importedChapterIds = mutableListOf<String>()
-            for (i in 0 until chArr.length()) {
-                val obj = chArr.optJSONObject(i) ?: continue
-                val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
-                val subjectId = obj.optString("subjectId").takeIf { it.isNotBlank() } ?: continue
-                val name = sanitizeName(obj.optString("name")).takeIf { it.isNotBlank() } ?: continue
-                if (!existingChIds.add(id)) continue
-                if (!existingSubIds.contains(subjectId)) continue
-                val rawParent = if (obj.has("parentChapterId") && !obj.isNull("parentChapterId")) {
-                    obj.optString("parentChapterId").takeIf { it.isNotBlank() && it != id }
-                } else {
-                    null
-                }
-                val key = "$subjectId::${rawParent.orEmpty()}"
-                val nextOrder = (maxOrderByParentKey[key] ?: -1) + 1
-                maxOrderByParentKey[key] = nextOrder
-                nextChapters.add(
-                    VaultChapter(
-                        id = id,
-                        subjectId = subjectId,
-                        name = name,
-                        sortOrder = nextOrder,
-                        createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis()),
-                        parentChapterId = rawParent
-                    )
-                )
-                importedChapterIds.add(id)
-                addedChapters++
-            }
-
-            if (importedChapterIds.isNotEmpty()) {
-                val importedSet = importedChapterIds.toSet()
-                for (i in nextChapters.indices) {
-                    val ch = nextChapters[i]
-                    if (ch.id !in importedSet || ch.parentChapterId.isNullOrBlank()) continue
-                    if (effectiveParentIdIn(ch, nextChapters) == null) {
-                        nextChapters[i] = ch.copy(parentChapterId = null)
-                    }
-                }
-            }
-        }
-
-        for ((subjectId, chapterId, subjectNameHint) in referencedFolders) {
-            if (subjectId.isBlank()) continue
-            if (nextSubjects.none { it.id == subjectId }) {
-                val nextOrder = (nextSubjects.maxOfOrNull { it.sortOrder } ?: -1) + 1
-                val name = sanitizeName(subjectNameHint).ifBlank { "Restored Subject" }
-                nextSubjects.add(
-                    VaultSubject(
-                        id = subjectId,
-                        name = name,
-                        colorHex = SUBJECT_COLORS[nextOrder % SUBJECT_COLORS.size],
-                        sortOrder = nextOrder,
-                        createdAtMillis = System.currentTimeMillis()
-                    )
-                )
-                addedSubjects++
-            }
-            val targetChapterId = chapterId?.takeIf { it.isNotBlank() }
-            if (targetChapterId != null && nextChapters.none { it.id == targetChapterId }) {
-                val nextOrder = (nextChapters
-                    .filter { it.subjectId == subjectId && effectiveParentIdIn(it, nextChapters) == null }
-                    .maxOfOrNull { it.sortOrder } ?: -1) + 1
-                nextChapters.add(
-                    VaultChapter(
-                        id = targetChapterId,
-                        subjectId = subjectId,
-                        name = "Restored Folder",
-                        sortOrder = nextOrder,
-                        createdAtMillis = System.currentTimeMillis(),
-                        parentChapterId = null
-                    )
-                )
-                addedChapters++
-            }
-        }
-
-        return StagedVaultImport(
-            nextSubjects = nextSubjects,
-            nextChapters = nextChapters,
-            importedSubjects = addedSubjects,
-            importedChapters = addedChapters,
-            changed = addedSubjects > 0 || addedChapters > 0
-        )
-    }
+    ): StagedVaultImport = stageImportFromState(
+        existingSubjects = subjects,
+        existingChapters = chapters,
+        root = root,
+        referencedFolders = referencedFolders
+    )
 
     internal fun serializeState(subs: List<VaultSubject>, chs: List<VaultChapter>): String {
-        return buildJsonObject(subs, chs).toString()
+        return Companion.buildJsonObject(subs, chs).toString()
     }
 
     internal fun applyStagedImportLocked(staged: StagedVaultImport) {
@@ -769,6 +651,10 @@ class VaultRepository private constructor(context: Context) {
     internal fun notifyListenersExternal() {
         notifyListeners()
     }
+
+    internal fun subjectsSnapshotLocked(): List<VaultSubject> = subjects.toList()
+
+    internal fun chaptersSnapshotLocked(): List<VaultChapter> = chapters.toList()
 
     fun importFromJsonObject(root: JSONObject?): VaultImportResult {
         if (root == null) return VaultImportResult(0, 0)
@@ -892,63 +778,7 @@ class VaultRepository private constructor(context: Context) {
     private fun effectiveParentIdLocked(chapter: VaultChapter): String? =
         effectiveParentIdIn(chapter, chapters)
 
-    private fun effectiveParentIdIn(chapter: VaultChapter, allChapters: List<VaultChapter>): String? {
-        val rawParent = chapter.parentChapterId?.takeIf { it.isNotBlank() && it != chapter.id }
-            ?: return null
-        val byId = allChapters.associateBy { it.id }
-        val parent = byId[rawParent] ?: return null
-        if (parent.subjectId != chapter.subjectId) return null
-        // Detect cycles starting from parent back toward chapter.id
-        val visited = mutableSetOf(chapter.id)
-        var cur: VaultChapter? = parent
-        while (cur != null) {
-            if (!visited.add(cur.id)) return null
-            val nextId = cur.parentChapterId?.takeIf { it.isNotBlank() } ?: break
-            val next = byId[nextId] ?: break
-            if (next.subjectId != chapter.subjectId) break
-            cur = next
-        }
-        return rawParent
-    }
-
-    private fun buildJsonObjectLocked(): JSONObject = buildJsonObject(subjects, chapters)
-
-    private fun buildJsonObject(
-        subjectList: List<VaultSubject>,
-        chapterList: List<VaultChapter>
-    ): JSONObject {
-        val subArr = JSONArray()
-        for (s in subjectList) {
-            subArr.put(
-                JSONObject().apply {
-                    put("id", s.id)
-                    put("name", s.name)
-                    put("colorHex", s.colorHex)
-                    put("sortOrder", s.sortOrder)
-                    put("createdAtMillis", s.createdAtMillis)
-                }
-            )
-        }
-        val chArr = JSONArray()
-        for (c in chapterList) {
-            chArr.put(
-                JSONObject().apply {
-                    put("id", c.id)
-                    put("subjectId", c.subjectId)
-                    put("name", c.name)
-                    put("sortOrder", c.sortOrder)
-                    put("createdAtMillis", c.createdAtMillis)
-                    if (!c.parentChapterId.isNullOrBlank()) {
-                        put("parentChapterId", c.parentChapterId)
-                    }
-                }
-            )
-        }
-        return JSONObject().apply {
-            put("subjects", subArr)
-            put("chapters", chArr)
-        }
-    }
+    private fun buildJsonObjectLocked(): JSONObject = Companion.buildJsonObject(subjects, chapters)
 
     private fun saveToDiskLocked(): Boolean {
         if (loadFailedOnExistingData) {
@@ -1153,6 +983,197 @@ class VaultRepository private constructor(context: Context) {
             return raw.trim()
                 .replace(Regex("\\s+"), " ")
                 .take(40)
+        }
+
+        internal fun effectiveParentIdIn(chapter: VaultChapter, allChapters: List<VaultChapter>): String? {
+            val rawParent = chapter.parentChapterId?.takeIf { it.isNotBlank() && it != chapter.id }
+                ?: return null
+            val byId = allChapters.associateBy { it.id }
+            val parent = byId[rawParent] ?: return null
+            if (parent.subjectId != chapter.subjectId) return null
+            val visited = mutableSetOf(chapter.id)
+            var cur: VaultChapter? = parent
+            while (cur != null) {
+                if (!visited.add(cur.id)) return null
+                val nextId = cur.parentChapterId?.takeIf { it.isNotBlank() } ?: break
+                val next = byId[nextId] ?: break
+                if (next.subjectId != chapter.subjectId) break
+                cur = next
+            }
+            return rawParent
+        }
+
+        internal fun buildJsonObject(
+            subjectList: List<VaultSubject>,
+            chapterList: List<VaultChapter>
+        ): JSONObject {
+            val subArr = JSONArray()
+            for (s in subjectList) {
+                subArr.put(
+                    JSONObject().apply {
+                        put("id", s.id)
+                        put("name", s.name)
+                        put("colorHex", s.colorHex)
+                        put("sortOrder", s.sortOrder)
+                        put("createdAtMillis", s.createdAtMillis)
+                    }
+                )
+            }
+            val chArr = JSONArray()
+            for (c in chapterList) {
+                chArr.put(
+                    JSONObject().apply {
+                        put("id", c.id)
+                        put("subjectId", c.subjectId)
+                        put("name", c.name)
+                        put("sortOrder", c.sortOrder)
+                        put("createdAtMillis", c.createdAtMillis)
+                        if (!c.parentChapterId.isNullOrBlank()) {
+                            put("parentChapterId", c.parentChapterId)
+                        }
+                    }
+                )
+            }
+            return JSONObject().apply {
+                put("subjects", subArr)
+                put("chapters", chArr)
+            }
+        }
+
+        internal fun stageImportFromState(
+            existingSubjects: List<VaultSubject>,
+            existingChapters: List<VaultChapter>,
+            root: JSONObject?,
+            referencedFolders: List<Triple<String, String?, String>> = emptyList()
+        ): StagedVaultImport {
+            val nextSubjects = existingSubjects.toMutableList()
+            val nextChapters = existingChapters.toMutableList()
+            var addedSubjects = 0
+            var addedChapters = 0
+
+            if (root != null) {
+                val existingSubIds = nextSubjects.map { it.id }.toMutableSet()
+                val existingChIds = nextChapters.map { it.id }.toMutableSet()
+
+                val subArr = root.optJSONArray("subjects") ?: JSONArray()
+                var nextSubOrder = (nextSubjects.maxOfOrNull { it.sortOrder } ?: -1) + 1
+                for (i in 0 until subArr.length()) {
+                    val obj = subArr.optJSONObject(i) ?: continue
+                    val id = DoubtJsonCodec.optNonBlankString(obj, "id") ?: continue
+                    val name = DoubtJsonCodec.optNonBlankString(obj, "name")
+                        ?.let { sanitizeName(it) }
+                        ?.takeIf { it.isNotBlank() }
+                        ?: continue
+                    if (!existingSubIds.add(id)) continue
+                    val color = obj.optString("colorHex", SUBJECT_COLORS.first())
+                        .takeIf { it.startsWith("#") && (it.length == 7 || it.length == 9) }
+                        ?: SUBJECT_COLORS.first()
+                    nextSubjects.add(
+                        VaultSubject(
+                            id = id,
+                            name = name,
+                            colorHex = color,
+                            sortOrder = nextSubOrder++,
+                            createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis())
+                        )
+                    )
+                    addedSubjects++
+                }
+
+                val chArr = root.optJSONArray("chapters") ?: JSONArray()
+                val maxOrderByParentKey = mutableMapOf<String, Int>()
+                for (ch in nextChapters) {
+                    val key = "${ch.subjectId}::${ch.parentChapterId.orEmpty()}"
+                    val cur = maxOrderByParentKey[key] ?: -1
+                    if (ch.sortOrder > cur) maxOrderByParentKey[key] = ch.sortOrder
+                }
+                val importedChapterIds = mutableListOf<String>()
+                for (i in 0 until chArr.length()) {
+                    val obj = chArr.optJSONObject(i) ?: continue
+                    val id = DoubtJsonCodec.optNonBlankString(obj, "id") ?: continue
+                    val subjectId = DoubtJsonCodec.optNonBlankString(obj, "subjectId") ?: continue
+                    val name = DoubtJsonCodec.optNonBlankString(obj, "name")
+                        ?.let { sanitizeName(it) }
+                        ?.takeIf { it.isNotBlank() }
+                        ?: continue
+                    if (!existingChIds.add(id)) continue
+                    if (!existingSubIds.contains(subjectId)) continue
+                    val rawParent = if (obj.has("parentChapterId") && !obj.isNull("parentChapterId")) {
+                        obj.optString("parentChapterId").takeIf { it.isNotBlank() && it != id }
+                    } else {
+                        null
+                    }
+                    val key = "$subjectId::${rawParent.orEmpty()}"
+                    val nextOrder = (maxOrderByParentKey[key] ?: -1) + 1
+                    maxOrderByParentKey[key] = nextOrder
+                    nextChapters.add(
+                        VaultChapter(
+                            id = id,
+                            subjectId = subjectId,
+                            name = name,
+                            sortOrder = nextOrder,
+                            createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis()),
+                            parentChapterId = rawParent
+                        )
+                    )
+                    importedChapterIds.add(id)
+                    addedChapters++
+                }
+
+                if (importedChapterIds.isNotEmpty()) {
+                    val importedSet = importedChapterIds.toSet()
+                    for (i in nextChapters.indices) {
+                        val ch = nextChapters[i]
+                        if (ch.id !in importedSet || ch.parentChapterId.isNullOrBlank()) continue
+                        if (effectiveParentIdIn(ch, nextChapters) == null) {
+                            nextChapters[i] = ch.copy(parentChapterId = null)
+                        }
+                    }
+                }
+            }
+
+            for ((subjectId, chapterId, subjectNameHint) in referencedFolders) {
+                if (subjectId.isBlank()) continue
+                if (nextSubjects.none { it.id == subjectId }) {
+                    val nextOrder = (nextSubjects.maxOfOrNull { it.sortOrder } ?: -1) + 1
+                    val name = sanitizeName(subjectNameHint).ifBlank { "Restored Subject" }
+                    nextSubjects.add(
+                        VaultSubject(
+                            id = subjectId,
+                            name = name,
+                            colorHex = SUBJECT_COLORS[nextOrder % SUBJECT_COLORS.size],
+                            sortOrder = nextOrder,
+                            createdAtMillis = System.currentTimeMillis()
+                        )
+                    )
+                    addedSubjects++
+                }
+                val targetChapterId = chapterId?.takeIf { it.isNotBlank() }
+                if (targetChapterId != null && nextChapters.none { it.id == targetChapterId }) {
+                    val nextOrder = (nextChapters
+                        .filter { it.subjectId == subjectId && effectiveParentIdIn(it, nextChapters) == null }
+                        .maxOfOrNull { it.sortOrder } ?: -1) + 1
+                    nextChapters.add(
+                        VaultChapter(
+                            id = targetChapterId,
+                            subjectId = subjectId,
+                            name = "Restored Folder",
+                            sortOrder = nextOrder,
+                            createdAtMillis = System.currentTimeMillis(),
+                            parentChapterId = null
+                        )
+                    )
+                    addedChapters++
+                }
+            }
+
+            return StagedVaultImport(
+                nextSubjects = nextSubjects,
+                nextChapters = nextChapters,
+                importedSubjects = addedSubjects,
+                importedChapters = addedChapters,
+                changed = addedSubjects > 0 || addedChapters > 0
+            )
         }
     }
 }

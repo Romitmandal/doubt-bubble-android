@@ -22,6 +22,14 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 class McpBridgeService : Service() {
 
+    enum class State {
+        STOPPED,
+        STARTING,
+        RUNNING,
+        ERROR
+    }
+
+    private val serviceLock = Any()
     private var httpServer: McpHttpServer? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -33,37 +41,60 @@ class McpBridgeService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            stopServer()
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopServer(clearError = true)
+            stopForegroundCompat()
             stopSelf()
             return START_NOT_STICKY
         }
 
-        startForegroundCompat()
+        val foregroundOk = startForegroundCompat()
+        if (!foregroundOk) {
+            val message = lastError ?: "Could not start MCP Bridge foreground service"
+            updateState(State.ERROR, error = message, running = false)
+            Toast.makeText(this, "MCP Bridge failed to start: $message", Toast.LENGTH_LONG).show()
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
-        if (httpServer?.isRunning != true) {
+        synchronized(serviceLock) {
+            val existing = httpServer
+            if (existing != null && existing.isListening) {
+                updateState(State.RUNNING, error = null, running = true)
+                return START_STICKY
+            }
+            if (existing != null) {
+                runCatching { existing.stop() }
+                httpServer = null
+            }
+
+            updateState(State.STARTING, error = null, running = false)
             try {
                 val server = McpHttpServer(
                     context = this,
                     host = McpHttpServer.DEFAULT_HOST,
-                    port = McpHttpServer.DEFAULT_PORT
+                    port = McpHttpServer.DEFAULT_PORT,
+                    onUnexpectedStop = { reason -> handleUnexpectedServerStop(reason) }
                 )
                 server.start()
+                if (!server.isListening) {
+                    val err = server.lastError
+                        ?: "Server did not enter listening state on ${McpHttpServer.DEFAULT_HOST}:${McpHttpServer.DEFAULT_PORT}"
+                    runCatching { server.stop() }
+                    throw IllegalStateException(err)
+                }
                 httpServer = server
-                isRunning = true
-                lastError = null
-                notifyRunningChanged(true)
+                updateState(State.RUNNING, error = null, running = true)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start MCP Bridge server", e)
-                isRunning = false
-                lastError = e.message ?: "Could not bind ${McpHttpServer.DEFAULT_HOST}:${McpHttpServer.DEFAULT_PORT}"
-                notifyRunningChanged(false)
+                val message = e.message?.takeIf { it.isNotBlank() }
+                    ?: McpSocketServer.formatBindError(e, McpHttpServer.DEFAULT_HOST, McpHttpServer.DEFAULT_PORT)
+                updateState(State.ERROR, error = message, running = false)
                 Toast.makeText(
                     this,
-                    "MCP Bridge failed to start: ${lastError}",
+                    "MCP Bridge failed to start: $message",
                     Toast.LENGTH_LONG
                 ).show()
-                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopForegroundCompat()
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -72,66 +103,99 @@ class McpBridgeService : Service() {
     }
 
     override fun onDestroy() {
-        stopServer()
+        val preserveError = currentState == State.ERROR
+        stopServer(clearError = !preserveError)
         super.onDestroy()
     }
 
-    private fun stopServer() {
-        httpServer?.stop()
-        httpServer = null
-        isRunning = false
-        notifyRunningChanged(false)
+    private fun handleUnexpectedServerStop(reason: String) {
+        synchronized(serviceLock) {
+            httpServer = null
+            updateState(State.ERROR, error = reason, running = false)
+        }
+        mainHandler.post {
+            stopForegroundCompat()
+            stopSelf()
+        }
     }
 
-    private fun startForegroundCompat() {
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            getString(R.string.mcp_notification_channel_name),
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            setShowBadge(false)
-            setSound(null, null)
-            enableVibration(false)
+    private fun stopServer(clearError: Boolean) {
+        synchronized(serviceLock) {
+            val server = httpServer
+            httpServer = null
+            if (server != null) {
+                runCatching { server.stop() }
+            }
+            if (clearError) {
+                updateState(State.STOPPED, error = null, running = false)
+            } else {
+                updateState(currentState, error = lastError, running = false)
+            }
         }
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.createNotificationChannel(channel)
+    }
 
-        val openSettingsIntent = PendingIntent.getActivity(
-            this,
-            101,
-            SettingsActivity.createIntent(this).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+    private fun startForegroundCompat(): Boolean {
+        return try {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                getString(R.string.mcp_notification_channel_name),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
+            }
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.createNotificationChannel(channel)
 
-        val stopPendingIntent = PendingIntent.getService(
-            this,
-            102,
-            stopIntent(this),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_bubble)
-            .setContentTitle(getString(R.string.mcp_notification_title))
-            .setContentText(getString(R.string.mcp_notification_text))
-            .setOngoing(true)
-            .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .setContentIntent(openSettingsIntent)
-            .addAction(R.drawable.ic_close, getString(R.string.action_stop), stopPendingIntent)
-            .build()
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            val openSettingsIntent = PendingIntent.getActivity(
+                this,
+                101,
+                SettingsActivity.createIntent(this).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+
+            val stopPendingIntent = PendingIntent.getService(
+                this,
+                102,
+                stopIntent(this),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_bubble)
+                .setContentTitle(getString(R.string.mcp_notification_title))
+                .setContentText(getString(R.string.mcp_notification_text))
+                .setOngoing(true)
+                .setSilent(true)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                .setContentIntent(openSettingsIntent)
+                .addAction(R.drawable.ic_close, getString(R.string.action_stop), stopPendingIntent)
+                .build()
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to enter foreground mode for MCP Bridge", e)
+            lastError = e.message?.takeIf { it.isNotBlank() } ?: "Foreground notification denied by system"
+            false
+        }
+    }
+
+    private fun stopForegroundCompat() {
+        runCatching {
+            stopForeground(STOP_FOREGROUND_REMOVE)
         }
     }
 
@@ -144,6 +208,11 @@ class McpBridgeService : Service() {
 
         private val mainHandler = Handler(Looper.getMainLooper())
         private val runningListeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
+        private val stateListeners = CopyOnWriteArrayList<(State, String?) -> Unit>()
+
+        @Volatile
+        var currentState: State = State.STOPPED
+            private set
 
         @Volatile
         var isRunning: Boolean = false
@@ -167,10 +236,30 @@ class McpBridgeService : Service() {
             runningListeners.remove(listener)
         }
 
-        private fun notifyRunningChanged(running: Boolean) {
+        fun addStateListener(listener: (State, String?) -> Unit) {
+            stateListeners.addIfAbsent(listener)
+        }
+
+        fun removeStateListener(listener: (State, String?) -> Unit) {
+            stateListeners.remove(listener)
+        }
+
+        fun clearErrorIfStopped() {
+            if (!isRunning && currentState == State.ERROR) {
+                updateState(State.STOPPED, error = null, running = false)
+            }
+        }
+
+        private fun updateState(newState: State, error: String?, running: Boolean) {
+            currentState = newState
+            lastError = error
+            isRunning = running
             mainHandler.post {
                 for (listener in runningListeners) {
                     listener(running)
+                }
+                for (listener in stateListeners) {
+                    listener(newState, error)
                 }
             }
         }

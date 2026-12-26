@@ -680,7 +680,10 @@ class DoubtAdapter(
                 val notePreview = item.content.trim()
                 if (notePreview.isNotBlank()) {
                     binding.tvDoubtNotePreview.visibility = View.VISIBLE
-                    binding.tvDoubtNotePreview.text = notePreview
+                    binding.tvDoubtNotePreview.text = SolutionTextFormatter.format(
+                        notePreview,
+                        darkSurface = palette.isDark
+                    )
                 } else {
                     binding.tvDoubtNotePreview.visibility = View.GONE
                     binding.tvDoubtNotePreview.text = ""
@@ -696,7 +699,10 @@ class DoubtAdapter(
                 binding.tvDoubtNotePreview.text = ""
                 if (item.content.isNotBlank()) {
                     binding.tvDoubtContent.visibility = View.VISIBLE
-                    binding.tvDoubtContent.text = item.content
+                    binding.tvDoubtContent.text = SolutionTextFormatter.format(
+                        item.content,
+                        darkSurface = palette.isDark
+                    )
                 } else {
                     binding.tvDoubtContent.visibility = View.VISIBLE
                     binding.tvDoubtContent.text = "(No text details)"

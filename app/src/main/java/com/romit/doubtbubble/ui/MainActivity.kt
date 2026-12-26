@@ -58,6 +58,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.romit.doubtbubble.R
+import com.romit.doubtbubble.data.BackupArchiveManager
 import com.romit.doubtbubble.data.DoubtRepository
 import com.romit.doubtbubble.data.DoubtRepository.DoubtFilter
 import com.romit.doubtbubble.data.DoubtRepository.SessionGroup
@@ -66,13 +67,13 @@ import com.romit.doubtbubble.data.VaultRepository
 import com.romit.doubtbubble.databinding.ActivityMainBinding
 import com.romit.doubtbubble.databinding.DialogRenameSessionBinding
 import com.romit.doubtbubble.model.DoubtItem
+import com.romit.doubtbubble.model.RichTextMarkup
 import com.romit.doubtbubble.model.VaultChapter
 import com.romit.doubtbubble.model.VaultSubject
 import com.romit.doubtbubble.service.OcrHelper
 import com.romit.doubtbubble.service.OverlayService
 import java.io.File
 import java.io.FileOutputStream
-import java.io.InputStreamReader
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -202,7 +203,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val createBackupLauncher = registerForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
+        ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
         if (uri != null) saveBackupToUri(uri)
     }
@@ -1403,7 +1404,7 @@ class MainActivity : AppCompatActivity() {
             repository = repository,
             vaultRepo = vaultRepo,
             onSaveBackupFile = {
-                val suggestedName = "doubtbubble-backup-${LocalDate.now()}.json"
+                val suggestedName = "doubtbubble-backup-${LocalDate.now()}.zip"
                 try {
                     createBackupLauncher.launch(suggestedName)
                 } catch (_: Exception) {
@@ -1412,7 +1413,15 @@ class MainActivity : AppCompatActivity() {
             },
             onRestoreBackupFile = {
                 try {
-                    importBackupLauncher.launch(arrayOf("application/json", "text/*"))
+                    importBackupLauncher.launch(
+                        arrayOf(
+                            "application/zip",
+                            "application/x-zip-compressed",
+                            "application/json",
+                            "text/*",
+                            "application/octet-stream"
+                        )
+                    )
                 } catch (_: Exception) {
                     Toast.makeText(this, "No file picker available on this device", Toast.LENGTH_SHORT).show()
                 }
@@ -1422,25 +1431,26 @@ class MainActivity : AppCompatActivity() {
 
     private fun saveBackupToUri(uri: Uri) {
         if (backupExecutor.isShutdown) return
-        Toast.makeText(this, "Saving backup…", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Saving backup archive…", Toast.LENGTH_SHORT).show()
         try {
             backupExecutor.execute {
-                val ok = try {
-                    val json = repository.exportBackupV2Json(vaultRepo)
-                    contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(json.toByteArray(Charsets.UTF_8))
-                        out.flush()
+                val outcome = try {
+                    val exportResult = contentResolver.openOutputStream(uri)?.use { out ->
+                        repository.exportBackupArchiveToStream(out, vaultRepo)
                     } ?: throw IllegalStateException("Could not open output stream")
-                    true
-                } catch (_: Exception) {
-                    false
+                    Result.success(exportResult)
+                } catch (e: Exception) {
+                    Result.failure(e)
                 }
                 runOnUiThread {
-                    if (!isFinishing && !isDestroyed) {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    outcome.onSuccess { res ->
+                        DoubtShareHelper.presentBackupExportResult(this, res)
+                    }.onFailure { err ->
                         Toast.makeText(
                             this,
-                            if (ok) "Backup saved (.json)" else "Failed to save backup file",
-                            Toast.LENGTH_SHORT
+                            "Failed to save backup archive: ${err.message ?: "I/O error"}",
+                            Toast.LENGTH_LONG
                         ).show()
                     }
                 }
@@ -1460,53 +1470,29 @@ class MainActivity : AppCompatActivity() {
                     } catch (_: Exception) {
                         -1L
                     }
-                    if (declaredSize > MAX_BACKUP_BYTES) {
-                        throw IllegalArgumentException("Backup file is too large (max 10 MB)")
+                    if (declaredSize > MAX_BACKUP_ARCHIVE_BYTES) {
+                        throw IllegalArgumentException(
+                            "Backup file is too large (max ${MAX_BACKUP_ARCHIVE_BYTES / (1024 * 1024)} MB)"
+                        )
                     }
-                    val raw = contentResolver.openInputStream(uri)?.use { input ->
-                        val reader = InputStreamReader(input, Charsets.UTF_8)
-                        val sb = StringBuilder()
-                        val buf = CharArray(8192)
-                        var totalChars = 0
-                        while (true) {
-                            val read = reader.read(buf)
-                            if (read < 0) break
-                            totalChars += read
-                            if (totalChars > MAX_BACKUP_BYTES) {
-                                throw IllegalArgumentException("Backup file is too large (max 10 MB)")
-                            }
-                            sb.append(buf, 0, read)
-                        }
-                        sb.toString()
+                    val result = contentResolver.openInputStream(uri)?.use { input ->
+                        repository.importBackupArchive(
+                            inputStream = input,
+                            vaultRepo = vaultRepo,
+                            maxCompressedBytes = MAX_BACKUP_ARCHIVE_BYTES
+                        )
                     } ?: throw IllegalArgumentException("Could not read selected file")
-                    Result.success(repository.importBackupJson(raw, vaultRepo))
+                    Result.success(result)
                 } catch (e: Exception) {
                     Result.failure(e)
                 }
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     outcome.onSuccess { res ->
-                        val folders = res.importedSubjects + res.importedChapters
-                        val msg = buildString {
-                            append("Imported ${res.importedDoubts} doubt")
-                            if (res.importedDoubts != 1) append("s")
-                            append(" & $folders Vault folder")
-                            if (folders != 1) append("s")
-                            if (res.skippedDuplicates > 0) {
-                                append(" (${res.skippedDuplicates} duplicate")
-                                if (res.skippedDuplicates != 1) append("s")
-                                append(" skipped)")
-                            }
-                            if (res.missingImagesCount > 0) {
-                                append(" • ${res.missingImagesCount} missing image")
-                                if (res.missingImagesCount != 1) append("s")
-                                append(" not found on device")
-                            }
-                        }
-                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                        DoubtShareHelper.presentBackupImportResult(this, res)
                         refreshAllViews()
                     }.onFailure { err ->
-                        val reason = err.message?.takeIf { it.isNotBlank() } ?: "Invalid JSON backup"
+                        val reason = err.message?.takeIf { it.isNotBlank() } ?: "Invalid backup file"
                         Toast.makeText(this, "Import failed: $reason", Toast.LENGTH_LONG).show()
                     }
                 }
@@ -2344,11 +2330,13 @@ class MainActivity : AppCompatActivity() {
         if (rawQuery.isBlank()) return true
         val q = rawQuery.lowercase()
         val vaultBreadcrumb = vaultRepo.formatBreadcrumbPath(item.vaultSubjectId, item.vaultChapterId)
+        val cleanContent = RichTextMarkup.stripFormatting(item.content)
+        val cleanSolution = RichTextMarkup.stripFormatting(item.solutionText)
         return item.shortCode.lowercase().contains(q) ||
             item.title.lowercase().contains(q) ||
             item.questionLabel.orEmpty().lowercase().contains(q) ||
-            item.content.lowercase().contains(q) ||
-            item.solutionText.lowercase().contains(q) ||
+            cleanContent.lowercase().contains(q) ||
+            cleanSolution.lowercase().contains(q) ||
             item.ocrText.lowercase().contains(q) ||
             item.subject.lowercase().contains(q) ||
             item.sessionLabel.lowercase().contains(q) ||
@@ -3380,6 +3368,7 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
                 if (!added.persisted) {
+                    runCatching { File(savedPath).delete() }
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed) {
                             Toast.makeText(
@@ -3499,7 +3488,11 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
                     persistedBatchCount = addedResults.size
-                    if (addedResults.isNotEmpty()) {
+                    if (addedResults.isEmpty()) {
+                        for (path in savedPaths) {
+                            runCatching { File(path).delete() }
+                        }
+                    } else {
                         OcrHelper.scanItemsAsync(
                             this,
                             addedResults.mapNotNull { res -> res.item.imagePath?.let { res.item.id to it } }
@@ -4802,7 +4795,7 @@ class MainActivity : AppCompatActivity() {
 
         private const val MAX_IMPORT_DIM_PX = 2048
         private const val IMPORT_JPEG_QUALITY = 80
-        private const val MAX_BACKUP_BYTES = 10L * 1024L * 1024L
+        private const val MAX_BACKUP_ARCHIVE_BYTES = BackupArchiveManager.MAX_COMPRESSED_ARCHIVE_BYTES
         private const val UNDO_DURATION_MS = 4000L
         private const val EXAM_PACE_TICK_MS = 15_000L
 

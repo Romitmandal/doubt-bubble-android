@@ -5,9 +5,12 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.romit.doubtbubble.model.DoubtItem
+import com.romit.doubtbubble.model.RichTextMarkup
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -35,14 +38,6 @@ class DoubtRepository private constructor(context: Context) {
                 entries.firstOrNull { it.key == key } ?: NEWEST
         }
     }
-
-    data class BackupImportResult(
-        val importedDoubts: Int,
-        val importedSubjects: Int,
-        val importedChapters: Int,
-        val skippedDuplicates: Int,
-        val missingImagesCount: Int = 0
-    )
 
     data class StorageStats(
         val screenshotCount: Int,
@@ -107,6 +102,7 @@ class DoubtRepository private constructor(context: Context) {
     private val appContext = context.applicationContext
     private val storageFile = File(appContext.filesDir, "doubts.json")
     private val capturesDir = File(appContext.filesDir, CAPTURES_DIR_NAME)
+    private val attachmentsDir = File(appContext.filesDir, BackupArchiveManager.ATTACHMENTS_DIR_NAME)
     private val refPrefs = appContext.getSharedPreferences(REF_PREFS_NAME, Context.MODE_PRIVATE)
     private val lock = RepoLock.LOCK
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -577,6 +573,7 @@ class DoubtRepository private constructor(context: Context) {
                 val item = iterator.next()
                 if (item.id == id) {
                     item.imagePath?.let { pathsToDelete.add(it) }
+                    pathsToDelete.addAll(item.attachmentPaths)
                     iterator.remove()
                     changed = true
                 }
@@ -642,6 +639,7 @@ class DoubtRepository private constructor(context: Context) {
                 val item = iterator.next()
                 if (item.trashed) {
                     item.imagePath?.let { pathsToCheck.add(it) }
+                    pathsToCheck.addAll(item.attachmentPaths)
                     iterator.remove()
                     count++
                 }
@@ -675,6 +673,7 @@ class DoubtRepository private constructor(context: Context) {
                 val trashedTs = item.trashedAt ?: continue
                 if (trashedTs <= cutoffMillis) {
                     item.imagePath?.let { pathsToCheck.add(it) }
+                    pathsToCheck.addAll(item.attachmentPaths)
                     iterator.remove()
                     count++
                 }
@@ -1529,6 +1528,7 @@ class DoubtRepository private constructor(context: Context) {
                         i++
                     } else {
                         item.imagePath?.let { pathsToDelete.add(it) }
+                        pathsToDelete.addAll(item.attachmentPaths)
                         doubts.removeAt(i)
                         deletedCount++
                         mutated = true
@@ -1579,6 +1579,7 @@ class DoubtRepository private constructor(context: Context) {
                         i++
                     } else {
                         item.imagePath?.let { pathsToDelete.add(it) }
+                        pathsToDelete.addAll(item.attachmentPaths)
                         doubts.removeAt(i)
                         deletedCount++
                         mutated = true
@@ -2474,6 +2475,7 @@ class DoubtRepository private constructor(context: Context) {
                 val item = iterator.next()
                 if (ids.contains(item.id)) {
                     item.imagePath?.let { pathsToDelete.add(it) }
+                    pathsToDelete.addAll(item.attachmentPaths)
                     iterator.remove()
                     count++
                 }
@@ -2523,6 +2525,7 @@ class DoubtRepository private constructor(context: Context) {
                         continue
                     }
                     item.imagePath?.let { pathsToDelete.add(it) }
+                    pathsToDelete.addAll(item.attachmentPaths)
                     iterator.remove()
                     count++
                 }
@@ -2565,6 +2568,7 @@ class DoubtRepository private constructor(context: Context) {
                 }
                 if (isExpired) {
                     item.imagePath?.let { pathsToDelete.add(it) }
+                    pathsToDelete.addAll(item.attachmentPaths)
                     iterator.remove()
                     count++
                 }
@@ -2614,169 +2618,135 @@ class DoubtRepository private constructor(context: Context) {
         return JSONObject().apply {
             put("backupVersion", 2)
             put("exportedAtMillis", System.currentTimeMillis())
+            put("sourcePackage", appContext.packageName)
             put("doubts", doubtsArr)
             put("vault", vaultObj)
         }.toString(2)
     }
 
-    fun importBackupJson(rawJson: String, vaultRepo: VaultRepository): BackupImportResult {
-        val trimmed = rawJson.trim()
-        if (trimmed.isEmpty()) throw IllegalArgumentException("Backup file is empty")
-
-        val doubtsArr: JSONArray
-        val vaultObj: JSONObject?
-        if (trimmed.startsWith("{")) {
-            val root = JSONObject(trimmed)
-            doubtsArr = root.optJSONArray("doubts")
-                ?: throw IllegalArgumentException("Missing \"doubts\" array in backup JSON")
-            vaultObj = if (root.has("vault") && !root.isNull("vault")) {
-                root.optJSONObject("vault")
-                    ?: throw IllegalArgumentException("Invalid \"vault\" section in backup JSON")
-            } else {
-                null
-            }
-        } else if (trimmed.startsWith("[")) {
-            doubtsArr = JSONArray(trimmed)
-            vaultObj = null
-        } else {
-            throw IllegalArgumentException("Unsupported JSON format")
+    /**
+     * Exports a portable v3 `.zip` backup archive containing `backup.json` (with relative media
+     * references and SHA-256 manifest) plus actual image and attachment file payloads.
+     */
+    fun exportBackupArchiveToStream(
+        outputStream: OutputStream,
+        vaultRepo: VaultRepository
+    ): BackupArchiveManager.BackupExportResult {
+        val source = synchronized(lock) {
+            val subjectsSnap = vaultRepo.subjectsSnapshotLocked()
+            val chaptersSnap = vaultRepo.chaptersSnapshotLocked()
+            BackupArchiveManager.ExportSource(
+                doubts = doubts.toList(),
+                subjects = subjectsSnap,
+                chapters = chaptersSnap,
+                vaultJson = VaultRepository.buildJsonObject(subjectsSnap, chaptersSnap),
+                sourcePackage = appContext.packageName,
+                capturesDir = capturesDir,
+                attachmentsDir = attachmentsDir
+            )
         }
+        return BackupArchiveManager.exportArchiveToStream(source, outputStream)
+    }
 
-        // Stage and validate Vault data and every doubt record BEFORE mutating any repository.
-        vaultRepo.validateImportJson(vaultObj)
-        val parsedItems = ArrayList<DoubtItem>(doubtsArr.length())
-        var missingImagesCount = 0
-        for (i in 0 until doubtsArr.length()) {
-            val obj = doubtsArr.optJSONObject(i)
-                ?: throw IllegalArgumentException("Invalid doubt entry at index $i")
-            val hadRawImage = obj.has("imagePath") && !obj.isNull("imagePath") &&
-                obj.optString("imagePath").isNotBlank()
-            val parsed = parseDoubtJson(obj, validateLocalImageExists = true)
-            if (hadRawImage && parsed.imagePath == null) {
-                missingImagesCount++
-            }
-            parsedItems.add(parsed)
-        }
-
-        var importedSubs = 0
-        var importedChs = 0
-        var importedDoubts = 0
-        var skippedDuplicates = 0
-        var vaultChanged = false
-
+    /**
+     * Imports either a portable v3 `.zip` backup archive (restoring all embedded images and
+     * supported attachments into this app's private storage) or a legacy `.json` backup.
+     */
+    fun importBackupArchive(
+        inputStream: InputStream,
+        vaultRepo: VaultRepository,
+        maxCompressedBytes: Long = BackupArchiveManager.MAX_COMPRESSED_ARCHIVE_BYTES
+    ): BackupArchiveManager.BackupImportResult {
+        val plan: BackupArchiveManager.ImportCommitPlan
         synchronized(lock) {
-            if (loadFailedOnExistingData) {
-                throw IllegalStateException(
-                    lastLoadError ?: "Cannot restore backup while doubts.json failed to load"
-                )
-            }
-            if (vaultRepo.isReadOnly) {
-                throw IllegalStateException(
-                    vaultRepo.lastLoadError ?: "Cannot restore backup while vault_folders.json failed to load"
-                )
-            }
-
-            val existingIds = doubts.map { it.id }.toMutableSet()
-            val existingCodes = doubts
-                .mapNotNull { it.shortCode.trim().takeIf(String::isNotEmpty)?.lowercase(Locale.ROOT) }
-                .toMutableSet()
-
-            var nextShortCodeCandidate = refPrefs.getInt(KEY_NEXT_SHORT_CODE, 1).coerceAtLeast(1)
-            val maxExistingCode = doubts.mapNotNull { DoubtItem.parseShortCodeNumber(it.shortCode) }.maxOrNull() ?: 0
-            if (maxExistingCode >= nextShortCodeCandidate) {
-                nextShortCodeCandidate = maxExistingCode + 1
-            }
-            val initialShortCodeCounter = refPrefs.getInt(KEY_NEXT_SHORT_CODE, 1)
-
-            val stagedNewItems = mutableListOf<DoubtItem>()
-            for (item in parsedItems) {
-                if (!existingIds.add(item.id)) {
-                    skippedDuplicates++
-                    continue
-                }
-                val candidateCode = item.shortCode.trim()
-                val finalItem = if (candidateCode.isBlank() ||
-                    !existingCodes.add(candidateCode.lowercase(Locale.ROOT))
-                ) {
-                    var fresh: String
-                    do {
-                        fresh = DoubtItem.formatShortCode(nextShortCodeCandidate++)
-                    } while (!existingCodes.add(fresh.lowercase(Locale.ROOT)))
-                    item.copy(shortCode = fresh)
-                } else {
-                    val parsedNum = DoubtItem.parseShortCodeNumber(candidateCode)
-                    if (parsedNum != null && parsedNum >= nextShortCodeCandidate) {
-                        nextShortCodeCandidate = parsedNum + 1
-                    }
-                    item
-                }
-                stagedNewItems.add(finalItem)
-            }
-
-            val referencedFolders = stagedNewItems
-                .filter { it.isVaulted && !it.vaultSubjectId.isNullOrBlank() }
-                .map { Triple(it.vaultSubjectId!!, it.vaultChapterId, it.subject) }
-
-            val stagedVault = vaultRepo.stageImportLocked(vaultObj, referencedFolders)
-            val chapterSubjectById = stagedVault.nextChapters.associate { it.id to it.subjectId }
-            val normalizedNewItems = stagedNewItems.map { item ->
-                if (item.isVaulted && !item.vaultChapterId.isNullOrBlank()) {
-                    val actualSubjectId = chapterSubjectById[item.vaultChapterId]
-                    if (actualSubjectId != null && actualSubjectId != item.vaultSubjectId) {
-                        item.copy(vaultSubjectId = actualSubjectId)
-                    } else {
-                        item
-                    }
-                } else {
-                    item
-                }
-            }
-
-            val stagedAllDoubts = ArrayList<DoubtItem>(doubts.size + normalizedNewItems.size).apply {
-                addAll(doubts)
-                addAll(normalizedNewItems)
-            }
-
-            if (stagedVault.changed || normalizedNewItems.isNotEmpty()) {
-                val vaultPayload = vaultRepo.serializeState(stagedVault.nextSubjects, stagedVault.nextChapters)
-                val doubtsPayload = buildJsonArrayFrom(stagedAllDoubts).toString()
-
-                AtomicJsonStore.BackupTransaction.commitTwoFiles(
-                    baseDir = appContext.filesDir,
-                    vaultFile = vaultRepo.storageFileRef(),
-                    vaultPayload = vaultPayload,
-                    doubtsFile = storageFile,
-                    doubtsPayload = doubtsPayload
-                )
-
-                vaultRepo.applyStagedImportLocked(stagedVault)
-                vaultChanged = stagedVault.changed
-                importedSubs = stagedVault.importedSubjects
-                importedChs = stagedVault.importedChapters
-
-                if (normalizedNewItems.isNotEmpty()) {
-                    doubts.addAll(normalizedNewItems)
-                    importedDoubts = normalizedNewItems.size
-                    if (nextShortCodeCandidate != initialShortCodeCounter) {
-                        refPrefs.edit().putInt(KEY_NEXT_SHORT_CODE, nextShortCodeCandidate).commit()
-                    }
-                }
-                lastWriteError = null
-            }
+            val importCtx = BackupArchiveManager.ImportContext(
+                baseDir = appContext.filesDir,
+                capturesDir = capturesDir,
+                attachmentsDir = attachmentsDir,
+                vaultFile = vaultRepo.storageFileRef(),
+                doubtsFile = storageFile,
+                existingDoubts = doubts.toList(),
+                existingSubjects = vaultRepo.subjectsSnapshotLocked(),
+                existingChapters = vaultRepo.chaptersSnapshotLocked(),
+                initialShortCodeCounter = refPrefs.getInt(KEY_NEXT_SHORT_CODE, 1),
+                isDoubtsReadOnly = loadFailedOnExistingData,
+                isVaultReadOnly = vaultRepo.isReadOnly,
+                doubtsReadOnlyReason = lastLoadError,
+                vaultReadOnlyReason = vaultRepo.lastLoadError
+            )
+            plan = BackupArchiveManager.importFromStream(
+                inputStream = inputStream,
+                context = importCtx,
+                maxCompressedBytes = maxCompressedBytes
+            )
+            applyImportPlanLocked(plan, vaultRepo)
         }
-        if (vaultChanged) {
+        notifyAfterImport(plan, vaultRepo)
+        return plan.result
+    }
+
+    fun importBackupJson(
+        rawJson: String,
+        vaultRepo: VaultRepository
+    ): BackupArchiveManager.BackupImportResult {
+        val plan: BackupArchiveManager.ImportCommitPlan
+        synchronized(lock) {
+            val importCtx = BackupArchiveManager.ImportContext(
+                baseDir = appContext.filesDir,
+                capturesDir = capturesDir,
+                attachmentsDir = attachmentsDir,
+                vaultFile = vaultRepo.storageFileRef(),
+                doubtsFile = storageFile,
+                existingDoubts = doubts.toList(),
+                existingSubjects = vaultRepo.subjectsSnapshotLocked(),
+                existingChapters = vaultRepo.chaptersSnapshotLocked(),
+                initialShortCodeCounter = refPrefs.getInt(KEY_NEXT_SHORT_CODE, 1),
+                isDoubtsReadOnly = loadFailedOnExistingData,
+                isVaultReadOnly = vaultRepo.isReadOnly,
+                doubtsReadOnlyReason = lastLoadError,
+                vaultReadOnlyReason = vaultRepo.lastLoadError
+            )
+            plan = BackupArchiveManager.importLegacyJson(rawJson, importCtx)
+            applyImportPlanLocked(plan, vaultRepo)
+        }
+        notifyAfterImport(plan, vaultRepo)
+        return plan.result
+    }
+
+    private fun applyImportPlanLocked(
+        plan: BackupArchiveManager.ImportCommitPlan,
+        vaultRepo: VaultRepository
+    ) {
+        if (plan.vaultChanged) {
+            vaultRepo.applyStagedImportLocked(
+                VaultRepository.StagedVaultImport(
+                    nextSubjects = plan.nextSubjects,
+                    nextChapters = plan.nextChapters,
+                    importedSubjects = plan.result.importedSubjects,
+                    importedChapters = plan.result.importedChapters,
+                    changed = true
+                )
+            )
+        }
+        if (plan.addedDoubts.isNotEmpty()) {
+            doubts.addAll(plan.addedDoubts)
+            commitShortCodeCounterLocked(plan.nextShortCodeCounter)
+        }
+        if (plan.vaultChanged || plan.addedDoubts.isNotEmpty()) {
+            lastWriteError = null
+        }
+    }
+
+    private fun notifyAfterImport(
+        plan: BackupArchiveManager.ImportCommitPlan,
+        vaultRepo: VaultRepository
+    ) {
+        if (plan.vaultChanged) {
             vaultRepo.notifyListenersExternal()
         }
-        if (importedDoubts > 0) {
+        if (plan.addedDoubts.isNotEmpty()) {
             notifyListeners()
         }
-        return BackupImportResult(
-            importedDoubts = importedDoubts,
-            importedSubjects = importedSubs,
-            importedChapters = importedChs,
-            skippedDuplicates = skippedDuplicates,
-            missingImagesCount = missingImagesCount
-        )
     }
 
     private fun isSyntheticSectionId(sid: String?): Boolean {
@@ -2973,11 +2943,45 @@ class DoubtRepository private constructor(context: Context) {
         }
     }
 
+    private fun attachmentsDirCanonicalPrefix(): String {
+        val dirCanonical = try {
+            attachmentsDir.canonicalPath
+        } catch (_: Exception) {
+            attachmentsDir.absolutePath
+        }
+        return if (dirCanonical.endsWith(File.separator)) {
+            dirCanonical
+        } else {
+            dirCanonical + File.separator
+        }
+    }
+
+    private fun isInsideMediaDir(
+        file: File,
+        capturesPrefix: String = capturesDirCanonicalPrefix(),
+        attachmentsPrefix: String = attachmentsDirCanonicalPrefix()
+    ): Boolean {
+        return try {
+            val canonical = file.canonicalPath
+            canonical.startsWith(capturesPrefix) || canonical.startsWith(attachmentsPrefix)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun deleteCaptureFilesLocked(paths: List<String>) {
         if (paths.isEmpty()) return
-        val dirPrefix = capturesDirCanonicalPrefix()
+        val capturesPrefix = capturesDirCanonicalPrefix()
+        val attachmentsPrefix = attachmentsDirCanonicalPrefix()
         val referencedCanonicalPaths = doubts
-            .mapNotNull { it.imagePath?.takeIf(String::isNotBlank) }
+            .flatMap { item ->
+                buildList {
+                    item.imagePath?.takeIf(String::isNotBlank)?.let { add(it) }
+                    for (att in item.attachmentPaths) {
+                        if (att.isNotBlank()) add(att)
+                    }
+                }
+            }
             .mapNotNull { path -> runCatching { File(path).canonicalPath }.getOrNull() }
             .toSet()
         val deletedCanonical = mutableSetOf<String>()
@@ -2987,7 +2991,7 @@ class DoubtRepository private constructor(context: Context) {
                 val canonical = runCatching { file.canonicalPath }.getOrNull() ?: continue
                 if (canonical in referencedCanonicalPaths) continue
                 if (!deletedCanonical.add(canonical)) continue
-                if (isInsideCapturesDir(file, dirPrefix) && file.exists()) {
+                if (isInsideMediaDir(file, capturesPrefix, attachmentsPrefix) && file.exists()) {
                     file.delete()
                 }
             } catch (_: Exception) {
@@ -3007,8 +3011,9 @@ class DoubtRepository private constructor(context: Context) {
                 sb.append(" (Solved)")
             }
             sb.append("\n")
-            if (item.content.isNotBlank()) {
-                sb.append(item.content.trim())
+            val cleanBody = RichTextMarkup.stripFormatting(item.content).trim()
+            if (cleanBody.isNotBlank()) {
+                sb.append(cleanBody)
                 sb.append("\n")
             }
             if (index < items.lastIndex) {
@@ -3169,173 +3174,21 @@ class DoubtRepository private constructor(context: Context) {
     }
 
     private fun parseDoubtJson(obj: JSONObject, validateLocalImageExists: Boolean): DoubtItem {
-        val sessionId = if (obj.has("sessionId") && !obj.isNull("sessionId")) {
-            obj.optString("sessionId").takeIf { it.isNotBlank() }
-        } else {
-            null
-        }
-        val sessionStart = if (obj.has("sessionStartMillis") && !obj.isNull("sessionStartMillis")) {
-            obj.optLong("sessionStartMillis").takeIf { it > 0L }
-        } else {
-            null
-        }
-        val sessionEnd = if (obj.has("sessionEndMillis") && !obj.isNull("sessionEndMillis")) {
-            obj.optLong("sessionEndMillis").takeIf { it > 0L }
-        } else {
-            null
-        }
-        val rawImagePath = if (obj.has("imagePath") && !obj.isNull("imagePath")) {
-            obj.optString("imagePath").takeIf { it.isNotBlank() }
-        } else {
-            null
-        }
-        val imagePath = if (validateLocalImageExists && rawImagePath != null) {
+        val rawImagePath = DoubtJsonCodec.optNonBlankString(obj, "imagePath")
+        val resolvedImage = if (validateLocalImageExists && rawImagePath != null) {
             val file = File(rawImagePath)
-            if (file.exists() && isInsideCapturesDir(file)) rawImagePath else null
+            if (file.exists() && isInsideMediaDir(file)) rawImagePath else null
         } else {
             rawImagePath
         }
-        val questionLabel = if (obj.has("questionLabel") && !obj.isNull("questionLabel")) {
-            obj.optString("questionLabel").takeIf { it.isNotBlank() }
-        } else {
-            null
-        }
-        val category = obj.optString("category", DoubtItem.CATEGORY_NOTE)
-            .takeIf { it.isNotBlank() } ?: DoubtItem.CATEGORY_NOTE
-        val legacyResolved = obj.optBoolean("resolved", false)
-        val isSolved = if (obj.has("isSolved")) {
-            obj.optBoolean("isSolved", legacyResolved)
-        } else {
-            legacyResolved
-        }
-        val syncedSolved = isSolved || legacyResolved
-        val vaultSubjectId = if (obj.has("vaultSubjectId") && !obj.isNull("vaultSubjectId")) {
-            obj.optString("vaultSubjectId").takeIf { it.isNotBlank() }
-        } else {
-            null
-        }
-        val vaultChapterId = if (obj.has("vaultChapterId") && !obj.isNull("vaultChapterId")) {
-            obj.optString("vaultChapterId").takeIf { it.isNotBlank() }
-        } else {
-            null
-        }
-        val isVaulted = obj.optBoolean("isVaulted", false) &&
-            !vaultSubjectId.isNullOrBlank()
-        val isDirectVaultNote = isVaulted && obj.optBoolean("isDirectVaultNote", false)
-        val tagsArr = obj.optJSONArray("tags")
-        val loadedTags = if (tagsArr != null) {
-            val rawList = mutableListOf<String>()
-            for (t in 0 until tagsArr.length()) {
-                val tag = tagsArr.optString(t)
-                if (tag.isNotBlank()) rawList.add(tag)
-            }
-            DoubtItem.normalizeTags(rawList)
-        } else {
-            emptyList()
-        }
-
-        val trashed = obj.optBoolean("trashed", false)
-        val trashedAt = if (trashed && obj.has("trashedAt") && !obj.isNull("trashedAt")) {
-            obj.optLong("trashedAt").takeIf { it > 0L }
-        } else {
-            null
-        }
-        val shortCode = if (obj.has("shortCode") && !obj.isNull("shortCode")) {
-            obj.optString("shortCode", "").trim()
-        } else {
-            ""
-        }
-        val ocrText = if (obj.has("ocrText") && !obj.isNull("ocrText")) {
-            DoubtItem.cleanOcrText(obj.optString("ocrText", ""))
-        } else {
-            ""
-        }
-        val solutionText = if (obj.has("solutionText") && !obj.isNull("solutionText")) {
-            obj.optString("solutionText", "").trim()
-        } else {
-            ""
-        }
-
-        return DoubtItem(
-            id = obj.optString("id").takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
-            title = obj.optString("title", "Doubt"),
-            content = obj.optString("content", ""),
-            subject = obj.optString("subject", ""),
-            dateIso = obj.optString("dateIso", LocalDate.now().toString()),
-            createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis()),
-            resolved = syncedSolved,
-            sessionId = sessionId,
-            sessionLabel = obj.optString("sessionLabel", ""),
-            sessionStartMillis = sessionStart,
-            sessionEndMillis = sessionEnd,
-            imagePath = imagePath,
-            category = category,
-            questionLabel = questionLabel,
-            isSolved = syncedSolved,
-            vaultSubjectId = if (isVaulted) vaultSubjectId else null,
-            vaultChapterId = if (isVaulted) vaultChapterId else null,
-            isVaulted = isVaulted,
-            isDirectVaultNote = isDirectVaultNote,
-            tags = loadedTags,
-            trashed = trashed,
-            trashedAt = trashedAt,
-            shortCode = shortCode,
-            ocrText = ocrText,
-            solutionText = solutionText
+        return DoubtJsonCodec.parseItem(
+            obj = obj,
+            imagePathOverride = resolvedImage,
+            useImageOverride = validateLocalImageExists
         )
     }
 
-    private fun buildJsonArrayLocked(): JSONArray = buildJsonArrayFrom(doubts)
-
-    private fun buildJsonArrayFrom(items: List<DoubtItem>): JSONArray {
-        val arr = JSONArray()
-        for (item in items) {
-            val obj = JSONObject().apply {
-                put("id", item.id)
-                put("title", item.title)
-                put("content", item.content)
-                put("subject", item.subject)
-                put("dateIso", item.dateIso)
-                put("createdAtMillis", item.createdAtMillis)
-                put("resolved", item.isEffectivelySolved)
-                if (item.sessionId != null) put("sessionId", item.sessionId)
-                if (item.sessionLabel.isNotBlank()) put("sessionLabel", item.sessionLabel)
-                if (item.sessionStartMillis != null) put("sessionStartMillis", item.sessionStartMillis)
-                if (item.sessionEndMillis != null) put("sessionEndMillis", item.sessionEndMillis)
-                if (item.imagePath != null) put("imagePath", item.imagePath)
-                put("category", item.category)
-                if (item.questionLabel != null) put("questionLabel", item.questionLabel)
-                put("isSolved", item.isEffectivelySolved)
-                if (item.isVaulted && !item.vaultSubjectId.isNullOrBlank()) {
-                    put("vaultSubjectId", item.vaultSubjectId)
-                    if (!item.vaultChapterId.isNullOrBlank()) {
-                        put("vaultChapterId", item.vaultChapterId)
-                    }
-                    put("isVaulted", true)
-                    put("isDirectVaultNote", item.isDirectVaultNote)
-                } else {
-                    put("isVaulted", false)
-                    put("isDirectVaultNote", false)
-                }
-                if (item.tags.isNotEmpty()) {
-                    val tagsArr = JSONArray()
-                    for (tag in DoubtItem.normalizeTags(item.tags)) {
-                        tagsArr.put(tag)
-                    }
-                    put("tags", tagsArr)
-                }
-                put("trashed", item.trashed)
-                if (item.trashed && item.trashedAt != null && item.trashedAt > 0L) {
-                    put("trashedAt", item.trashedAt)
-                }
-                if (item.shortCode.isNotBlank()) put("shortCode", item.shortCode)
-                if (item.ocrText.isNotBlank()) put("ocrText", item.ocrText)
-                if (item.solutionText.isNotBlank()) put("solutionText", item.solutionText)
-            }
-            arr.put(obj)
-        }
-        return arr
-    }
+    private fun buildJsonArrayLocked(): JSONArray = DoubtJsonCodec.toJsonArray(doubts)
 
     private fun saveToDiskLocked(): Boolean {
         if (loadFailedOnExistingData) {
@@ -3375,6 +3228,7 @@ class DoubtRepository private constructor(context: Context) {
     companion object {
         private const val TAG = "DoubtRepository"
         const val CAPTURES_DIR_NAME = "doubt_captures"
+        const val ATTACHMENTS_DIR_NAME = BackupArchiveManager.ATTACHMENTS_DIR_NAME
         private const val REF_PREFS_NAME = "doubt_bubble_ref_prefs"
         private const val KEY_NEXT_SHORT_CODE = "next_short_code_number"
 
