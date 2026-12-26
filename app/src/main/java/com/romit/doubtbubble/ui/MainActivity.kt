@@ -1597,19 +1597,6 @@ class MainActivity : AppCompatActivity() {
         setHeaderScrollEnabled(!isSearchExpanded && !isActiveListEmpty)
     }
 
-    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (ev.actionMasked == MotionEvent.ACTION_DOWN && binding.layoutUndoBar.visibility == View.VISIBLE) {
-            val btnRect = Rect()
-            val onUndoButton = binding.btnUndoAction.isShown &&
-                binding.btnUndoAction.getGlobalVisibleRect(btnRect) &&
-                btnRect.contains(ev.rawX.toInt(), ev.rawY.toInt())
-            if (!onUndoButton) {
-                dismissUndoPillImmediately()
-            }
-        }
-        return super.dispatchTouchEvent(ev)
-    }
-
     private fun setupUndoBar() {
         binding.btnUndoAction.setOnClickListener {
             val action = pendingUndoAction
@@ -4695,6 +4682,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN && binding.layoutUndoBar.visibility == View.VISIBLE) {
+            val btnRect = Rect()
+            val onUndoButton = binding.btnUndoAction.isShown &&
+                binding.btnUndoAction.getGlobalVisibleRect(btnRect) &&
+                btnRect.contains(ev.rawX.toInt(), ev.rawY.toInt())
+            if (!onUndoButton) {
+                dismissUndoPillImmediately()
+            }
+        }
         if (isPeekActive) {
             when (ev.actionMasked) {
                 MotionEvent.ACTION_MOVE -> {
