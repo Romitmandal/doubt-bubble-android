@@ -246,7 +246,7 @@ class QuickTagHoldDetector(
     }
 
     companion object {
-        const val HOLD_DURATION_MS = 1500L
+        const val HOLD_DURATION_MS = 500L
 
         fun isPointInTopLeftHotzone(rootView: View, rawX: Float, rawY: Float): Boolean {
             if (!rootView.isShown || rootView.width <= 0 || rootView.height <= 0) return false
