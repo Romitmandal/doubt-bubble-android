@@ -529,28 +529,48 @@ class DoubtRepository private constructor(context: Context) {
 
     fun setSolved(id: String, solved: Boolean): Boolean {
         var changed = false
+        var ok = false
         synchronized(lock) {
-            if (loadFailedOnExistingData) return false
-            val idx = doubts.indexOfFirst { it.id == id }
-            if (idx >= 0) {
-                val cur = doubts[idx]
-                if (cur.resolved != solved || cur.isSolved != solved) {
-                    doubts[idx] = cur.copy(resolved = solved, isSolved = solved)
-                    if (saveToDiskLocked()) changed = true else doubts[idx] = cur
+            if (loadFailedOnExistingData) {
+                lastWriteError = lastLoadError ?: "Storage is read-only"
+                return false
+            }
+            val idx = resolveItemIndexLocked(id)
+            if (idx < 0) {
+                lastWriteError = "Item not found"
+                return false
+            }
+            val cur = doubts[idx]
+            val (nextItem, didChange) = resolveSolvedTransition(cur, solved)
+            if (didChange) {
+                doubts[idx] = nextItem
+                if (saveToDiskLocked()) {
+                    changed = true
+                    ok = true
+                } else {
+                    doubts[idx] = cur
+                    ok = false
                 }
+            } else {
+                // Idempotent success: item is already in the desired solved state.
+                lastWriteError = null
+                ok = true
             }
         }
         if (changed) {
             notifyListeners()
         }
-        return changed
+        return ok
     }
 
     fun toggleResolved(id: String): Boolean {
         var changed = false
         synchronized(lock) {
-            if (loadFailedOnExistingData) return false
-            val idx = doubts.indexOfFirst { it.id == id }
+            if (loadFailedOnExistingData) {
+                lastWriteError = lastLoadError ?: "Storage is read-only"
+                return false
+            }
+            val idx = resolveItemIndexLocked(id)
             if (idx >= 0) {
                 val cur = doubts[idx]
                 val next = !cur.isEffectivelySolved
@@ -2395,13 +2415,17 @@ class DoubtRepository private constructor(context: Context) {
         if (ids.isEmpty()) return 0
         var count = 0
         synchronized(lock) {
-            if (loadFailedOnExistingData) return 0
+            if (loadFailedOnExistingData) {
+                lastWriteError = lastLoadError ?: "Storage is read-only"
+                return 0
+            }
             val prevSnapshot = doubts.toList()
             for (i in doubts.indices) {
                 val cur = doubts[i]
                 if (!ids.contains(cur.id)) continue
-                if (cur.resolved != solved || cur.isSolved != solved) {
-                    doubts[i] = cur.copy(resolved = solved, isSolved = solved)
+                val (nextItem, didChange) = resolveSolvedTransition(cur, solved)
+                if (didChange) {
+                    doubts[i] = nextItem
                     count++
                 }
             }
@@ -3248,6 +3272,18 @@ class DoubtRepository private constructor(context: Context) {
          *    non-blank `imagePath`) with the same `DoubtItem.normalizeQuestionTitle(title)`.
          *    Unrelated non-copy notes sharing a title are always preserved.
          */
+        /**
+         * Pure helper computing the synchronized `(resolved, isSolved)` state transition.
+         * Returns `(updatedItem, changed)`.
+         */
+        fun resolveSolvedTransition(item: DoubtItem, solved: Boolean): Pair<DoubtItem, Boolean> {
+            return if (item.resolved != solved || item.isSolved != solved) {
+                item.copy(resolved = solved, isSolved = solved) to true
+            } else {
+                item to false
+            }
+        }
+
         fun deduplicateAggregatedItems(items: List<DoubtItem>): List<DoubtItem> {
             val active = items.filterNot { it.trashed }
             if (active.size <= 1) return active

@@ -100,4 +100,42 @@ class DoubtRepositoryLogicTest {
         assertTrue(DoubtRepository.shouldRunAutoBackfill(skippedEntries = 2, backupFile = dummyBackup))
         assertFalse(DoubtRepository.shouldRunAutoBackfill(skippedEntries = 1, backupFile = null))
     }
+
+    @Test
+    fun resolveSolvedTransition_marksOriginalAndCopySolvedIdempotently() {
+        val original = item(id = "orig-1", title = "Q1", category = DoubtItem.CATEGORY_DOUBT)
+        val (solvedOrig, origChanged) = DoubtRepository.resolveSolvedTransition(original, true)
+        assertTrue(origChanged)
+        assertTrue(solvedOrig.resolved)
+        assertTrue(solvedOrig.isSolved)
+        assertTrue(solvedOrig.isEffectivelySolved)
+
+        // Calling Got It! again on an already-solved item must be a no-op (not a failure).
+        val (againOrig, againChanged) = DoubtRepository.resolveSolvedTransition(solvedOrig, true)
+        assertFalse(againChanged)
+        assertTrue(againOrig.isEffectivelySolved)
+
+        val copy = item(
+            id = "copy-1",
+            title = "Q1 Copy",
+            category = DoubtItem.CATEGORY_DOUBT,
+            tags = listOf(DoubtItem.TAG_COPY)
+        )
+        val (solvedCopy, copyChanged) = DoubtRepository.resolveSolvedTransition(copy, true)
+        assertTrue(copyChanged)
+        assertTrue(solvedCopy.resolved && solvedCopy.isSolved)
+
+        // Syncs legacy mismatched resolved/isSolved flags cleanly.
+        val legacy = original.copy(resolved = true, isSolved = false)
+        val (synced, syncChanged) = DoubtRepository.resolveSolvedTransition(legacy, true)
+        assertTrue(syncChanged)
+        assertTrue(synced.resolved && synced.isSolved)
+
+        // Marks solved item unsolved cleanly.
+        val (unsolved, unsolvedChanged) = DoubtRepository.resolveSolvedTransition(solvedOrig, false)
+        assertTrue(unsolvedChanged)
+        assertFalse(unsolved.resolved)
+        assertFalse(unsolved.isSolved)
+        assertFalse(unsolved.isEffectivelySolved)
+    }
 }

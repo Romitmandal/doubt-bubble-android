@@ -156,7 +156,10 @@ class ReviseActivity : AppCompatActivity() {
             context = this,
             rootContainer = binding.layoutReviseRoot,
             repository = repository,
-            getCurrentItem = { deckItems.getOrNull(currentIndex) },
+            getCurrentItem = {
+                val idx = resolveCurrentIndex()
+                if (idx in deckItems.indices) deckItems[idx] else null
+            },
             onItemUpdated = { updated ->
                 val idx = deckItems.indexOfFirst { it.id == updated.id }
                 if (idx >= 0) deckItems[idx] = updated
@@ -363,8 +366,35 @@ class ReviseActivity : AppCompatActivity() {
         mainHandler.postDelayed(task, LAND_CONTROLS_IDLE_MS)
     }
 
+    private fun resolveCurrentIndex(): Int {
+        if (deckItems.isEmpty()) return -1
+        val snapped = if (::snapHelper.isInitialized && ::pagerLayoutManager.isInitialized) {
+            snapHelper.findSnapView(pagerLayoutManager)
+        } else {
+            null
+        }
+        val snappedPos = if (snapped != null) {
+            pagerLayoutManager.getPosition(snapped)
+        } else {
+            RecyclerView.NO_POSITION
+        }
+        return when {
+            snappedPos != RecyclerView.NO_POSITION && snappedPos in deckItems.indices -> {
+                currentIndex = snappedPos
+                snappedPos
+            }
+            currentIndex in deckItems.indices -> currentIndex
+            else -> {
+                currentIndex = 0
+                0
+            }
+        }
+    }
+
     private fun activeZoomView(): ZoomableImageView? {
-        val vh = binding.rvRevisePager.findViewHolderForAdapterPosition(currentIndex) as? RevisePageViewHolder
+        val idx = resolveCurrentIndex()
+        if (idx < 0) return null
+        val vh = binding.rvRevisePager.findViewHolderForAdapterPosition(idx) as? RevisePageViewHolder
         return vh?.imageView
     }
 
@@ -666,8 +696,9 @@ class ReviseActivity : AppCompatActivity() {
     }
 
     private fun showNoteSheet(isSolution: Boolean) {
-        val current = deckItems.getOrNull(currentIndex) ?: return
-        val fresh = repository.getDoubtById(current.id) ?: current
+        val idx = resolveCurrentIndex()
+        val current = deckItems.getOrNull(idx) ?: return
+        val fresh = repository.findDoubtByIdOrShortCode(current.id) ?: current
         val rawText = if (isSolution) fresh.solutionText.trim() else fresh.content.trim()
         val p = activePalette
         val density = resources.displayMetrics.density
@@ -861,8 +892,10 @@ class ReviseActivity : AppCompatActivity() {
     }
 
     private fun handleGotIt() {
-        val current = deckItems.getOrNull(currentIndex) ?: return
-        if (!repository.setSolved(current.id, true)) {
+        val targetIdx = resolveCurrentIndex()
+        val current = deckItems.getOrNull(targetIdx) ?: return
+        val fresh = repository.findDoubtByIdOrShortCode(current.id) ?: current
+        if (!repository.setSolved(fresh.id, true)) {
             Toast.makeText(
                 this,
                 repository.lastWriteError ?: "Could not mark item solved",
@@ -870,44 +903,64 @@ class ReviseActivity : AppCompatActivity() {
             ).show()
             return
         }
-        activeZoomView()?.resetZoom()
+        (binding.rvRevisePager.findViewHolderForAdapterPosition(targetIdx) as? RevisePageViewHolder)
+            ?.imageView?.resetZoom()
         if (isInfoMode) setInfoMode(false, animate = false)
-        deckItems.removeAt(currentIndex)
+        deckItems.removeAt(targetIdx)
         masteredCount = (masteredCount + 1).coerceAtMost(totalUniqueCount)
         binding.confettiRevise.burstFromView(binding.btnReviseGotIt, count = 22)
 
         if (deckItems.isEmpty()) {
             showCompletionSummary()
         } else {
-            val nextIdx = currentIndex.coerceIn(0, deckItems.lastIndex)
-            pagerAdapter.notifyItemRemoved(currentIndex)
+            val nextIdx = targetIdx.coerceIn(0, deckItems.lastIndex)
             currentIndex = nextIdx
-            binding.rvRevisePager.scrollToPosition(currentIndex)
+            pagerAdapter.notifyItemRemoved(targetIdx)
+            binding.rvRevisePager.scrollToPosition(nextIdx)
+            binding.rvRevisePager.post {
+                if (!isFinishing && !isDestroyed && deckItems.isNotEmpty()) {
+                    val safeIdx = currentIndex.coerceIn(0, deckItems.lastIndex)
+                    currentIndex = safeIdx
+                    binding.rvRevisePager.scrollToPosition(safeIdx)
+                    updateEdgeArrows()
+                }
+            }
             updateEdgeArrows()
         }
     }
 
     private fun handleStillStuck() {
         if (deckItems.isEmpty()) return
-        activeZoomView()?.resetZoom()
+        val targetIdx = resolveCurrentIndex()
+        if (targetIdx !in deckItems.indices) return
+        (binding.rvRevisePager.findViewHolderForAdapterPosition(targetIdx) as? RevisePageViewHolder)
+            ?.imageView?.resetZoom()
         if (isInfoMode) setInfoMode(false, animate = false)
         if (deckItems.size == 1) {
             Toast.makeText(this, "Only 1 card left — review again", Toast.LENGTH_SHORT).show()
             return
         }
-        val stuckItem = deckItems.removeAt(currentIndex)
+        val stuckItem = deckItems.removeAt(targetIdx)
         val nextIndex: Int
-        if (currentIndex >= deckItems.size) {
+        if (targetIdx >= deckItems.size) {
             deckItems.add(stuckItem)
             nextIndex = 0
         } else {
-            val insertAt = (currentIndex + 2).coerceAtMost(deckItems.size)
+            val insertAt = (targetIdx + 2).coerceAtMost(deckItems.size)
             deckItems.add(insertAt, stuckItem)
-            nextIndex = currentIndex
+            nextIndex = targetIdx
         }
         currentIndex = nextIndex
         pagerAdapter.notifyDataSetChanged()
         binding.rvRevisePager.scrollToPosition(currentIndex)
+        binding.rvRevisePager.post {
+            if (!isFinishing && !isDestroyed && deckItems.isNotEmpty()) {
+                val safeIdx = currentIndex.coerceIn(0, deckItems.lastIndex)
+                currentIndex = safeIdx
+                binding.rvRevisePager.scrollToPosition(safeIdx)
+                updateEdgeArrows()
+            }
+        }
         updateEdgeArrows()
         Toast.makeText(this, "Re-queued for another round", Toast.LENGTH_SHORT).show()
     }
