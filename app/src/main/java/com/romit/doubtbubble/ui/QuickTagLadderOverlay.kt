@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.text.InputFilter
 import android.text.InputType
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -245,7 +246,7 @@ class QuickTagHoldDetector(
     }
 
     companion object {
-        const val HOLD_DURATION_MS = 5000L
+        const val HOLD_DURATION_MS = 1500L
 
         fun isPointInTopLeftHotzone(rootView: View, rawX: Float, rawY: Float): Boolean {
             if (!rootView.isShown || rootView.width <= 0 || rootView.height <= 0) return false
@@ -260,10 +261,10 @@ class QuickTagHoldDetector(
             if (localX < 0f || localY < 0f) return false
 
             val dm = rootView.resources.displayMetrics
-            val fiftyMmPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_MM, 50f, dm)
-            val zoneW = minOf(fiftyMmPx, rootView.width * 0.45f)
-            val zoneH = minOf(fiftyMmPx, rootView.height * 0.45f)
-            val rightBound = (insetLeft + zoneW).coerceAtMost(rootView.width * 0.45f + insetLeft)
+            val sixtyMmPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_MM, 60f, dm)
+            val zoneW = minOf(sixtyMmPx, rootView.width * 0.50f)
+            val zoneH = minOf(sixtyMmPx, rootView.height * 0.45f)
+            val rightBound = (insetLeft + zoneW).coerceAtMost(rootView.width * 0.50f + insetLeft)
             val bottomBound = (insetTop + zoneH).coerceAtMost(rootView.height * 0.45f + insetTop)
             return localX <= rightBound && localY <= bottomBound
         }
@@ -302,11 +303,12 @@ class QuickTagLadderOverlay(
 
         val insets = ViewCompat.getRootWindowInsets(rootContainer)
             ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-        val topMargin = (insets?.top ?: 0) + (12f * density).toInt()
-        val startMargin = (insets?.left ?: 0) + (12f * density).toInt()
-        val bottomInset = (insets?.bottom ?: 0) + (16f * density).toInt()
-        val maxMenuWidth = (224f * density).toInt()
-            .coerceAtMost((rootContainer.width * 0.62f).toInt().takeIf { it > 0 } ?: (224f * density).toInt())
+        val topMargin = (insets?.top ?: 0) + (10f * density).toInt()
+        val startMargin = (insets?.left ?: 0) + (10f * density).toInt()
+        val bottomInset = (insets?.bottom ?: 0) + (14f * density).toInt()
+        val rootW = rootContainer.width.takeIf { it > 0 } ?: context.resources.displayMetrics.widthPixels
+        val maxMenuWidth = (188f * density).toInt().coerceAtMost((rootW * 0.58f).toInt())
+        val minMenuWidth = (148f * density).toInt().coerceAtMost(maxMenuWidth)
 
         val backdrop = FrameLayout(context).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -322,8 +324,9 @@ class QuickTagLadderOverlay(
 
         val menuColumn = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
+            minimumWidth = minMenuWidth
             layoutParams = FrameLayout.LayoutParams(
-                maxMenuWidth,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.START
             ).apply {
@@ -360,12 +363,13 @@ class QuickTagLadderOverlay(
             addView(rowsContainer)
         }
 
+        val maxLabelWidth = (maxMenuWidth - (36f * density).toInt()).coerceAtLeast((96f * density).toInt())
         val topTags = orderedTags.take(TOP_MRU_COUNT)
         val extraTags = orderedTags.drop(TOP_MRU_COUNT)
 
         val animatedViews = mutableListOf<View>()
         topTags.forEach { tag ->
-            val row = buildTagRow(tag, appliedKeys.contains(tag.lowercase()), accent, density) {
+            val row = buildTagRow(tag, appliedKeys.contains(tag.lowercase()), accent, density, maxLabelWidth) {
                 toggleTagOnCurrent(tag)
             }
             rowsContainer.addView(row)
@@ -383,7 +387,7 @@ class QuickTagLadderOverlay(
             }
             val extraRows = mutableListOf<View>()
             extraTags.forEach { tag ->
-                val row = buildTagRow(tag, appliedKeys.contains(tag.lowercase()), accent, density) {
+                val row = buildTagRow(tag, appliedKeys.contains(tag.lowercase()), accent, density, maxLabelWidth) {
                     toggleTagOnCurrent(tag)
                 }
                 extraContainer.addView(row)
@@ -395,7 +399,8 @@ class QuickTagLadderOverlay(
                 label = "More (${extraTags.size})",
                 iconRes = R.drawable.ic_chevron_down,
                 accentColor = Color.parseColor("#CBD5E1"),
-                density = density
+                density = density,
+                maxLabelWidth = maxLabelWidth
             ) {
                 if (!isExpanded) {
                     isExpanded = true
@@ -414,6 +419,7 @@ class QuickTagLadderOverlay(
             iconRes = null,
             accentColor = accent,
             density = density,
+            maxLabelWidth = maxLabelWidth,
             isBottomAction = true
         ) {
             showAddCustomTagDialog()
@@ -489,6 +495,7 @@ class QuickTagLadderOverlay(
         isApplied: Boolean,
         accent: Int,
         density: Float,
+        maxLabelWidth: Int,
         onClick: () -> Unit
     ): LinearLayout {
         val bgColor = if (isApplied) {
@@ -504,15 +511,15 @@ class QuickTagLadderOverlay(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                bottomMargin = (6f * density).toInt()
+                bottomMargin = (4f * density).toInt()
             }
-            minimumHeight = (40f * density).toInt()
-            val padH = (12f * density).toInt()
-            val padV = (8f * density).toInt()
+            minimumHeight = (35f * density).toInt()
+            val padH = (11f * density).toInt()
+            val padV = (6f * density).toInt()
             setPadding(padH, padV, padH, padV)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = 12f * density
+                cornerRadius = 10f * density
                 setColor(bgColor)
                 setStroke((1f * density).toInt().coerceAtLeast(1), strokeColor)
             }
@@ -522,21 +529,28 @@ class QuickTagLadderOverlay(
 
             addView(
                 TextView(context).apply {
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        1f
+                    )
+                    maxWidth = maxLabelWidth
                     text = "#$tag"
-                    textSize = 13.5f
+                    textSize = 12.5f
                     setTypeface(typeface, if (isApplied) Typeface.BOLD else Typeface.NORMAL)
                     setTextColor(if (isApplied) Color.WHITE else Color.parseColor("#E2E8F0"))
                     maxLines = 1
+                    isSingleLine = true
+                    ellipsize = TextUtils.TruncateAt.END
                 }
             )
             if (isApplied) {
                 addView(
                     ImageView(context).apply {
                         layoutParams = LinearLayout.LayoutParams(
-                            (16f * density).toInt(),
-                            (16f * density).toInt()
-                        ).apply { marginStart = (8f * density).toInt() }
+                            (14f * density).toInt(),
+                            (14f * density).toInt()
+                        ).apply { marginStart = (6f * density).toInt() }
                         setImageResource(R.drawable.ic_check)
                         imageTintList = ColorStateList.valueOf(accent)
                     }
@@ -550,6 +564,7 @@ class QuickTagLadderOverlay(
         iconRes: Int?,
         accentColor: Int,
         density: Float,
+        maxLabelWidth: Int,
         isBottomAction: Boolean = false,
         onClick: () -> Unit
     ): LinearLayout {
@@ -561,18 +576,18 @@ class QuickTagLadderOverlay(
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
                 if (isBottomAction) {
-                    topMargin = (2f * density).toInt()
+                    topMargin = (1f * density).toInt()
                 } else {
-                    bottomMargin = (6f * density).toInt()
+                    bottomMargin = (4f * density).toInt()
                 }
             }
-            minimumHeight = (38f * density).toInt()
-            val padH = (12f * density).toInt()
-            val padV = (7f * density).toInt()
+            minimumHeight = (34f * density).toInt()
+            val padH = (11f * density).toInt()
+            val padV = (5f * density).toInt()
             setPadding(padH, padV, padH, padV)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = 12f * density
+                cornerRadius = 10f * density
                 setColor(
                     if (isBottomAction) Color.parseColor("#F0111827") else Color.parseColor("#CC161B24")
                 )
@@ -587,20 +602,27 @@ class QuickTagLadderOverlay(
 
             addView(
                 TextView(context).apply {
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        1f
+                    )
+                    maxWidth = maxLabelWidth
                     text = label
-                    textSize = 12.5f
+                    textSize = 12f
                     setTypeface(typeface, Typeface.BOLD)
                     setTextColor(accentColor)
                     maxLines = 1
+                    isSingleLine = true
+                    ellipsize = TextUtils.TruncateAt.END
                 }
             )
             if (iconRes != null) {
                 addView(
                     ImageView(context).apply {
                         layoutParams = LinearLayout.LayoutParams(
-                            (16f * density).toInt(),
-                            (16f * density).toInt()
+                            (14f * density).toInt(),
+                            (14f * density).toInt()
                         ).apply { marginStart = (6f * density).toInt() }
                         setImageResource(iconRes)
                         imageTintList = ColorStateList.valueOf(accentColor)
