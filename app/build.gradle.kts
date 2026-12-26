@@ -11,8 +11,8 @@ android {
         applicationId = "com.romit.doubtbubble"
         minSdk = 26
         targetSdk = 34
-        versionCode = 40
-        versionName = "3.2.2"
+        versionCode = 41
+        versionName = "3.2.3"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

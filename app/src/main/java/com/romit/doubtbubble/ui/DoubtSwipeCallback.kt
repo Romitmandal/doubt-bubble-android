@@ -101,12 +101,14 @@ class DoubtSwipeCallback(
     }
 
     private fun resetViewVisualState(itemView: View, viewHolder: RecyclerView.ViewHolder?) {
+        itemView.animate().cancel()
         MotionTokens.cancelViewSprings(
             itemView,
             DynamicAnimation.TRANSLATION_X,
             DynamicAnimation.TRANSLATION_Y,
             DynamicAnimation.SCALE_X,
-            DynamicAnimation.SCALE_Y
+            DynamicAnimation.SCALE_Y,
+            DynamicAnimation.ALPHA
         )
         itemView.translationX = 0f
         itemView.translationY = 0f
@@ -129,9 +131,16 @@ class DoubtSwipeCallback(
         val itemView = viewHolder.itemView
         val adapter = viewHolder.bindingAdapter
         val doubt = row.doubt
-        // Flush any prior unfinished swipe action on this same card before replacing it.
+        // Flush any prior unfinished swipe action and cancel competing animations before starting reset.
         pendingResetRunnables.remove(itemView)?.let { itemView.removeCallbacks(it) }
-        MotionTokens.cancelViewSprings(itemView, DynamicAnimation.TRANSLATION_X)
+        itemView.animate().cancel()
+        MotionTokens.cancelViewSprings(
+            itemView,
+            DynamicAnimation.TRANSLATION_X,
+            DynamicAnimation.TRANSLATION_Y,
+            DynamicAnimation.SCALE_X,
+            DynamicAnimation.SCALE_Y
+        )
         pendingSwipeActions.remove(itemView)?.invoke()
 
         // Suppress stale ItemTouchHelper RecoverAnimation redraws immediately so the green/indigo
@@ -161,14 +170,15 @@ class DoubtSwipeCallback(
                 itemView.invalidate()
                 attachedRecyclerView?.invalidate()
                 dispatchAction()
-                // Notify only AFTER the return animation finishes (never mid-animation) and only
-                // if clearView() hasn't already cleared ItemTouchHelper's mPendingCleanup.
+                // Notify only AFTER translationX is fully reset to 0f (never mid-translation) and
+                // only if clearView() hasn't already cleared ItemTouchHelper's mPendingCleanup.
                 val rv = attachedRecyclerView
                 if (rv != null) {
                     rv.post {
                         val curPos = viewHolder.bindingAdapterPosition
                         if (curPos != RecyclerView.NO_POSITION &&
                             suppressedDrawViews[itemView] == true &&
+                            abs(itemView.translationX) <= 0.5f &&
                             !rv.isComputingLayout
                         ) {
                             adapter?.notifyItemChanged(curPos)
@@ -219,7 +229,12 @@ class DoubtSwipeCallback(
             pendingResetRunnables.remove(itemView)?.let { itemView.removeCallbacks(it) }
             suppressedDrawViews.remove(itemView)
             resettingViews.remove(itemView)
-            MotionTokens.cancelViewSprings(itemView, DynamicAnimation.TRANSLATION_X)
+            itemView.animate().cancel()
+            MotionTokens.cancelViewSprings(
+                itemView,
+                DynamicAnimation.TRANSLATION_X,
+                DynamicAnimation.TRANSLATION_Y
+            )
             pendingSwipeActions.remove(itemView)?.let { pending ->
                 itemView.post { pending() }
             }
@@ -231,10 +246,19 @@ class DoubtSwipeCallback(
             }
             return
         }
+        if (itemView.width <= 0) {
+            if (!isCurrentlyActive) resetViewVisualState(itemView, viewHolder)
+            return
+        }
         val maxSwipe = itemView.width * MAX_SWIPE_FRACTION
         val clampedDx = dX.coerceIn(-maxSwipe, maxSwipe)
         if (abs(clampedDx) <= 1f) {
-            itemView.translationX = 0f
+            if (!isCurrentlyActive) {
+                resetViewVisualState(itemView, viewHolder)
+            } else {
+                itemView.translationX = 0f
+                itemView.translationY = 0f
+            }
             return
         }
         val thresholdPx = itemView.width * SWIPE_THRESHOLD
@@ -318,12 +342,14 @@ class DoubtSwipeCallback(
         pendingSwipeActions.remove(view)
         resettingViews.remove(view)
         suppressedDrawViews.remove(view)
+        view.animate().cancel()
         MotionTokens.cancelViewSprings(
             view,
             DynamicAnimation.TRANSLATION_X,
             DynamicAnimation.TRANSLATION_Y,
             DynamicAnimation.SCALE_X,
-            DynamicAnimation.SCALE_Y
+            DynamicAnimation.SCALE_Y,
+            DynamicAnimation.ALPHA
         )
     }
 
@@ -331,12 +357,14 @@ class DoubtSwipeCallback(
         pendingResetRunnables.remove(view)?.let { view.removeCallbacks(it) }
         resettingViews.remove(view)
         suppressedDrawViews.remove(view)
+        view.animate().cancel()
         MotionTokens.cancelViewSprings(
             view,
             DynamicAnimation.TRANSLATION_X,
             DynamicAnimation.TRANSLATION_Y,
             DynamicAnimation.SCALE_X,
-            DynamicAnimation.SCALE_Y
+            DynamicAnimation.SCALE_Y,
+            DynamicAnimation.ALPHA
         )
         view.translationX = 0f
         view.translationY = 0f

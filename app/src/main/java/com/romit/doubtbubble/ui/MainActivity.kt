@@ -57,6 +57,7 @@ import androidx.recyclerview.widget.ConcatAdapter
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.SimpleItemAnimator
 import com.google.android.material.appbar.AppBarLayout
 import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -683,6 +684,7 @@ class MainActivity : AppCompatActivity() {
             LinearLayoutManager(this)
         }
         binding.rvDoubts.adapter = recentAdapter
+        (binding.rvDoubts.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
         binding.rvDoubts.edgeEffectFactory = BounceEdgeEffectFactory()
         attachFabScrollBehavior(binding.rvDoubts)
         setupJumpRail(
@@ -1019,6 +1021,7 @@ class MainActivity : AppCompatActivity() {
             LinearLayoutManager(this)
         }
         binding.rvVault.adapter = vaultFolderAdapter
+        (binding.rvVault.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
         binding.rvVault.edgeEffectFactory = BounceEdgeEffectFactory()
         attachFabScrollBehavior(binding.rvVault)
         setupJumpRail(

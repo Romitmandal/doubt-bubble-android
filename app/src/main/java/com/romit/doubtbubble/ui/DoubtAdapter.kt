@@ -311,6 +311,7 @@ class DoubtAdapter(
     ) : RecyclerView.ViewHolder(binding.root) {
 
         fun bind(row: Row.DayHeader) {
+            binding.root.animate().cancel()
             MotionTokens.cancelAllSprings(binding.root)
             binding.root.translationY = 0f
             binding.root.alpha = 1f
@@ -339,6 +340,7 @@ class DoubtAdapter(
         }
 
         fun bind(row: Row.SessionHeader) {
+            binding.root.animate().cancel()
             MotionTokens.cancelAllSprings(binding.root)
             MotionTokens.cancelAllSprings(binding.layoutSessionActionsExpanded)
             MotionTokens.cancelAllSprings(binding.layoutSessionInfo)
@@ -525,6 +527,7 @@ class DoubtAdapter(
             inSelectionMode: Boolean,
             sectionKey: String?
         ) {
+            binding.root.animate().cancel()
             MotionTokens.cancelAllSprings(binding.root)
             binding.root.scaleX = 1f
             binding.root.scaleY = 1f
