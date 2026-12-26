@@ -876,6 +876,7 @@ class VaultRepository private constructor(context: Context) {
                         Log.w(TAG, lastLoadWarning!!)
                     }
                 }
+                Unit
             } catch (e: Exception) {
                 lastLoadError = e.message ?: "Could not read vault_folders.json"
                 loadFailedOnExistingData = true

@@ -3123,6 +3123,7 @@ class DoubtRepository private constructor(context: Context) {
                 if (shouldRunAutoBackfill(skippedEntries, bak)) {
                     backfillMissingShortCodesLocked()
                 }
+                Unit
             } catch (e: Exception) {
                 lastLoadError = e.message ?: "Could not read doubts.json"
                 loadFailedOnExistingData = true
