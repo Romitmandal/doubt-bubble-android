@@ -58,6 +58,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.romit.doubtbubble.R
+import com.romit.doubtbubble.data.BackupArchiveManager
 import com.romit.doubtbubble.data.DoubtRepository
 import com.romit.doubtbubble.data.DoubtRepository.DoubtFilter
 import com.romit.doubtbubble.data.DoubtRepository.SessionGroup
@@ -66,13 +67,13 @@ import com.romit.doubtbubble.data.VaultRepository
 import com.romit.doubtbubble.databinding.ActivityMainBinding
 import com.romit.doubtbubble.databinding.DialogRenameSessionBinding
 import com.romit.doubtbubble.model.DoubtItem
+import com.romit.doubtbubble.model.RichTextMarkup
 import com.romit.doubtbubble.model.VaultChapter
 import com.romit.doubtbubble.model.VaultSubject
 import com.romit.doubtbubble.service.OcrHelper
 import com.romit.doubtbubble.service.OverlayService
 import java.io.File
 import java.io.FileOutputStream
-import java.io.InputStreamReader
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -169,6 +170,7 @@ class MainActivity : AppCompatActivity() {
     private var openedForProjectionOnly = false
     private var openedForVaultPicker = false
     private var hasPromptedBatteryThisSession = false
+    private var hasShownLoadWarningToast = false
 
     private val pickMediaLauncher = registerForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia()
@@ -201,7 +203,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val createBackupLauncher = registerForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
+        ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
         if (uri != null) saveBackupToUri(uri)
     }
@@ -566,21 +568,37 @@ class MainActivity : AppCompatActivity() {
             onShareClick = { item -> DoubtShareHelper.shareDoubt(this, item) },
             onSetSolved = { item, solved, anchorView ->
                 val prev = item.isEffectivelySolved
-                repository.setSolved(item.id, solved)
-                if (solved) {
-                    binding.confettiOverlay.burstFromView(anchorView, count = 20)
-                }
-                showUndoPill(
-                    if (solved) "Marked solved" else "Marked unsolved"
-                ) {
-                    repository.restoreSolvedStates(mapOf(item.id to prev))
+                if (!repository.setSolved(item.id, solved)) {
+                    Toast.makeText(
+                        this,
+                        repository.lastWriteError ?: "Could not update solved state",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    if (solved) {
+                        binding.confettiOverlay.burstFromView(anchorView, count = 20)
+                    }
+                    showUndoPill(
+                        if (solved) "Marked solved" else "Marked unsolved"
+                    ) {
+                        repository.restoreSolvedStates(mapOf(item.id to prev))
+                    }
                 }
             },
             onMoveClick = { item -> showMoveToSessionDialog(item) },
             onDeleteClick = { item ->
-                repository.softDeleteDoubt(item.id)
-                showUndoPill("Moved to Trash") {
-                    repository.restoreDoubt(item.id)
+                if (repository.softDeleteDoubt(item.id) != null) {
+                    showUndoPill("Moved to Trash") {
+                        if (repository.restoreDoubt(item.id) == null) {
+                            Toast.makeText(
+                                this,
+                                repository.lastWriteError ?: "Could not undo delete",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                } else {
+                    Toast.makeText(this, repository.lastWriteError ?: "Could not delete item", Toast.LENGTH_LONG).show()
                 }
             },
             onDoubtNoteClick = { item ->
@@ -601,9 +619,12 @@ class MainActivity : AppCompatActivity() {
                     isVaulted = item.isVaulted,
                     isDirectVaultNote = item.isDirectVaultNote
                 )
-                repository.removeFromVault(item.id)
-                showUndoPill("Removed from Vault (kept in Recent)") {
-                    repository.restoreVaultStates(mapOf(item.id to snap))
+                if (repository.removeFromVault(item.id)) {
+                    showUndoPill("Removed from Vault (kept in Recent)") {
+                        repository.restoreVaultStates(mapOf(item.id to snap))
+                    }
+                } else {
+                    Toast.makeText(this, repository.lastWriteError ?: "Could not update Vault state", Toast.LENGTH_LONG).show()
                 }
             },
             onChangeMetaClick = { item ->
@@ -657,14 +678,23 @@ class MainActivity : AppCompatActivity() {
             onToggleSolved = { item ->
                 val prev = item.isEffectivelySolved
                 val next = !prev
-                repository.setSolved(item.id, next)
-                if (next) {
-                    burstConfettiAtAdapterItem(binding.rvDoubts, recentAdapter.currentList.indexOfFirst {
-                        it is DoubtAdapter.Row.DoubtRow && it.doubt.id == item.id
-                    })
+                val pos = recentAdapter.currentList.indexOfFirst {
+                    it is DoubtAdapter.Row.DoubtRow && it.doubt.id == item.id
                 }
-                showUndoPill(if (next) "Marked solved" else "Marked unsolved") {
-                    repository.restoreSolvedStates(mapOf(item.id to prev))
+                if (!repository.setSolved(item.id, next)) {
+                    if (pos >= 0) recentAdapter.notifyItemChanged(pos)
+                    Toast.makeText(
+                        this,
+                        repository.lastWriteError ?: "Could not update solved state",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    if (next) {
+                        burstConfettiAtAdapterItem(binding.rvDoubts, pos)
+                    }
+                    showUndoPill(if (next) "Marked solved" else "Marked unsolved") {
+                        repository.restoreSolvedStates(mapOf(item.id to prev))
+                    }
                 }
             },
             onSaveToVault = { item ->
@@ -794,19 +824,35 @@ class MainActivity : AppCompatActivity() {
             onShareClick = { item -> DoubtShareHelper.shareDoubt(this, item) },
             onSetSolved = { item, solved, anchorView ->
                 val prev = item.isEffectivelySolved
-                repository.setSolved(item.id, solved)
-                if (solved) {
-                    binding.confettiOverlay.burstFromView(anchorView, count = 20)
-                }
-                showUndoPill(if (solved) "Marked solved" else "Marked unsolved") {
-                    repository.restoreSolvedStates(mapOf(item.id to prev))
+                if (!repository.setSolved(item.id, solved)) {
+                    Toast.makeText(
+                        this,
+                        repository.lastWriteError ?: "Could not update solved state",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    if (solved) {
+                        binding.confettiOverlay.burstFromView(anchorView, count = 20)
+                    }
+                    showUndoPill(if (solved) "Marked solved" else "Marked unsolved") {
+                        repository.restoreSolvedStates(mapOf(item.id to prev))
+                    }
                 }
             },
             onMoveClick = { item -> showMoveToSessionDialog(item) },
             onDeleteClick = { item ->
-                repository.softDeleteDoubt(item.id)
-                showUndoPill("Moved to Trash") {
-                    repository.restoreDoubt(item.id)
+                if (repository.softDeleteDoubt(item.id) != null) {
+                    showUndoPill("Moved to Trash") {
+                        if (repository.restoreDoubt(item.id) == null) {
+                            Toast.makeText(
+                                this,
+                                repository.lastWriteError ?: "Could not undo delete",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                } else {
+                    Toast.makeText(this, repository.lastWriteError ?: "Could not delete item", Toast.LENGTH_LONG).show()
                 }
             },
             onDoubtNoteClick = { item ->
@@ -827,9 +873,12 @@ class MainActivity : AppCompatActivity() {
                     isVaulted = item.isVaulted,
                     isDirectVaultNote = item.isDirectVaultNote
                 )
-                repository.removeFromVault(item.id)
-                showUndoPill("Removed from Vault (kept in Recent)") {
-                    repository.restoreVaultStates(mapOf(item.id to snap))
+                if (repository.removeFromVault(item.id)) {
+                    showUndoPill("Removed from Vault (kept in Recent)") {
+                        repository.restoreVaultStates(mapOf(item.id to snap))
+                    }
+                } else {
+                    Toast.makeText(this, repository.lastWriteError ?: "Could not update Vault state", Toast.LENGTH_LONG).show()
                 }
             },
             onChangeMetaClick = { item ->
@@ -877,12 +926,18 @@ class MainActivity : AppCompatActivity() {
             onToggleSolved = { item ->
                 val prev = item.isEffectivelySolved
                 val next = !prev
-                repository.setSolved(item.id, next)
-                if (next) {
-                    val localIdx = vaultItemsAdapter.currentList.indexOfFirst {
-                        it is DoubtAdapter.Row.DoubtRow && it.doubt.id == item.id
-                    }
-                    if (localIdx >= 0) {
+                val localIdx = vaultItemsAdapter.currentList.indexOfFirst {
+                    it is DoubtAdapter.Row.DoubtRow && it.doubt.id == item.id
+                }
+                if (!repository.setSolved(item.id, next)) {
+                    if (localIdx >= 0) vaultItemsAdapter.notifyItemChanged(localIdx)
+                    Toast.makeText(
+                        this,
+                        repository.lastWriteError ?: "Could not update solved state",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    if (next && localIdx >= 0) {
                         val globalPos = if (binding.rvVault.adapter === vaultConcatAdapter) {
                             vaultFolderAdapter.itemCount + localIdx
                         } else {
@@ -890,9 +945,9 @@ class MainActivity : AppCompatActivity() {
                         }
                         burstConfettiAtAdapterItem(binding.rvVault, globalPos)
                     }
-                }
-                showUndoPill(if (next) "Marked solved" else "Marked unsolved") {
-                    repository.restoreSolvedStates(mapOf(item.id to prev))
+                    showUndoPill(if (next) "Marked solved" else "Marked unsolved") {
+                        repository.restoreSolvedStates(mapOf(item.id to prev))
+                    }
                 }
             },
             onSaveToVault = { item ->
@@ -1349,7 +1404,7 @@ class MainActivity : AppCompatActivity() {
             repository = repository,
             vaultRepo = vaultRepo,
             onSaveBackupFile = {
-                val suggestedName = "doubtbubble-backup-${LocalDate.now()}.json"
+                val suggestedName = "doubtbubble-backup-${LocalDate.now()}.zip"
                 try {
                     createBackupLauncher.launch(suggestedName)
                 } catch (_: Exception) {
@@ -1358,7 +1413,15 @@ class MainActivity : AppCompatActivity() {
             },
             onRestoreBackupFile = {
                 try {
-                    importBackupLauncher.launch(arrayOf("application/json", "text/*"))
+                    importBackupLauncher.launch(
+                        arrayOf(
+                            "application/zip",
+                            "application/x-zip-compressed",
+                            "application/json",
+                            "text/*",
+                            "application/octet-stream"
+                        )
+                    )
                 } catch (_: Exception) {
                     Toast.makeText(this, "No file picker available on this device", Toast.LENGTH_SHORT).show()
                 }
@@ -1368,25 +1431,26 @@ class MainActivity : AppCompatActivity() {
 
     private fun saveBackupToUri(uri: Uri) {
         if (backupExecutor.isShutdown) return
-        Toast.makeText(this, "Saving backup…", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Saving backup archive…", Toast.LENGTH_SHORT).show()
         try {
             backupExecutor.execute {
-                val ok = try {
-                    val json = repository.exportBackupV2Json(vaultRepo)
-                    contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(json.toByteArray(Charsets.UTF_8))
-                        out.flush()
+                val outcome = try {
+                    val exportResult = contentResolver.openOutputStream(uri)?.use { out ->
+                        repository.exportBackupArchiveToStream(out, vaultRepo)
                     } ?: throw IllegalStateException("Could not open output stream")
-                    true
-                } catch (_: Exception) {
-                    false
+                    Result.success(exportResult)
+                } catch (e: Exception) {
+                    Result.failure(e)
                 }
                 runOnUiThread {
-                    if (!isFinishing && !isDestroyed) {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    outcome.onSuccess { res ->
+                        DoubtShareHelper.presentBackupExportResult(this, res)
+                    }.onFailure { err ->
                         Toast.makeText(
                             this,
-                            if (ok) "Backup saved (.json)" else "Failed to save backup file",
-                            Toast.LENGTH_SHORT
+                            "Failed to save backup archive: ${err.message ?: "I/O error"}",
+                            Toast.LENGTH_LONG
                         ).show()
                     }
                 }
@@ -1406,48 +1470,29 @@ class MainActivity : AppCompatActivity() {
                     } catch (_: Exception) {
                         -1L
                     }
-                    if (declaredSize > MAX_BACKUP_BYTES) {
-                        throw IllegalArgumentException("Backup file is too large (max 10 MB)")
+                    if (declaredSize > MAX_BACKUP_ARCHIVE_BYTES) {
+                        throw IllegalArgumentException(
+                            "Backup file is too large (max ${MAX_BACKUP_ARCHIVE_BYTES / (1024 * 1024)} MB)"
+                        )
                     }
-                    val raw = contentResolver.openInputStream(uri)?.use { input ->
-                        val reader = InputStreamReader(input, Charsets.UTF_8)
-                        val sb = StringBuilder()
-                        val buf = CharArray(8192)
-                        var totalChars = 0
-                        while (true) {
-                            val read = reader.read(buf)
-                            if (read < 0) break
-                            totalChars += read
-                            if (totalChars > MAX_BACKUP_BYTES) {
-                                throw IllegalArgumentException("Backup file is too large (max 10 MB)")
-                            }
-                            sb.append(buf, 0, read)
-                        }
-                        sb.toString()
+                    val result = contentResolver.openInputStream(uri)?.use { input ->
+                        repository.importBackupArchive(
+                            inputStream = input,
+                            vaultRepo = vaultRepo,
+                            maxCompressedBytes = MAX_BACKUP_ARCHIVE_BYTES
+                        )
                     } ?: throw IllegalArgumentException("Could not read selected file")
-                    Result.success(repository.importBackupJson(raw, vaultRepo))
+                    Result.success(result)
                 } catch (e: Exception) {
                     Result.failure(e)
                 }
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     outcome.onSuccess { res ->
-                        val folders = res.importedSubjects + res.importedChapters
-                        val msg = buildString {
-                            append("Imported ${res.importedDoubts} doubt")
-                            if (res.importedDoubts != 1) append("s")
-                            append(" & $folders Vault folder")
-                            if (folders != 1) append("s")
-                            if (res.skippedDuplicates > 0) {
-                                append(" (${res.skippedDuplicates} duplicate")
-                                if (res.skippedDuplicates != 1) append("s")
-                                append(" skipped)")
-                            }
-                        }
-                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                        DoubtShareHelper.presentBackupImportResult(this, res)
                         refreshAllViews()
                     }.onFailure { err ->
-                        val reason = err.message?.takeIf { it.isNotBlank() } ?: "Invalid JSON backup"
+                        val reason = err.message?.takeIf { it.isNotBlank() } ?: "Invalid backup file"
                         Toast.makeText(this, "Import failed: $reason", Toast.LENGTH_LONG).show()
                     }
                 }
@@ -2109,12 +2154,20 @@ class MainActivity : AppCompatActivity() {
                 .setTitle("Move ${items.size} item(s) to Trash?")
                 .setMessage(msg)
                 .setPositiveButton("Move to Trash") { _, _ ->
-                    val trashedIds = items.mapNotNull { repository.softDeleteDoubt(it.id)?.id }
+                    val trashedIds = repository.bulkSoftDeleteDoubts(items.map { it.id }.toSet())
                     exitSelectionMode(animate = true)
                     if (trashedIds.isNotEmpty()) {
                         showUndoPill("Moved ${trashedIds.size} item(s) to Trash") {
-                            trashedIds.forEach { repository.restoreDoubt(it) }
+                            if (repository.bulkRestoreDoubts(trashedIds) == 0) {
+                                Toast.makeText(
+                                    this,
+                                    repository.lastWriteError ?: "Could not undo delete",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
                         }
+                    } else {
+                        Toast.makeText(this, repository.lastWriteError ?: "Could not delete selected items", Toast.LENGTH_LONG).show()
                     }
                 }
                 .setNegativeButton("Cancel", null)
@@ -2277,10 +2330,13 @@ class MainActivity : AppCompatActivity() {
         if (rawQuery.isBlank()) return true
         val q = rawQuery.lowercase()
         val vaultBreadcrumb = vaultRepo.formatBreadcrumbPath(item.vaultSubjectId, item.vaultChapterId)
+        val cleanContent = RichTextMarkup.stripFormatting(item.content)
+        val cleanSolution = RichTextMarkup.stripFormatting(item.solutionText)
         return item.shortCode.lowercase().contains(q) ||
             item.title.lowercase().contains(q) ||
             item.questionLabel.orEmpty().lowercase().contains(q) ||
-            item.content.lowercase().contains(q) ||
+            cleanContent.lowercase().contains(q) ||
+            cleanSolution.lowercase().contains(q) ||
             item.ocrText.lowercase().contains(q) ||
             item.subject.lowercase().contains(q) ||
             item.sessionLabel.lowercase().contains(q) ||
@@ -2359,9 +2415,21 @@ class MainActivity : AppCompatActivity() {
                 MotionTokens.runStaggerCascade(binding.rvDoubts)
             }
         }
+        if (!hasShownLoadWarningToast) {
+            val warning = repository.lastLoadWarning ?: vaultRepo.lastLoadWarning
+            if (!warning.isNullOrBlank()) {
+                hasShownLoadWarningToast = true
+                Toast.makeText(this, warning, Toast.LENGTH_LONG).show()
+            }
+        }
         binding.layoutEmpty.visibility = if (groups.isEmpty()) View.VISIBLE else View.GONE
         if (groups.isEmpty()) {
+            val loadError = repository.lastLoadError
             when {
+                loadError != null -> {
+                    binding.tvEmptyTitle.text = "Could not load doubts data"
+                    binding.tvEmptySubtitle.text = "Your existing doubts.json was kept safe on disk. Editing and deletion are paused to prevent data loss. Restore a JSON backup in Settings."
+                }
                 !tagFilter.isNullOrBlank() -> {
                     binding.tvEmptyTitle.text = "No items tagged \"$tagFilter\""
                     binding.tvEmptySubtitle.text = "Tap the active tag chip above to clear the filter."
@@ -3299,6 +3367,19 @@ class MainActivity : AppCompatActivity() {
                         tags = emptyList()
                     )
                 }
+                if (!added.persisted) {
+                    runCatching { File(savedPath).delete() }
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            Toast.makeText(
+                                this,
+                                repository.lastWriteError ?: "Could not save imported image — storage read-only",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                    return@execute
+                }
                 OcrHelper.scanItemAsync(this, added.item.id, savedPath)
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
@@ -3364,6 +3445,7 @@ class MainActivity : AppCompatActivity() {
                             tempFile.delete()
                             true
                         } catch (e: Exception) {
+                            runCatching { if (finalFile.exists()) finalFile.delete() }
                             tempFile.delete()
                             val reason = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
                             Log.w(TAG, "Batch import save failed for [$idx] $uri: $reason", e)
@@ -3383,6 +3465,7 @@ class MainActivity : AppCompatActivity() {
                     savedPaths.add(finalFile.absolutePath)
                 }
 
+                var persistedBatchCount = 0
                 if (savedPaths.isNotEmpty()) {
                     val addedResults = when (target) {
                         is PendingImageTarget.SessionTarget -> repository.addSessionImagesBatch(
@@ -3404,10 +3487,17 @@ class MainActivity : AppCompatActivity() {
                             tags = tags
                         )
                     }
-                    OcrHelper.scanItemsAsync(
-                        this,
-                        addedResults.mapNotNull { res -> res.item.imagePath?.let { res.item.id to it } }
-                    )
+                    persistedBatchCount = addedResults.size
+                    if (addedResults.isEmpty()) {
+                        for (path in savedPaths) {
+                            runCatching { File(path).delete() }
+                        }
+                    } else {
+                        OcrHelper.scanItemsAsync(
+                            this,
+                            addedResults.mapNotNull { res -> res.item.imagePath?.let { res.item.id to it } }
+                        )
+                    }
                 }
 
                 runOnUiThread {
@@ -3422,9 +3512,11 @@ class MainActivity : AppCompatActivity() {
                             target.sessionLabel.ifBlank { "session" }
                     }
                     val summary = buildString {
-                        if (savedPaths.isNotEmpty()) {
-                            val word = if (savedPaths.size == 1) "image" else "images"
-                            append("Imported ${savedPaths.size} $word to $destName")
+                        if (savedPaths.isNotEmpty() && persistedBatchCount == 0) {
+                            append(repository.lastWriteError ?: "Could not save imported images — storage read-only")
+                        } else if (persistedBatchCount > 0) {
+                            val word = if (persistedBatchCount == 1) "image" else "images"
+                            append("Imported $persistedBatchCount $word to $destName")
                             if (tags.isNotEmpty()) {
                                 append(" • ${tags.joinToString(", ")}")
                             }
@@ -4703,7 +4795,7 @@ class MainActivity : AppCompatActivity() {
 
         private const val MAX_IMPORT_DIM_PX = 2048
         private const val IMPORT_JPEG_QUALITY = 80
-        private const val MAX_BACKUP_BYTES = 10L * 1024L * 1024L
+        private const val MAX_BACKUP_ARCHIVE_BYTES = BackupArchiveManager.MAX_COMPRESSED_ARCHIVE_BYTES
         private const val UNDO_DURATION_MS = 4000L
         private const val EXAM_PACE_TICK_MS = 15_000L
 

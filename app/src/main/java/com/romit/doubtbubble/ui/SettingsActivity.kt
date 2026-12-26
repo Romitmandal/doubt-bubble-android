@@ -29,6 +29,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.romit.doubtbubble.R
+import com.romit.doubtbubble.data.BackupArchiveManager
 import com.romit.doubtbubble.data.DoubtRepository
 import com.romit.doubtbubble.data.McpBridgePrefs
 import com.romit.doubtbubble.data.SessionPrefs
@@ -37,7 +38,6 @@ import com.romit.doubtbubble.databinding.ActivitySettingsBinding
 import com.romit.doubtbubble.service.McpBridgeService
 import com.romit.doubtbubble.service.McpHttpServer
 import com.romit.doubtbubble.service.OcrHelper
-import java.io.InputStreamReader
 import java.time.LocalDate
 import java.util.Locale
 import java.util.concurrent.ExecutorService
@@ -55,9 +55,9 @@ class SettingsActivity : AppCompatActivity() {
     private var pendingStartMcpAfterNotif = false
     private lateinit var activePalette: AppThemeManager.Palette
 
-    private val mcpBridgeRunningListener: (Boolean) -> Unit = { running ->
+    private val mcpBridgeStateListener: (McpBridgeService.State, String?) -> Unit = { state, error ->
         if (!isFinishing && !isDestroyed) {
-            updateMcpBridgeUi(running)
+            updateMcpBridgeUi(state, error)
         }
     }
 
@@ -78,7 +78,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private val createBackupLauncher = registerForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
+        ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
         if (uri != null) saveBackupToUri(uri)
     }
@@ -119,11 +119,11 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        McpBridgeService.addRunningListener(mcpBridgeRunningListener)
+        McpBridgeService.addStateListener(mcpBridgeStateListener)
     }
 
     override fun onStop() {
-        McpBridgeService.removeRunningListener(mcpBridgeRunningListener)
+        McpBridgeService.removeStateListener(mcpBridgeStateListener)
         super.onStop()
     }
 
@@ -132,7 +132,7 @@ class SettingsActivity : AppCompatActivity() {
         updateStorageStatsUi()
         updateOcrStatsUi()
         updateTrashSummaryUi()
-        updateMcpBridgeUi(McpBridgeService.isRunning)
+        updateMcpBridgeUi(McpBridgeService.currentState, McpBridgeService.lastError)
         updateBatteryStatusUi()
     }
 
@@ -500,7 +500,7 @@ class SettingsActivity : AppCompatActivity() {
                 repository = repository,
                 vaultRepo = vaultRepo,
                 onSaveBackupFile = {
-                    val suggestedName = "doubtbubble-backup-${LocalDate.now()}.json"
+                    val suggestedName = "doubtbubble-backup-${LocalDate.now()}.zip"
                     try {
                         createBackupLauncher.launch(suggestedName)
                     } catch (_: Exception) {
@@ -509,7 +509,15 @@ class SettingsActivity : AppCompatActivity() {
                 },
                 onRestoreBackupFile = {
                     try {
-                        importBackupLauncher.launch(arrayOf("application/json", "text/*"))
+                        importBackupLauncher.launch(
+                            arrayOf(
+                                "application/zip",
+                                "application/x-zip-compressed",
+                                "application/json",
+                                "text/*",
+                                "application/octet-stream"
+                            )
+                        )
                     } catch (_: Exception) {
                         Toast.makeText(this, "No file picker available on this device", Toast.LENGTH_SHORT).show()
                     }
@@ -571,7 +579,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun bindMcpBridgeSection() {
-        updateMcpBridgeUi(McpBridgeService.isRunning)
+        updateMcpBridgeUi(McpBridgeService.currentState, McpBridgeService.lastError)
 
         binding.switchMcpBridge.setOnCheckedChangeListener { _, checked ->
             if (suppressMcpSwitchCallback) return@setOnCheckedChangeListener
@@ -625,48 +633,75 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun startMcpBridgeService() {
         try {
+            updateMcpBridgeUi(McpBridgeService.State.STARTING, null)
             ContextCompat.startForegroundService(this, McpBridgeService.startIntent(this))
-            binding.tvMcpBridgeStatus.text = "Starting on ${McpHttpServer.DEFAULT_HOST}:${McpHttpServer.DEFAULT_PORT}…"
         } catch (e: Exception) {
-            updateMcpBridgeUi(false)
+            val err = e.message ?: "unknown error"
+            updateMcpBridgeUi(McpBridgeService.State.ERROR, err)
             Toast.makeText(
                 this,
-                "Could not start MCP Bridge: ${e.message ?: "unknown error"}",
+                "Could not start MCP Bridge: $err",
                 Toast.LENGTH_LONG
             ).show()
         }
     }
 
     private fun stopMcpBridgeService() {
+        if (!McpBridgeService.isRunning && McpBridgeService.currentState == McpBridgeService.State.ERROR) {
+            McpBridgeService.clearErrorIfStopped()
+            updateMcpBridgeUi(McpBridgeService.State.STOPPED, null)
+            return
+        }
         try {
             startService(McpBridgeService.stopIntent(this))
         } catch (_: Exception) {
-            stopService(McpBridgeService.stopIntent(this))
+            runCatching { stopService(McpBridgeService.stopIntent(this)) }
         }
-        updateMcpBridgeUi(false)
+        if (!McpBridgeService.isRunning) {
+            updateMcpBridgeUi(McpBridgeService.currentState, McpBridgeService.lastError)
+        }
     }
 
-    private fun updateMcpBridgeUi(running: Boolean) {
+    private fun updateMcpBridgeUi(state: McpBridgeService.State, error: String?) {
+        val isActive = state == McpBridgeService.State.RUNNING || state == McpBridgeService.State.STARTING
         suppressMcpSwitchCallback = true
-        binding.switchMcpBridge.isChecked = running
+        binding.switchMcpBridge.isChecked = isActive
         suppressMcpSwitchCallback = false
 
         val token = McpBridgePrefs.getOrCreateToken(this)
         binding.tvMcpTokenPreview.text = McpBridgePrefs.maskToken(token)
 
         val p = activePalette
-        if (running) {
-            binding.tvMcpBridgeStatus.text = "Running on ${McpHttpServer.DEFAULT_HOST}:${McpHttpServer.DEFAULT_PORT}"
-            binding.tvMcpStatusPill.text = "Running"
-            binding.tvMcpStatusPill.background = AppThemeManager.pillDrawable(p.successContainer)
-            binding.tvMcpStatusPill.setTextColor(p.success)
-            AppThemeManager.applyIconTile(binding.bgMcpIcon, binding.ivMcpIcon, p.successContainer, p.success)
-        } else {
-            binding.tvMcpBridgeStatus.text = "Stopped"
-            binding.tvMcpStatusPill.text = "Stopped"
-            binding.tvMcpStatusPill.background = AppThemeManager.pillDrawable(p.surfaceHigh)
-            binding.tvMcpStatusPill.setTextColor(p.textSecondary)
-            AppThemeManager.applyIconTile(binding.bgMcpIcon, binding.ivMcpIcon, p.noteBg, p.noteText)
+        when (state) {
+            McpBridgeService.State.RUNNING -> {
+                binding.tvMcpBridgeStatus.text = "Running on ${McpHttpServer.DEFAULT_HOST}:${McpHttpServer.DEFAULT_PORT}"
+                binding.tvMcpStatusPill.text = "Running"
+                binding.tvMcpStatusPill.background = AppThemeManager.pillDrawable(p.successContainer)
+                binding.tvMcpStatusPill.setTextColor(p.success)
+                AppThemeManager.applyIconTile(binding.bgMcpIcon, binding.ivMcpIcon, p.successContainer, p.success)
+            }
+            McpBridgeService.State.STARTING -> {
+                binding.tvMcpBridgeStatus.text = "Starting on ${McpHttpServer.DEFAULT_HOST}:${McpHttpServer.DEFAULT_PORT}…"
+                binding.tvMcpStatusPill.text = "Starting"
+                binding.tvMcpStatusPill.background = AppThemeManager.pillDrawable(p.orBg)
+                binding.tvMcpStatusPill.setTextColor(p.orText)
+                AppThemeManager.applyIconTile(binding.bgMcpIcon, binding.ivMcpIcon, p.orBg, p.orText)
+            }
+            McpBridgeService.State.ERROR -> {
+                binding.tvMcpBridgeStatus.text = error?.takeIf { it.isNotBlank() }
+                    ?: "Failed to bind ${McpHttpServer.DEFAULT_HOST}:${McpHttpServer.DEFAULT_PORT}"
+                binding.tvMcpStatusPill.text = "Error"
+                binding.tvMcpStatusPill.background = AppThemeManager.pillDrawable(p.dangerContainer)
+                binding.tvMcpStatusPill.setTextColor(p.danger)
+                AppThemeManager.applyIconTile(binding.bgMcpIcon, binding.ivMcpIcon, p.dangerContainer, p.danger)
+            }
+            McpBridgeService.State.STOPPED -> {
+                binding.tvMcpBridgeStatus.text = "Stopped"
+                binding.tvMcpStatusPill.text = "Stopped"
+                binding.tvMcpStatusPill.background = AppThemeManager.pillDrawable(p.surfaceHigh)
+                binding.tvMcpStatusPill.setTextColor(p.textSecondary)
+                AppThemeManager.applyIconTile(binding.bgMcpIcon, binding.ivMcpIcon, p.noteBg, p.noteText)
+            }
         }
     }
 
@@ -760,25 +795,26 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun saveBackupToUri(uri: Uri) {
         if (backupExecutor.isShutdown) return
-        Toast.makeText(this, "Saving backup…", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Saving backup archive…", Toast.LENGTH_SHORT).show()
         try {
             backupExecutor.execute {
-                val ok = try {
-                    val json = repository.exportBackupV2Json(vaultRepo)
-                    contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(json.toByteArray(Charsets.UTF_8))
-                        out.flush()
+                val outcome = try {
+                    val exportResult = contentResolver.openOutputStream(uri)?.use { out ->
+                        repository.exportBackupArchiveToStream(out, vaultRepo)
                     } ?: throw IllegalStateException("Could not open output stream")
-                    true
-                } catch (_: Exception) {
-                    false
+                    Result.success(exportResult)
+                } catch (e: Exception) {
+                    Result.failure(e)
                 }
                 runOnUiThread {
-                    if (!isFinishing && !isDestroyed) {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    outcome.onSuccess { res ->
+                        DoubtShareHelper.presentBackupExportResult(this, res)
+                    }.onFailure { err ->
                         Toast.makeText(
                             this,
-                            if (ok) "Backup saved (.json)" else "Failed to save backup file",
-                            Toast.LENGTH_SHORT
+                            "Failed to save backup archive: ${err.message ?: "I/O error"}",
+                            Toast.LENGTH_LONG
                         ).show()
                     }
                 }
@@ -798,48 +834,34 @@ class SettingsActivity : AppCompatActivity() {
                     } catch (_: Exception) {
                         -1L
                     }
-                    if (declaredSize > MAX_BACKUP_BYTES) {
-                        throw IllegalArgumentException("Backup file is too large (max 10 MB)")
+                    if (declaredSize > MAX_BACKUP_ARCHIVE_BYTES) {
+                        throw IllegalArgumentException(
+                            "Backup file is too large (max ${MAX_BACKUP_ARCHIVE_BYTES / (1024 * 1024)} MB)"
+                        )
                     }
-                    val raw = contentResolver.openInputStream(uri)?.use { input ->
-                        val reader = InputStreamReader(input, Charsets.UTF_8)
-                        val sb = StringBuilder()
-                        val buf = CharArray(8192)
-                        var total = 0
-                        while (true) {
-                            val read = reader.read(buf)
-                            if (read < 0) break
-                            total += read
-                            if (total > MAX_BACKUP_BYTES) {
-                                throw IllegalArgumentException("Backup file is too large (max 10 MB)")
-                            }
-                            sb.append(buf, 0, read)
-                        }
-                        sb.toString()
+                    val result = contentResolver.openInputStream(uri)?.use { input ->
+                        repository.importBackupArchive(
+                            inputStream = input,
+                            vaultRepo = vaultRepo,
+                            maxCompressedBytes = MAX_BACKUP_ARCHIVE_BYTES
+                        )
                     } ?: throw IllegalArgumentException("Could not read selected file")
-                    repository.importBackupJson(raw, vaultRepo)
+                    Result.success(result)
                 } catch (e: Exception) {
-                    e.message ?: "Invalid backup file"
+                    Result.failure(e)
                 }
 
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    if (outcome is DoubtRepository.BackupImportResult) {
-                        val summary = "Restored ${outcome.importedDoubts} item(s)" +
-                            if (outcome.importedSubjects > 0 || outcome.importedChapters > 0) {
-                                ", ${outcome.importedSubjects} subject(s), ${outcome.importedChapters} chapter(s)"
-                            } else {
-                                ""
-                            } +
-                            if (outcome.skippedDuplicates > 0) {
-                                " (${outcome.skippedDuplicates} duplicate(s) skipped)"
-                            } else {
-                                ""
-                            }
-                        Toast.makeText(this, summary, Toast.LENGTH_LONG).show()
+                    outcome.onSuccess { res ->
+                        DoubtShareHelper.presentBackupImportResult(this, res)
                         updateStorageStatsUi()
-                    } else {
-                        Toast.makeText(this, "Restore failed: $outcome", Toast.LENGTH_LONG).show()
+                    }.onFailure { err ->
+                        Toast.makeText(
+                            this,
+                            "Restore failed: ${err.message ?: "Invalid backup file"}",
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
                 }
             }
@@ -877,7 +899,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val MAX_BACKUP_BYTES = 10L * 1024L * 1024L
+        private const val MAX_BACKUP_ARCHIVE_BYTES = BackupArchiveManager.MAX_COMPRESSED_ARCHIVE_BYTES
 
         fun createIntent(context: Context): Intent = Intent(context, SettingsActivity::class.java)
     }

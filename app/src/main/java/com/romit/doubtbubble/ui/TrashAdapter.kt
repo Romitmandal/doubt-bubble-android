@@ -161,10 +161,14 @@ class TrashAdapter(
                 }
             )
 
-            val preview = item.content.trim().ifBlank { item.ocrText.trim() }
-            if (preview.isNotBlank()) {
+            val strippedContent = SolutionTextFormatter.stripFormatting(item.content).trim()
+            val rawPreview = if (strippedContent.isNotBlank()) item.content.trim() else item.ocrText.trim()
+            if (rawPreview.isNotBlank()) {
                 binding.tvTrashPreview.visibility = View.VISIBLE
-                binding.tvTrashPreview.text = preview
+                binding.tvTrashPreview.text = SolutionTextFormatter.format(
+                    rawPreview,
+                    darkSurface = palette.isDark
+                )
             } else {
                 binding.tvTrashPreview.visibility = View.GONE
             }

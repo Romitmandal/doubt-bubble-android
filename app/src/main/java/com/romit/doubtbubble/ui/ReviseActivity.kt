@@ -62,6 +62,7 @@ class ReviseActivity : AppCompatActivity() {
     private var activeDrawerMode: DrawerMode? = null
     private var isDrawerEditing = false
     private var drawerOriginalText = ""
+    private var drawerEditorController: RichTextEditorController? = null
     private var hasCelebratedComplete = false
     private val uiHandler = Handler(Looper.getMainLooper())
     private var peekRunnable: Runnable? = null
@@ -400,6 +401,11 @@ class ReviseActivity : AppCompatActivity() {
             saveDrawerEdit()
         }
 
+        val editor = RichTextEditorController.attach(binding.etReviseDrawerInput, activePalette.isDark)
+        editor.setActiveStyleListener {
+            binding.symbolsStripRevise.refreshActiveStates()
+        }
+        drawerEditorController = editor
         binding.symbolsStripRevise.attachTarget(binding.etReviseDrawerInput)
 
         binding.cardReviseThumb.setOnClickListener { thumb ->
@@ -638,7 +644,6 @@ class ReviseActivity : AppCompatActivity() {
         binding.reviseCard.swipeEnabled = false
         val isSolution = mode == DrawerMode.SOLUTION
         val initial = if (isSolution) current.solutionText else current.content
-        drawerOriginalText = initial
 
         binding.svReviseDrawerView.visibility = View.GONE
         binding.btnReviseDrawerEdit.visibility = View.GONE
@@ -653,8 +658,15 @@ class ReviseActivity : AppCompatActivity() {
         } else {
             "Write your doubt note..."
         }
-        binding.etReviseDrawerInput.setText(initial)
-        binding.etReviseDrawerInput.setSelection(initial.length)
+        val editor = drawerEditorController
+        if (editor != null) {
+            editor.loadMarkup(initial)
+            drawerOriginalText = editor.exportMarkup()
+        } else {
+            drawerOriginalText = initial
+            binding.etReviseDrawerInput.setText(initial)
+            binding.etReviseDrawerInput.setSelection(initial.length)
+        }
         binding.etReviseDrawerInput.requestFocus()
         binding.etReviseDrawerInput.post {
             try {
@@ -666,7 +678,8 @@ class ReviseActivity : AppCompatActivity() {
     }
 
     private fun requestCancelDrawerEdit() {
-        val currentText = binding.etReviseDrawerInput.text?.toString().orEmpty()
+        val currentText = drawerEditorController?.exportMarkup()
+            ?: binding.etReviseDrawerInput.text?.toString().orEmpty()
         if (currentText != drawerOriginalText) {
             val label = if (activeDrawerMode == DrawerMode.SOLUTION) "solution" else "doubt note"
             val p = activePalette
@@ -697,15 +710,22 @@ class ReviseActivity : AppCompatActivity() {
     private fun saveDrawerEdit() {
         val mode = activeDrawerMode ?: return
         val current = queue.firstOrNull() ?: return
-        val trimmed = binding.etReviseDrawerInput.text?.toString()?.trim().orEmpty()
+        val trimmed = (drawerEditorController?.exportMarkup()
+            ?: binding.etReviseDrawerInput.text?.toString().orEmpty()).trim()
         val updated = when (mode) {
             DrawerMode.DOUBT_NOTE -> {
-                repository.updateScreenshotDoubtNote(current.id, trimmed)
+                if (!repository.updateScreenshotDoubtNote(current.id, trimmed) && repository.lastWriteError != null) {
+                    Toast.makeText(this, repository.lastWriteError ?: "Could not save doubt note", Toast.LENGTH_LONG).show()
+                    return
+                }
                 Toast.makeText(this, "Doubt note saved", Toast.LENGTH_SHORT).show()
                 current.copy(content = trimmed)
             }
             DrawerMode.SOLUTION -> {
-                repository.updateSolutionText(current.id, trimmed)
+                if (!repository.updateSolutionText(current.id, trimmed) && repository.lastWriteError != null) {
+                    Toast.makeText(this, repository.lastWriteError ?: "Could not save solution", Toast.LENGTH_LONG).show()
+                    return
+                }
                 Toast.makeText(this, "Solution saved", Toast.LENGTH_SHORT).show()
                 current.copy(solutionText = trimmed)
             }
@@ -816,8 +836,16 @@ class ReviseActivity : AppCompatActivity() {
     }
 
     private fun handleGotIt() {
-        val current = queue.removeFirstOrNull() ?: return
-        repository.setSolved(current.id, true)
+        val current = queue.firstOrNull() ?: return
+        if (!repository.setSolved(current.id, true)) {
+            Toast.makeText(
+                this,
+                repository.lastWriteError ?: "Could not mark item solved",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        queue.removeFirstOrNull()
         masteredCount = (masteredCount + 1).coerceAtMost(totalUniqueCount)
         binding.confettiRevise.burstFromView(binding.layoutReviseDeck, count = 22)
         if (queue.isNotEmpty()) {
@@ -970,7 +998,8 @@ class ReviseActivity : AppCompatActivity() {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "image/jpeg"
                 putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_TEXT, if (item.content.isNotBlank()) "$label\n${item.content}" else label)
+                val cleanNote = SolutionTextFormatter.stripFormatting(item.content).trim()
+                putExtra(Intent.EXTRA_TEXT, if (cleanNote.isNotBlank()) "$label\n$cleanNote" else label)
                 clipData = ClipData.newRawUri(label, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
@@ -983,6 +1012,8 @@ class ReviseActivity : AppCompatActivity() {
         cancelPeekTimer()
         uiHandler.removeCallbacksAndMessages(null)
         MotionTokens.cancelAllSprings(binding.layoutReviseDrawer)
+        drawerEditorController?.detach()
+        drawerEditorController = null
         imageExecutor.shutdownNow()
         clearCurrentBitmap()
         super.onDestroy()

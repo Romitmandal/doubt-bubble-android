@@ -12,12 +12,14 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.romit.doubtbubble.R
+import com.romit.doubtbubble.data.BackupArchiveManager
 import com.romit.doubtbubble.data.DoubtRepository
 import com.romit.doubtbubble.data.DoubtRepository.DoubtFilter
 import com.romit.doubtbubble.data.DoubtRepository.SessionGroup
 import com.romit.doubtbubble.data.SessionPrefs
 import com.romit.doubtbubble.data.VaultRepository
 import com.romit.doubtbubble.model.DoubtItem
+import com.romit.doubtbubble.model.RichTextMarkup
 import java.io.File
 
 object DoubtShareHelper {
@@ -30,7 +32,7 @@ object DoubtShareHelper {
         if (imageItems.isEmpty()) {
             val body = items.mapIndexed { idx, item ->
                 val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
-                val note = item.content.trim()
+                val note = RichTextMarkup.stripFormatting(item.content).trim()
                 val tagSuffix = if (item.tags.isNotEmpty()) " [${item.tags.joinToString(", ")}]" else ""
                 if (note.isNotBlank()) "${idx + 1}. $label$tagSuffix\n$note" else "${idx + 1}. $label$tagSuffix"
             }.joinToString("\n\n")
@@ -371,7 +373,7 @@ object DoubtShareHelper {
     ): String {
         val num = number.toString().padStart(2, '0')
         val label = (item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title).trim()
-        val note = item.content.trim()
+        val note = RichTextMarkup.stripFormatting(item.content).trim()
         val doubtLine = when {
             note.isNotBlank() -> note
             label.isNotBlank() -> "(No doubt text — $label)"
@@ -470,7 +472,7 @@ object DoubtShareHelper {
             }
             val isTextOnly = item.imagePath.isNullOrBlank() || !File(item.imagePath).exists()
             val textOnlyTag = if (markTextOnlyNotes && isTextOnly) " (text note — no image)" else ""
-            val note = item.content.trim()
+            val note = RichTextMarkup.stripFormatting(item.content).trim()
             val base = "${index + 1}. $label ($category)$textOnlyTag"
             if (note.isNotBlank()) "$base — $note" else base
         }.joinToString("\n")
@@ -491,7 +493,8 @@ object DoubtShareHelper {
                     "${context.packageName}.fileprovider",
                     file
                 )
-                val shareText = if (item.content.isNotBlank()) "$label\n${item.content}" else label
+                val cleanNote = RichTextMarkup.stripFormatting(item.content).trim()
+                val shareText = if (cleanNote.isNotBlank()) "$label\n$cleanNote" else label
                 val intent = Intent(Intent.ACTION_SEND).apply {
                     type = "image/jpeg"
                     putExtra(Intent.EXTRA_STREAM, uri)
@@ -505,7 +508,8 @@ object DoubtShareHelper {
             }
         } else {
             val prefix = if (item.subject.isNotBlank()) "[${item.subject}] " else ""
-            val body = "$prefix$label\n${item.content}".trim()
+            val cleanNote = RichTextMarkup.stripFormatting(item.content).trim()
+            val body = "$prefix$label\n$cleanNote".trim()
             shareText(context, body, label)
         }
     }
@@ -519,15 +523,15 @@ object DoubtShareHelper {
     ) {
         val actions = mutableListOf<Pair<String, () -> Unit>>()
         if (onSaveBackupFile != null) {
-            actions.add("Save Backup File (.json)" to onSaveBackupFile)
+            actions.add("Save Backup Archive (.zip)" to onSaveBackupFile)
         }
         if (onRestoreBackupFile != null) {
-            actions.add("Restore / Import Backup (.json)" to onRestoreBackupFile)
+            actions.add("Restore / Import Backup (.zip / .json)" to onRestoreBackupFile)
         }
         actions.add("Share All as Plain Text" to {
             shareText(context, repository.exportAllAsText(), "DoubtBubble Doubts")
         })
-        actions.add("Share All as JSON Backup" to {
+        actions.add("Share All as JSON (metadata only)" to {
             val payload = if (vaultRepo != null) {
                 repository.exportBackupV2Json(vaultRepo)
             } else {
@@ -557,7 +561,7 @@ object DoubtShareHelper {
             )
             addView(
                 TextView(context).apply {
-                    text = "Screenshot JPEGs stay private inside app storage; JSON backs up all metadata, notes, tags & Vault folders."
+                    text = "ZIP backups include doubts, notes, tags, Vault folders, screenshots & attachments for full cross-app migration. Legacy .json backups remain supported for metadata."
                     textSize = 12f
                     setPadding(0, (4 * density).toInt(), 0, 0)
                     setTextColor(palette.textSecondary)
@@ -574,6 +578,115 @@ object DoubtShareHelper {
                 }
                 .setNegativeButton("Close", null),
             palette
+        )
+    }
+
+    fun presentBackupExportResult(
+        context: Context,
+        result: BackupArchiveManager.BackupExportResult
+    ) {
+        val mediaSummary = buildString {
+            append("${result.packagedImagesCount} image(s)")
+            if (result.packagedAttachmentsCount > 0) {
+                append(", ${result.packagedAttachmentsCount} attachment(s)")
+            }
+        }
+        if (!result.hasMediaIssues) {
+            Toast.makeText(
+                context,
+                "Backup saved (.zip) • ${result.exportedDoubts} item(s), $mediaSummary",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        val details = buildString {
+            append("Exported ${result.exportedDoubts} item(s)")
+            if (result.exportedSubjects > 0 || result.exportedChapters > 0) {
+                append(", ${result.exportedSubjects} subject(s), ${result.exportedChapters} folder(s)")
+            }
+            append("\nPackaged media: $mediaSummary")
+            if (result.missingMediaCount > 0) append("\nMissing media: ${result.missingMediaCount}")
+            if (result.failedMediaCount > 0) append("\nFailed/unreadable media: ${result.failedMediaCount}")
+            if (result.unsupportedMediaCount > 0) append("\nUnsupported media skipped: ${result.unsupportedMediaCount}")
+            if (result.warnings.isNotEmpty()) {
+                append("\n\nDetails:\n")
+                append(result.warnings.take(8).joinToString("\n") { "• $it" })
+                if (result.warnings.size > 8) {
+                    append("\n• ...and ${result.warnings.size - 8} more")
+                }
+            }
+        }
+        AppThemeManager.showStyledDialog(
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Backup Saved with Media Warnings")
+                .setMessage(details)
+                .setPositiveButton("OK", null),
+            AppThemeManager.palette(context)
+        )
+    }
+
+    fun presentBackupImportResult(
+        context: Context,
+        result: BackupArchiveManager.BackupImportResult
+    ) {
+        val folders = result.importedSubjects + result.importedChapters
+        if (result.isFullySuccessful) {
+            val summary = buildString {
+                append("Restored ${result.importedDoubts} item(s)")
+                if (folders > 0) {
+                    append(", ${result.importedSubjects} subject(s), ${result.importedChapters} folder(s)")
+                }
+                if (result.restoredImagesCount > 0) {
+                    append(" • ${result.restoredImagesCount} image(s)")
+                }
+                if (result.restoredAttachmentsCount > 0) {
+                    append(" • ${result.restoredAttachmentsCount} attachment(s)")
+                }
+                if (result.skippedDuplicates > 0) {
+                    append(" (${result.skippedDuplicates} duplicate(s) skipped)")
+                }
+            }
+            Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
+            return
+        }
+
+        val details = buildString {
+            append("Imported records: ${result.importedDoubts}")
+            append("\nSkipped duplicates: ${result.skippedDuplicates}")
+            if (folders > 0) {
+                append("\nVault folders added: ${result.importedSubjects} subject(s), ${result.importedChapters} folder(s)")
+            }
+            append("\nImages restored: ${result.restoredImagesCount}")
+            append("\nAttachments restored: ${result.restoredAttachmentsCount}")
+            if (result.missingMediaCount > 0) {
+                append("\nMissing media: ${result.missingMediaCount}")
+            }
+            if (result.failedMediaCount > 0) {
+                append("\nFailed media restoration: ${result.failedMediaCount}")
+            }
+            if (result.corruptMediaCount > 0) {
+                append("\nCorrupt media entries: ${result.corruptMediaCount}")
+            }
+            if (result.unsupportedEntriesCount > 0) {
+                append("\nUnsupported entries: ${result.unsupportedEntriesCount}")
+            }
+            if (result.isLegacyJsonBackup) {
+                append("\n\nThis was a legacy JSON-only backup. Media files stored in another app installation cannot be restored from JSON alone. Export a .zip backup archive from the source app and import it here.")
+            }
+            if (result.warnings.isNotEmpty()) {
+                append("\n\nDetails:\n")
+                append(result.warnings.take(8).joinToString("\n") { "• $it" })
+                if (result.warnings.size > 8) {
+                    append("\n• ...and ${result.warnings.size - 8} more")
+                }
+            }
+        }
+        AppThemeManager.showStyledDialog(
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Backup Restored with Warnings")
+                .setMessage(details)
+                .setPositiveButton("OK", null),
+            AppThemeManager.palette(context)
         )
     }
 

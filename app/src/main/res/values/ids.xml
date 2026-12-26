@@ -7,4 +7,5 @@
     <item name="tag_spring_rotation" type="id" />
     <item name="tag_spring_rotation_y" type="id" />
     <item name="tag_spring_alpha" type="id" />
+    <item name="tag_rich_text_controller" type="id" />
 </resources>

@@ -136,17 +136,29 @@ object VaultDialogs {
                     return@setOnClickListener
                 }
                 binding.tilFolderName.error = null
+                if (vaultRepo.isReadOnly) {
+                    Toast.makeText(context, "Vault storage is read-only — cannot save", Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
                 if (existing == null) {
                     val dupe = vaultRepo.findSubjectByName(clean)
                     if (dupe != null) {
                         Toast.makeText(context, "\"${dupe.name}\" already exists", Toast.LENGTH_SHORT).show()
                         onSaved(dupe)
                     } else {
-                        val created = vaultRepo.addSubject(clean, selectedColor)
-                        onSaved(created)
+                        try {
+                            val created = vaultRepo.addSubject(clean, selectedColor)
+                            onSaved(created)
+                        } catch (e: Exception) {
+                            Toast.makeText(context, e.message ?: "Could not save subject", Toast.LENGTH_LONG).show()
+                            return@setOnClickListener
+                        }
                     }
                 } else {
-                    vaultRepo.renameSubject(existing.id, clean, selectedColor)
+                    if (!vaultRepo.renameSubject(existing.id, clean, selectedColor) && vaultRepo.lastWriteError != null) {
+                        Toast.makeText(context, vaultRepo.lastWriteError ?: "Could not save subject", Toast.LENGTH_LONG).show()
+                        return@setOnClickListener
+                    }
                     onSaved(existing.copy(name = clean, colorHex = selectedColor))
                 }
                 dialog.dismiss()
@@ -197,16 +209,28 @@ object VaultDialogs {
                     return@setOnClickListener
                 }
                 binding.tilFolderName.error = null
+                if (vaultRepo.isReadOnly) {
+                    Toast.makeText(context, "Vault storage is read-only — cannot save", Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
                 if (existing == null) {
                     val dupe = vaultRepo.findChildChapterByName(subjectId, effectiveParent, clean)
                     if (dupe != null) {
                         Toast.makeText(context, "\"${dupe.name}\" already exists here", Toast.LENGTH_SHORT).show()
                         onSaved(dupe)
                     } else {
-                        onSaved(vaultRepo.addChapter(subjectId, clean, effectiveParent))
+                        try {
+                            onSaved(vaultRepo.addChapter(subjectId, clean, effectiveParent))
+                        } catch (e: Exception) {
+                            Toast.makeText(context, e.message ?: "Could not save folder", Toast.LENGTH_LONG).show()
+                            return@setOnClickListener
+                        }
                     }
                 } else {
-                    vaultRepo.renameChapter(existing.id, clean)
+                    if (!vaultRepo.renameChapter(existing.id, clean) && vaultRepo.lastWriteError != null) {
+                        Toast.makeText(context, vaultRepo.lastWriteError ?: "Could not save folder", Toast.LENGTH_LONG).show()
+                        return@setOnClickListener
+                    }
                     onSaved(existing.copy(name = clean))
                 }
                 dialog.dismiss()
@@ -224,13 +248,34 @@ object VaultDialogs {
     ) {
         val palette = AppThemeManager.palette(context)
         val (_, total) = doubtRepo.getSubjectStats(subject.id)
+        val trashedCount = doubtRepo.countTrashedBySubject(subject.id)
+        val trashedNote = when (trashedCount) {
+            0 -> ""
+            1 -> "\n1 trashed item will be unvaulted and kept safely in Trash."
+            else -> "\n$trashedCount trashed items will be unvaulted and kept safely in Trash."
+        }
         if (total == 0) {
             AppThemeManager.showStyledDialog(
                 MaterialAlertDialogBuilder(context)
                     .setTitle("Delete \"${subject.name}\"?")
-                    .setMessage("This subject and its chapters will be removed.")
+                    .setMessage("This subject and its chapters will be removed.$trashedNote")
                     .setPositiveButton("Delete") { _, _ ->
+                        if (vaultRepo.isReadOnly || doubtRepo.isReadOnly) {
+                            Toast.makeText(context, "Storage is read-only — cannot delete", Toast.LENGTH_LONG).show()
+                            return@setPositiveButton
+                        }
+                        if (trashedCount > 0) {
+                            doubtRepo.unvaultBySubject(subject.id)
+                            if (doubtRepo.lastWriteError != null) {
+                                Toast.makeText(context, doubtRepo.lastWriteError ?: "Could not update trashed items", Toast.LENGTH_LONG).show()
+                                return@setPositiveButton
+                            }
+                        }
                         vaultRepo.deleteSubject(subject.id)
+                        if (vaultRepo.lastWriteError != null) {
+                            Toast.makeText(context, vaultRepo.lastWriteError ?: "Could not delete subject", Toast.LENGTH_LONG).show()
+                            return@setPositiveButton
+                        }
                         onDeleted()
                     }
                     .setNegativeButton("Cancel", null),
@@ -242,17 +287,42 @@ object VaultDialogs {
         AppThemeManager.showStyledDialog(
             MaterialAlertDialogBuilder(context)
                 .setTitle("Delete \"${subject.name}\"?")
-                .setMessage("This subject contains $total saved item(s). Keep them safely in Recent or delete them permanently?")
+                .setMessage("This subject contains $total saved item(s). Keep them safely in Recent or delete them permanently?$trashedNote")
                 .setPositiveButton("Keep in Recent") { _, _ ->
+                    if (vaultRepo.isReadOnly || doubtRepo.isReadOnly) {
+                        Toast.makeText(context, "Storage is read-only — cannot delete", Toast.LENGTH_LONG).show()
+                        return@setPositiveButton
+                    }
                     doubtRepo.unvaultBySubject(subject.id)
+                    if (doubtRepo.lastWriteError != null) {
+                        Toast.makeText(context, doubtRepo.lastWriteError ?: "Could not unvault items", Toast.LENGTH_LONG).show()
+                        return@setPositiveButton
+                    }
                     vaultRepo.deleteSubject(subject.id)
+                    if (vaultRepo.lastWriteError != null) {
+                        Toast.makeText(context, vaultRepo.lastWriteError ?: "Could not delete subject", Toast.LENGTH_LONG).show()
+                        return@setPositiveButton
+                    }
                     Toast.makeText(context, "Removed folder • items kept in Recent", Toast.LENGTH_SHORT).show()
                     onDeleted()
                 }
                 .setNeutralButton("Delete All") { _, _ ->
+                    if (vaultRepo.isReadOnly || doubtRepo.isReadOnly) {
+                        Toast.makeText(context, "Storage is read-only — cannot delete", Toast.LENGTH_LONG).show()
+                        return@setNeutralButton
+                    }
                     doubtRepo.deleteItemsBySubject(subject.id)
+                    if (doubtRepo.lastWriteError != null) {
+                        Toast.makeText(context, doubtRepo.lastWriteError ?: "Could not delete items", Toast.LENGTH_LONG).show()
+                        return@setNeutralButton
+                    }
                     vaultRepo.deleteSubject(subject.id)
-                    Toast.makeText(context, "Deleted subject and $total item(s)", Toast.LENGTH_SHORT).show()
+                    if (vaultRepo.lastWriteError != null) {
+                        Toast.makeText(context, vaultRepo.lastWriteError ?: "Could not delete subject", Toast.LENGTH_LONG).show()
+                        return@setNeutralButton
+                    }
+                    val suffix = if (trashedCount > 0) " ($trashedCount kept in Trash)" else ""
+                    Toast.makeText(context, "Deleted subject and $total item(s)$suffix", Toast.LENGTH_SHORT).show()
                     onDeleted()
                 }
                 .setNegativeButton("Cancel", null),
@@ -270,6 +340,12 @@ object VaultDialogs {
         val subtreeIds = vaultRepo.getDescendantChapterIds(chapter.id, includeSelf = true)
         val subfolderCount = (subtreeIds.size - 1).coerceAtLeast(0)
         val (_, total) = doubtRepo.getFolderSubtreeStats(subtreeIds)
+        val trashedCount = doubtRepo.countTrashedByChapters(subtreeIds)
+        val trashedNote = when (trashedCount) {
+            0 -> ""
+            1 -> "\n1 trashed item will be unvaulted and kept safely in Trash."
+            else -> "\n$trashedCount trashed items will be unvaulted and kept safely in Trash."
+        }
         val subfolderNote = when (subfolderCount) {
             0 -> ""
             1 -> "1 subfolder and "
@@ -277,17 +353,32 @@ object VaultDialogs {
         }
         val palette = AppThemeManager.palette(context)
         if (total == 0) {
-            val emptyMsg = if (subfolderCount > 0) {
+            val emptyMsg = (if (subfolderCount > 0) {
                 "This folder and its $subfolderCount subfolder(s) will be removed."
             } else {
                 "This empty folder will be removed."
-            }
+            }) + trashedNote
             AppThemeManager.showStyledDialog(
                 MaterialAlertDialogBuilder(context)
                     .setTitle("Delete \"${chapter.name}\"?")
                     .setMessage(emptyMsg)
                     .setPositiveButton("Delete") { _, _ ->
+                        if (vaultRepo.isReadOnly || doubtRepo.isReadOnly) {
+                            Toast.makeText(context, "Storage is read-only — cannot delete", Toast.LENGTH_LONG).show()
+                            return@setPositiveButton
+                        }
+                        if (trashedCount > 0) {
+                            doubtRepo.unvaultByChapters(subtreeIds)
+                            if (doubtRepo.lastWriteError != null) {
+                                Toast.makeText(context, doubtRepo.lastWriteError ?: "Could not update trashed items", Toast.LENGTH_LONG).show()
+                                return@setPositiveButton
+                            }
+                        }
                         vaultRepo.deleteFolderSubtree(chapter.id)
+                        if (vaultRepo.lastWriteError != null) {
+                            Toast.makeText(context, vaultRepo.lastWriteError ?: "Could not delete folder", Toast.LENGTH_LONG).show()
+                            return@setPositiveButton
+                        }
                         onDeleted()
                     }
                     .setNegativeButton("Cancel", null),
@@ -299,17 +390,42 @@ object VaultDialogs {
         AppThemeManager.showStyledDialog(
             MaterialAlertDialogBuilder(context)
                 .setTitle("Delete \"${chapter.name}\"?")
-                .setMessage("This folder contains $subfolderNote$total saved item(s). Keep them safely in Recent or delete them permanently?")
+                .setMessage("This folder contains $subfolderNote$total saved item(s). Keep them safely in Recent or delete them permanently?$trashedNote")
                 .setPositiveButton("Keep in Recent") { _, _ ->
+                    if (vaultRepo.isReadOnly || doubtRepo.isReadOnly) {
+                        Toast.makeText(context, "Storage is read-only — cannot delete", Toast.LENGTH_LONG).show()
+                        return@setPositiveButton
+                    }
                     doubtRepo.unvaultByChapters(subtreeIds)
+                    if (doubtRepo.lastWriteError != null) {
+                        Toast.makeText(context, doubtRepo.lastWriteError ?: "Could not unvault items", Toast.LENGTH_LONG).show()
+                        return@setPositiveButton
+                    }
                     vaultRepo.deleteFolderSubtree(chapter.id)
+                    if (vaultRepo.lastWriteError != null) {
+                        Toast.makeText(context, vaultRepo.lastWriteError ?: "Could not delete folder", Toast.LENGTH_LONG).show()
+                        return@setPositiveButton
+                    }
                     Toast.makeText(context, "Removed folder • items kept in Recent", Toast.LENGTH_SHORT).show()
                     onDeleted()
                 }
                 .setNeutralButton("Delete All") { _, _ ->
+                    if (vaultRepo.isReadOnly || doubtRepo.isReadOnly) {
+                        Toast.makeText(context, "Storage is read-only — cannot delete", Toast.LENGTH_LONG).show()
+                        return@setNeutralButton
+                    }
                     doubtRepo.deleteItemsByChapters(subtreeIds)
+                    if (doubtRepo.lastWriteError != null) {
+                        Toast.makeText(context, doubtRepo.lastWriteError ?: "Could not delete items", Toast.LENGTH_LONG).show()
+                        return@setNeutralButton
+                    }
                     vaultRepo.deleteFolderSubtree(chapter.id)
-                    Toast.makeText(context, "Deleted folder and $total item(s)", Toast.LENGTH_SHORT).show()
+                    if (vaultRepo.lastWriteError != null) {
+                        Toast.makeText(context, vaultRepo.lastWriteError ?: "Could not delete folder", Toast.LENGTH_LONG).show()
+                        return@setNeutralButton
+                    }
+                    val suffix = if (trashedCount > 0) " ($trashedCount kept in Trash)" else ""
+                    Toast.makeText(context, "Deleted folder and $total item(s)$suffix", Toast.LENGTH_SHORT).show()
                     onDeleted()
                 }
                 .setNegativeButton("Cancel", null),
@@ -352,13 +468,21 @@ object VaultDialogs {
                     return@setOnClickListener
                 }
                 contentLayout?.error = null
-                doubtRepo.addVaultNote(
+                val addRes = doubtRepo.addVaultNote(
                     rawTitle = title,
                     content = content,
                     subjectId = subject.id,
                     chapterId = chapter?.id,
                     subjectName = subject.name
                 )
+                if (!addRes.persisted) {
+                    Toast.makeText(
+                        context,
+                        doubtRepo.lastWriteError ?: "Could not save note — storage read-only",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@setOnClickListener
+                }
                 Toast.makeText(context, "Saved to $destPath", Toast.LENGTH_SHORT).show()
                 dialog.dismiss()
             }

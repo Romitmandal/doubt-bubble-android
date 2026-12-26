@@ -11,8 +11,8 @@ android {
         applicationId = "com.romit.doubtbubble"
         minSdk = 26
         targetSdk = 34
-        versionCode = 37
-        versionName = "3.1.3"
+        versionCode = 38
+        versionName = "3.2.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -30,6 +30,7 @@ android {
 
     buildTypes {
         getByName("debug") {
+            applicationIdSuffix = ".dev"
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
@@ -65,4 +66,7 @@ dependencies {
     implementation("androidx.dynamicanimation:dynamicanimation:1.1.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("com.google.mlkit:text-recognition:16.0.1")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }
