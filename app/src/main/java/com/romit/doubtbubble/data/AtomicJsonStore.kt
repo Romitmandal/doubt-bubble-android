@@ -342,20 +342,26 @@ object AtomicJsonStore {
                 throw IOException("Backup prepare failed: ${e.message}", e)
             }
 
-            // Commit phase: swap both prepared files into place; roll back both on any failure.
+            // Commit phase: swap both prepared files into place; roll back any swapped file on failure.
             var swappedVault = false
+            var swappedDoubts = false
             try {
                 replaceFileSafely(vaultNew, vaultFile)
                 swappedVault = true
                 beforeSecondSwapHook?.invoke()
                 replaceFileSafely(doubtsNew, doubtsFile)
+                swappedDoubts = true
             } catch (e: Exception) {
                 val vaultOk = if (swappedVault) {
                     restoreSingle(vaultFile, vaultBak, vaultExisted)
                 } else {
                     true
                 }
-                val doubtsOk = restoreSingle(doubtsFile, doubtsBak, doubtsExisted)
+                val doubtsOk = if (swappedDoubts) {
+                    restoreSingle(doubtsFile, doubtsBak, doubtsExisted)
+                } else {
+                    true
+                }
                 if (vaultOk && doubtsOk) {
                     runCatching { if (vaultNew.exists()) vaultNew.delete() }
                     runCatching { if (doubtsNew.exists()) doubtsNew.delete() }

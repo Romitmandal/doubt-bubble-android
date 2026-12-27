@@ -2681,32 +2681,57 @@ class DoubtRepository private constructor(context: Context) {
         vaultRepo: VaultRepository,
         maxCompressedBytes: Long = BackupArchiveManager.MAX_COMPRESSED_ARCHIVE_BYTES
     ): BackupArchiveManager.BackupImportResult {
-        val plan: BackupArchiveManager.ImportCommitPlan
-        synchronized(lock) {
-            val importCtx = BackupArchiveManager.ImportContext(
-                baseDir = appContext.filesDir,
-                capturesDir = capturesDir,
-                attachmentsDir = attachmentsDir,
-                vaultFile = vaultRepo.storageFileRef(),
-                doubtsFile = storageFile,
-                existingDoubts = doubts.toList(),
-                existingSubjects = vaultRepo.subjectsSnapshotLocked(),
-                existingChapters = vaultRepo.chaptersSnapshotLocked(),
-                initialShortCodeCounter = refPrefs.getInt(KEY_NEXT_SHORT_CODE, 1),
-                isDoubtsReadOnly = loadFailedOnExistingData,
-                isVaultReadOnly = vaultRepo.isReadOnly,
-                doubtsReadOnlyReason = lastLoadError,
-                vaultReadOnlyReason = vaultRepo.lastLoadError
-            )
-            plan = BackupArchiveManager.importFromStream(
-                inputStream = inputStream,
-                context = importCtx,
-                maxCompressedBytes = maxCompressedBytes
-            )
-            applyImportPlanLocked(plan, vaultRepo)
+        // Spool the incoming (potentially slow SAF/cloud) stream to local temp storage outside the
+        // global RepoLock so UI reads never stall while bytes are downloading.
+        val spoolDir = appContext.cacheDir
+        val spoolFile = File.createTempFile("backup_spool_", ".tmp", spoolDir)
+        try {
+            var copied = 0L
+            val buf = ByteArray(16 * 1024)
+            spoolFile.outputStream().use { out ->
+                while (true) {
+                    val read = inputStream.read(buf)
+                    if (read < 0) break
+                    copied += read.toLong()
+                    if (copied > maxCompressedBytes) {
+                        throw IllegalArgumentException(
+                            "Backup archive exceeds maximum allowed size (${maxCompressedBytes / (1024 * 1024)} MB)"
+                        )
+                    }
+                    out.write(buf, 0, read)
+                }
+            }
+            val plan: BackupArchiveManager.ImportCommitPlan
+            synchronized(lock) {
+                val importCtx = BackupArchiveManager.ImportContext(
+                    baseDir = appContext.filesDir,
+                    capturesDir = capturesDir,
+                    attachmentsDir = attachmentsDir,
+                    vaultFile = vaultRepo.storageFileRef(),
+                    doubtsFile = storageFile,
+                    existingDoubts = doubts.toList(),
+                    existingSubjects = vaultRepo.subjectsSnapshotLocked(),
+                    existingChapters = vaultRepo.chaptersSnapshotLocked(),
+                    initialShortCodeCounter = refPrefs.getInt(KEY_NEXT_SHORT_CODE, 1),
+                    isDoubtsReadOnly = loadFailedOnExistingData,
+                    isVaultReadOnly = vaultRepo.isReadOnly,
+                    doubtsReadOnlyReason = lastLoadError,
+                    vaultReadOnlyReason = vaultRepo.lastLoadError
+                )
+                plan = spoolFile.inputStream().use { localStream ->
+                    BackupArchiveManager.importFromStream(
+                        inputStream = localStream,
+                        context = importCtx,
+                        maxCompressedBytes = maxCompressedBytes
+                    )
+                }
+                applyImportPlanLocked(plan, vaultRepo)
+            }
+            notifyAfterImport(plan, vaultRepo)
+            return plan.result
+        } finally {
+            runCatching { if (spoolFile.exists()) spoolFile.delete() }
         }
-        notifyAfterImport(plan, vaultRepo)
-        return plan.result
     }
 
     fun importBackupJson(
@@ -2842,33 +2867,52 @@ class DoubtRepository private constructor(context: Context) {
         }
     }
 
+    private fun referencedMediaCanonicalPathsLocked(): Set<String> {
+        return doubts
+            .flatMap { item ->
+                buildList {
+                    item.imagePath?.takeIf(String::isNotBlank)?.let { add(it) }
+                    for (att in item.attachmentPaths) {
+                        if (att.isNotBlank()) add(att)
+                    }
+                }
+            }
+            .mapNotNull { path -> runCatching { File(path).canonicalPath }.getOrNull() }
+            .toSet()
+    }
+
+    private fun isTempMediaFile(file: File): Boolean =
+        file.name.endsWith(".tmp", ignoreCase = true)
+
     fun getStorageStats(): StorageStats {
         val referencedCanonicalPaths = synchronized(lock) {
-            doubts.mapNotNull { it.imagePath?.takeIf(String::isNotBlank) }
-                .mapNotNull { path ->
-                    runCatching { File(path).canonicalPath }.getOrNull()
-                }
-                .toSet()
+            referencedMediaCanonicalPathsLocked()
         }
-        if (!capturesDir.exists()) {
-            return StorageStats(0, 0L, 0, 0L)
-        }
-        val dirPrefix = capturesDirCanonicalPrefix()
+        val capturesPrefix = capturesDirCanonicalPrefix()
+        val attachmentsPrefix = attachmentsDirCanonicalPrefix()
+        val dirs = listOf(
+            capturesDir to capturesPrefix,
+            attachmentsDir to attachmentsPrefix
+        )
         var screenshotCount = 0
         var totalBytes = 0L
         var orphanCount = 0
         var orphanBytes = 0L
-        val files = capturesDir.listFiles() ?: return StorageStats(0, 0L, 0, 0L)
-        for (file in files) {
-            if (!file.isFile || !isInsideCapturesDir(file, dirPrefix)) continue
-            val size = file.length().coerceAtLeast(0L)
-            val canonical = runCatching { file.canonicalPath }.getOrNull() ?: continue
-            totalBytes += size
-            if (canonical in referencedCanonicalPaths) {
-                screenshotCount++
-            } else {
-                orphanCount++
-                orphanBytes += size
+        for ((dir, prefix) in dirs) {
+            if (!dir.exists()) continue
+            val files = dir.listFiles() ?: continue
+            for (file in files) {
+                if (!file.isFile || isTempMediaFile(file)) continue
+                val canonical = runCatching { file.canonicalPath }.getOrNull() ?: continue
+                if (!canonical.startsWith(prefix)) continue
+                val size = file.length().coerceAtLeast(0L)
+                totalBytes += size
+                if (canonical in referencedCanonicalPaths) {
+                    screenshotCount++
+                } else {
+                    orphanCount++
+                    orphanBytes += size
+                }
             }
         }
         return StorageStats(
@@ -2882,16 +2926,13 @@ class DoubtRepository private constructor(context: Context) {
     /**
      * Copy-on-write helper for screenshot edits (rotate/crop).
      * Returns the item's existing imagePath when only 1 item (active or trashed) references the file;
-     * if 2+ items share it, copies to a new unique file inside capturesDir, updates only [itemId],
-     * persists the change, and returns the new path.
+     * if 2+ items share it, copies to a new unique file inside capturesDir (outside RepoLock),
+     * re-checks refCount under lock, updates only [itemId], persists, and returns the new path.
      */
     fun getWritableImagePath(itemId: String): String? {
-        var changed = false
-        val resultPath: String? = synchronized(lock) {
+        val snapshot: Triple<String, String, Boolean> = synchronized(lock) {
             if (loadFailedOnExistingData) return null
-            val idx = doubts.indexOfFirst { it.id == itemId }
-            if (idx < 0) return null
-            val target = doubts[idx]
+            val target = doubts.firstOrNull { it.id == itemId } ?: return null
             val currentPath = target.imagePath?.takeIf { it.isNotBlank() } ?: return null
             val srcFile = File(currentPath)
             if (!srcFile.exists()) return null
@@ -2901,41 +2942,75 @@ class DoubtRepository private constructor(context: Context) {
                 val c = runCatching { File(p).canonicalPath }.getOrNull() ?: return@count false
                 c == targetCanonical
             }
-            if (refCount <= 1) {
-                return currentPath
+            Triple(currentPath, targetCanonical, refCount > 1)
+        }
+        val currentPath = snapshot.first
+        val targetCanonical = snapshot.second
+        val needsCopy = snapshot.third
+        if (!needsCopy) {
+            return currentPath
+        }
+
+        val srcFile = File(currentPath)
+        val dir = capturesDir()
+        val ext = srcFile.extension.takeIf { it.isNotBlank() } ?: "jpg"
+        val newFile = File(
+            dir,
+            "edit_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.$ext"
+        )
+        val tmpFile = File(dir, "${newFile.name}.tmp")
+        try {
+            srcFile.copyTo(tmpFile, overwrite = true)
+            if (!tmpFile.renameTo(newFile)) {
+                tmpFile.copyTo(newFile, overwrite = true)
+                tmpFile.delete()
             }
-            val dir = capturesDir()
-            val ext = srcFile.extension.takeIf { it.isNotBlank() } ?: "jpg"
-            val newFile = File(
-                dir,
-                "edit_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.$ext"
-            )
-            val tmpFile = File(dir, "${newFile.name}.tmp")
-            try {
-                srcFile.copyTo(tmpFile, overwrite = true)
-                if (!tmpFile.renameTo(newFile)) {
-                    tmpFile.copyTo(newFile, overwrite = true)
-                    tmpFile.delete()
-                }
-                if (!newFile.exists() || newFile.length() <= 0L) {
-                    runCatching { tmpFile.delete() }
-                    runCatching { newFile.delete() }
-                    return null
-                }
-                doubts[idx] = target.copy(imagePath = newFile.absolutePath)
-                if (!saveToDiskLocked()) {
-                    doubts[idx] = target
-                    runCatching { newFile.delete() }
-                    return null
-                }
-                changed = true
-                newFile.absolutePath
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to copy shared screenshot for CoW edit: $currentPath", e)
+            if (!newFile.exists() || newFile.length() <= 0L) {
                 runCatching { tmpFile.delete() }
                 runCatching { newFile.delete() }
-                null
+                return null
             }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to copy shared screenshot for CoW edit: $currentPath", e)
+            runCatching { tmpFile.delete() }
+            runCatching { newFile.delete() }
+            return null
+        }
+
+        var changed = false
+        val resultPath: String? = synchronized(lock) {
+            if (loadFailedOnExistingData) {
+                runCatching { newFile.delete() }
+                return@synchronized null
+            }
+            val idx = doubts.indexOfFirst { it.id == itemId }
+            if (idx < 0) {
+                runCatching { newFile.delete() }
+                return@synchronized null
+            }
+            val latest = doubts[idx]
+            val latestPath = latest.imagePath?.takeIf { it.isNotBlank() }
+            if (latestPath != currentPath) {
+                runCatching { newFile.delete() }
+                return@synchronized latestPath
+            }
+            val latestRefCount = doubts.count { item ->
+                val p = item.imagePath?.takeIf(String::isNotBlank) ?: return@count false
+                val c = runCatching { File(p).canonicalPath }.getOrNull() ?: return@count false
+                c == targetCanonical
+            }
+            if (latestRefCount <= 1) {
+                runCatching { newFile.delete() }
+                return@synchronized latestPath
+            }
+            doubts[idx] = latest.copy(imagePath = newFile.absolutePath)
+            if (!saveToDiskLocked()) {
+                doubts[idx] = latest
+                runCatching { newFile.delete() }
+                return@synchronized null
+            }
+            changed = true
+            newFile.absolutePath
         }
         if (changed) {
             notifyListeners()
@@ -2946,21 +3021,22 @@ class DoubtRepository private constructor(context: Context) {
     fun cleanOrphanCaptureFiles(): Int {
         synchronized(lock) {
             if (loadFailedOnExistingData) return 0
-            if (!capturesDir.exists()) return 0
-            val dirPrefix = capturesDirCanonicalPrefix()
-            val referencedCanonicalPaths = doubts
-                .mapNotNull { it.imagePath?.takeIf(String::isNotBlank) }
-                .mapNotNull { path ->
-                    runCatching { File(path).canonicalPath }.getOrNull()
-                }
-                .toSet()
-            val files = capturesDir.listFiles() ?: return 0
+            val referencedCanonicalPaths = referencedMediaCanonicalPathsLocked()
+            val dirs = listOf(
+                capturesDir to capturesDirCanonicalPrefix(),
+                attachmentsDir to attachmentsDirCanonicalPrefix()
+            )
             var deletedCount = 0
-            for (file in files) {
-                if (!file.isFile || !isInsideCapturesDir(file, dirPrefix)) continue
-                val canonical = runCatching { file.canonicalPath }.getOrNull() ?: continue
-                if (canonical !in referencedCanonicalPaths && file.delete()) {
-                    deletedCount++
+            for ((dir, prefix) in dirs) {
+                if (!dir.exists()) continue
+                val files = dir.listFiles() ?: continue
+                for (file in files) {
+                    if (!file.isFile || isTempMediaFile(file)) continue
+                    val canonical = runCatching { file.canonicalPath }.getOrNull() ?: continue
+                    if (!canonical.startsWith(prefix)) continue
+                    if (canonical !in referencedCanonicalPaths && file.delete()) {
+                        deletedCount++
+                    }
                 }
             }
             return deletedCount
@@ -2997,17 +3073,7 @@ class DoubtRepository private constructor(context: Context) {
         if (paths.isEmpty()) return
         val capturesPrefix = capturesDirCanonicalPrefix()
         val attachmentsPrefix = attachmentsDirCanonicalPrefix()
-        val referencedCanonicalPaths = doubts
-            .flatMap { item ->
-                buildList {
-                    item.imagePath?.takeIf(String::isNotBlank)?.let { add(it) }
-                    for (att in item.attachmentPaths) {
-                        if (att.isNotBlank()) add(att)
-                    }
-                }
-            }
-            .mapNotNull { path -> runCatching { File(path).canonicalPath }.getOrNull() }
-            .toSet()
+        val referencedCanonicalPaths = referencedMediaCanonicalPathsLocked()
         val deletedCanonical = mutableSetOf<String>()
         for (path in paths) {
             try {

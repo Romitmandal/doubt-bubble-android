@@ -526,20 +526,32 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         binding.btnSettingsCleanOrphans.setOnClickListener {
-            val before = repository.getStorageStats()
-            val deleted = repository.cleanOrphanCaptureFiles()
-            val after = repository.getStorageStats()
-            updateStorageStatsUi(after)
-            if (deleted > 0) {
-                val freedBytes = (before.orphanBytes - after.orphanBytes).coerceAtLeast(0L)
-                val fileWord = if (deleted == 1) "file" else "files"
-                Toast.makeText(
-                    this,
-                    "Cleaned $deleted unused $fileWord (${formatBytes(freedBytes)} freed)",
-                    Toast.LENGTH_SHORT
-                ).show()
-            } else {
-                Toast.makeText(this, "Storage is already tidy", Toast.LENGTH_SHORT).show()
+            if (backupExecutor.isShutdown) return@setOnClickListener
+            binding.btnSettingsCleanOrphans.isEnabled = false
+            try {
+                backupExecutor.execute {
+                    val before = repository.getStorageStats()
+                    val deleted = repository.cleanOrphanCaptureFiles()
+                    val after = repository.getStorageStats()
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        binding.btnSettingsCleanOrphans.isEnabled = true
+                        updateStorageStatsUi(after)
+                        if (deleted > 0) {
+                            val freedBytes = (before.orphanBytes - after.orphanBytes).coerceAtLeast(0L)
+                            val fileWord = if (deleted == 1) "file" else "files"
+                            Toast.makeText(
+                                this,
+                                "Cleaned $deleted unused $fileWord (${formatBytes(freedBytes)} freed)",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            Toast.makeText(this, "Storage is already tidy", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                binding.btnSettingsCleanOrphans.isEnabled = true
             }
         }
     }
