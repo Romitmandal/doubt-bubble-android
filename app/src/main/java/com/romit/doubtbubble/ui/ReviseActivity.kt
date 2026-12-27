@@ -6,8 +6,10 @@ import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -17,6 +19,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -75,6 +78,7 @@ class ReviseActivity : AppCompatActivity() {
     private var activeNoteSheet: BottomSheetDialog? = null
     private var landDimRunnable: Runnable? = null
     private var isResolvingSnap = false
+    private var landscapeScrimApplied = false
     private lateinit var quickTagHold: QuickTagHoldDetector
     private lateinit var quickTagLadder: QuickTagLadderOverlay
 
@@ -88,6 +92,9 @@ class ReviseActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (isLandscape()) {
+            applyCutoutMode(landscape = true)
+        }
         binding = ActivityReviseBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
@@ -308,6 +315,13 @@ class ReviseActivity : AppCompatActivity() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!::binding.isInitialized || !::activePalette.isInitialized) return
+        applyImmersiveModeIfLandscape()
+        scheduleLandscapeControlsDim()
+    }
+
     override fun onStop() {
         super.onStop()
         repository.removeListener(repoListener)
@@ -316,56 +330,140 @@ class ReviseActivity : AppCompatActivity() {
     private fun isLandscape(): Boolean =
         resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
+    private fun applyCutoutMode(landscape: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val lp = window.attributes
+            val desiredMode = if (landscape) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+            }
+            if (lp.layoutInDisplayCutoutMode != desiredMode) {
+                lp.layoutInDisplayCutoutMode = desiredMode
+                window.attributes = lp
+            }
+        }
+    }
+
     private fun applyImmersiveModeIfLandscape() {
         val controller = WindowCompat.getInsetsController(window, binding.root)
         if (isLandscape()) {
+            applyCutoutMode(landscape = true)
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isStatusBarContrastEnforced = false
+                window.isNavigationBarContrastEnforced = false
+            }
+            binding.layoutReviseRoot.fitsSystemWindows = false
             WindowCompat.setDecorFitsSystemWindows(window, false)
             controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
 
-            val baseArrowMarginPx = (6f * resources.displayMetrics.density).toInt()
-            val baseBarPadHPx = (28f * resources.displayMetrics.density).toInt()
-            val baseBarPadBottomPx = (8f * resources.displayMetrics.density).toInt()
-            val baseBarPadTopPx = (14f * resources.displayMetrics.density).toInt()
-            val surf = activePalette.surface
-            val scrim = android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.BOTTOM_TOP,
-                intArrayOf(
-                    androidx.core.graphics.ColorUtils.setAlphaComponent(surf, 0xCC),
-                    androidx.core.graphics.ColorUtils.setAlphaComponent(surf, 0x59),
-                    android.graphics.Color.TRANSPARENT
+            val density = resources.displayMetrics.density
+            val baseArrowMarginPx = (6f * density).toInt()
+            val baseBarPadHPx = (28f * density).toInt()
+            val baseBarPadBottomPx = (8f * density).toInt()
+            val baseBarPadTopPx = (14f * density).toInt()
+            val baseCompletePadHPx = (48f * density).toInt()
+            if (!landscapeScrimApplied) {
+                val surf = activePalette.surface
+                val scrim = android.graphics.drawable.GradientDrawable(
+                    android.graphics.drawable.GradientDrawable.Orientation.BOTTOM_TOP,
+                    intArrayOf(
+                        androidx.core.graphics.ColorUtils.setAlphaComponent(surf, 0xCC),
+                        androidx.core.graphics.ColorUtils.setAlphaComponent(surf, 0x59),
+                        Color.TRANSPARENT
+                    )
                 )
-            )
-            binding.layoutReviseActions.background = scrim
+                binding.layoutReviseActions.background = scrim
+                landscapeScrimApplied = true
+            }
 
             androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(binding.layoutReviseRoot) { _, insets ->
                 val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+                val isRtl = binding.layoutReviseRoot.layoutDirection == View.LAYOUT_DIRECTION_RTL
+                val cutoutStart = if (isRtl) cutout.right else cutout.left
+                val cutoutEnd = if (isRtl) cutout.left else cutout.right
                 (binding.btnRevisePrev.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
-                    val nextStart = baseArrowMarginPx + cutout.left
+                    val nextStart = baseArrowMarginPx + cutoutStart
                     if (lp.marginStart != nextStart) {
                         lp.marginStart = nextStart
                         binding.btnRevisePrev.layoutParams = lp
                     }
                 }
                 (binding.btnReviseNext.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
-                    val nextEnd = baseArrowMarginPx + cutout.right
+                    val nextEnd = baseArrowMarginPx + cutoutEnd
                     if (lp.marginEnd != nextEnd) {
                         lp.marginEnd = nextEnd
                         binding.btnReviseNext.layoutParams = lp
                     }
                 }
-                binding.layoutReviseActions.setPadding(
-                    baseBarPadHPx + cutout.left,
-                    baseBarPadTopPx,
-                    baseBarPadHPx + cutout.right,
-                    baseBarPadBottomPx + cutout.bottom
-                )
+                val actL = baseBarPadHPx + cutout.left
+                val actR = baseBarPadHPx + cutout.right
+                val actB = baseBarPadBottomPx + cutout.bottom
+                if (binding.layoutReviseActions.paddingLeft != actL ||
+                    binding.layoutReviseActions.paddingTop != baseBarPadTopPx ||
+                    binding.layoutReviseActions.paddingRight != actR ||
+                    binding.layoutReviseActions.paddingBottom != actB
+                ) {
+                    binding.layoutReviseActions.setPadding(actL, baseBarPadTopPx, actR, actB)
+                }
+                val compL = baseCompletePadHPx + cutout.left
+                val compR = baseCompletePadHPx + cutout.right
+                if (binding.layoutReviseComplete.paddingLeft != compL ||
+                    binding.layoutReviseComplete.paddingTop != cutout.top ||
+                    binding.layoutReviseComplete.paddingRight != compR ||
+                    binding.layoutReviseComplete.paddingBottom != cutout.bottom
+                ) {
+                    binding.layoutReviseComplete.setPadding(compL, cutout.top, compR, cutout.bottom)
+                }
                 insets
             }
             androidx.core.view.ViewCompat.requestApplyInsets(binding.layoutReviseRoot)
         } else {
+            applyCutoutMode(landscape = false)
+            if (::activePalette.isInitialized) {
+                window.statusBarColor = activePalette.surface
+                window.navigationBarColor = activePalette.surface
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isStatusBarContrastEnforced = true
+                window.isNavigationBarContrastEnforced = true
+            }
+            binding.layoutReviseRoot.fitsSystemWindows = true
             WindowCompat.setDecorFitsSystemWindows(window, true)
+            androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(binding.layoutReviseRoot, null)
+            if (landscapeScrimApplied) {
+                val density = resources.displayMetrics.density
+                val arrowMarginPx = (4f * density).toInt()
+                val barPadHPx = resources.getDimensionPixelSize(R.dimen.space_4)
+                val barPadTopPx = resources.getDimensionPixelSize(R.dimen.space_2)
+                val barPadBottomPx = resources.getDimensionPixelSize(R.dimen.space_4)
+                val completePadHPx = (24f * density).toInt()
+                (binding.btnRevisePrev.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                    if (lp.marginStart != arrowMarginPx) {
+                        lp.marginStart = arrowMarginPx
+                        binding.btnRevisePrev.layoutParams = lp
+                    }
+                }
+                (binding.btnReviseNext.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                    if (lp.marginEnd != arrowMarginPx) {
+                        lp.marginEnd = arrowMarginPx
+                        binding.btnReviseNext.layoutParams = lp
+                    }
+                }
+                binding.layoutReviseActions.background = null
+                binding.layoutReviseActions.setPadding(barPadHPx, barPadTopPx, barPadHPx, barPadBottomPx)
+                binding.layoutReviseComplete.setPadding(completePadHPx, 0, completePadHPx, 0)
+                landscapeScrimApplied = false
+            }
+            androidx.core.view.ViewCompat.requestApplyInsets(binding.layoutReviseRoot)
             controller.show(WindowInsetsCompat.Type.systemBars())
         }
     }
