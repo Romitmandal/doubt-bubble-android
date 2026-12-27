@@ -457,7 +457,8 @@
                             android:layout_width="36dp"
                             android:layout_height="36dp"
                             android:background="@drawable/bg_settings_icon_tile"
-                            android:backgroundTint="@color/settings_bg_amber">
+                            android:backgroundTint="@color/settings_bg_amber"
+                            android:tag="amber">
 
                             <ImageView
                                 android:layout_width="19dp"
@@ -626,7 +627,8 @@
                             android:layout_width="36dp"
                             android:layout_height="36dp"
                             android:background="@drawable/bg_settings_icon_tile"
-                            android:backgroundTint="@color/settings_bg_violet">
+                            android:backgroundTint="@color/settings_bg_violet"
+                            android:tag="violet">
 
                             <ImageView
                                 android:layout_width="18dp"
@@ -797,7 +799,8 @@
                             android:layout_width="36dp"
                             android:layout_height="36dp"
                             android:background="@drawable/bg_settings_icon_tile"
-                            android:backgroundTint="@color/settings_bg_teal">
+                            android:backgroundTint="@color/settings_bg_teal"
+                            android:tag="teal">
 
                             <ImageView
                                 android:layout_width="18dp"
@@ -863,7 +866,8 @@
                             android:layout_width="36dp"
                             android:layout_height="36dp"
                             android:background="@drawable/bg_settings_icon_tile"
-                            android:backgroundTint="@color/settings_bg_blue">
+                            android:backgroundTint="@color/settings_bg_blue"
+                            android:tag="blue">
 
                             <ImageView
                                 android:layout_width="18dp"
@@ -940,7 +944,8 @@
                             android:layout_width="36dp"
                             android:layout_height="36dp"
                             android:background="@drawable/bg_settings_icon_tile"
-                            android:backgroundTint="@color/settings_bg_violet">
+                            android:backgroundTint="@color/settings_bg_violet"
+                            android:tag="violet">
 
                             <ImageView
                                 android:layout_width="18dp"
@@ -1021,7 +1026,8 @@
                             android:layout_width="36dp"
                             android:layout_height="36dp"
                             android:background="@drawable/bg_settings_icon_tile"
-                            android:backgroundTint="@color/danger_container">
+                            android:backgroundTint="@color/danger_container"
+                            android:tag="danger">
 
                             <ImageView
                                 android:layout_width="18dp"
@@ -1400,7 +1406,8 @@
                             android:layout_width="36dp"
                             android:layout_height="36dp"
                             android:background="@drawable/bg_settings_icon_tile"
-                            android:backgroundTint="@color/settings_bg_violet">
+                            android:backgroundTint="@color/settings_bg_violet"
+                            android:tag="violet">
 
                             <ImageView
                                 android:layout_width="19dp"
@@ -1464,7 +1471,8 @@
                             android:layout_width="36dp"
                             android:layout_height="36dp"
                             android:background="@drawable/bg_settings_icon_tile"
-                            android:backgroundTint="@color/surface_container_high">
+                            android:backgroundTint="@color/surface_container_high"
+                            android:tag="neutral">
 
                             <ImageView
                                 android:layout_width="19dp"

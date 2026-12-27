@@ -19,6 +19,7 @@
         android:paddingBottom="8dp">
 
         <View
+            android:id="@+id/vCardDragPill"
             android:layout_width="28dp"
             android:layout_height="4dp"
             android:background="@drawable/bg_drag_pill" />
@@ -172,6 +173,7 @@
             android:visibility="gone">
 
             <View
+                android:id="@+id/vMiniDragPill"
                 android:layout_width="4dp"
                 android:layout_height="22dp"
                 android:layout_gravity="center"
@@ -257,6 +259,7 @@
         android:paddingVertical="6dp">
 
         <ImageView
+            android:id="@+id/ivSessionStripIcon"
             android:layout_width="15dp"
             android:layout_height="15dp"
             android:contentDescription="Session timer"

@@ -1984,6 +1984,8 @@ class OverlayService : Service() {
         val surfaceHigh = android.content.res.ColorStateList.valueOf(p.surfaceHigh)
 
         cardBinding.cardRoot.background = com.romit.doubtbubble.ui.AppThemeManager.roundedDrawable(p.card, 16f * density)
+        cardBinding.vCardDragPill.background = com.romit.doubtbubble.ui.AppThemeManager.pillDrawable(p.dragPill)
+        cardBinding.vMiniDragPill.background = com.romit.doubtbubble.ui.AppThemeManager.pillDrawable(p.dragPill)
         cardBinding.tvCardHeader.setTextColor(textPrimary)
         cardBinding.btnMiniBar.imageTintList = secondaryTint
         cardBinding.btnMinimize.imageTintList = secondaryTint
@@ -2011,6 +2013,7 @@ class OverlayService : Service() {
         cardBinding.btnQuickSkip.setTextColor(textSecondary)
 
         cardBinding.layoutSessionStrip.background = com.romit.doubtbubble.ui.AppThemeManager.roundedDrawable(p.sessionStripBg, 12f * density)
+        cardBinding.ivSessionStripIcon.imageTintList = android.content.res.ColorStateList.valueOf(p.dialOrange)
         cardBinding.tvSessionStripText.setTextColor(textPrimary)
         cardBinding.btnSessionReset.setTextColor(danger)
         cardBinding.btnSessionEdit.setTextColor(primary)

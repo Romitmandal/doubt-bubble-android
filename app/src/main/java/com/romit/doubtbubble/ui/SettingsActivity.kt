@@ -191,9 +191,31 @@ class SettingsActivity : AppCompatActivity() {
         binding.btnMcpRegenerateToken.iconTint = ColorStateList.valueOf(p.textSecondary)
         binding.btnMcpRegenerateToken.strokeColor = ColorStateList.valueOf(p.stroke)
 
-        // Gently sync primary/secondary text and hairline dividers inside grouped settings cards
+        // Gently sync primary/secondary/tertiary text, icon tiles, and hairline dividers inside grouped settings cards
+        val tileColorsByDrawableTag = mapOf(
+            "amber" to (p.orBg to p.orText),
+            "violet" to (p.vaultContainer to p.vaultAccent),
+            "teal" to (p.noteBg to p.noteText),
+            "blue" to (p.primaryContainer to p.primary),
+            "danger" to (p.dangerContainer to p.danger),
+            "neutral" to (p.surfaceHigh to p.textSecondary)
+        )
         fun syncGroupText(view: View) {
             when (view) {
+                is FrameLayout -> {
+                    val tagKey = view.tag as? String
+                    val icon = (view.getChildAt(0) as? android.widget.ImageView)
+                    if (view !== binding.bgAppearanceIcon &&
+                        view !== binding.bgMcpIcon &&
+                        view !== binding.bgBatteryIcon &&
+                        tagKey != null && icon != null
+                    ) {
+                        val (bg, fg) = tileColorsByDrawableTag[tagKey] ?: (p.surfaceHigh to p.textSecondary)
+                        AppThemeManager.applyIconTile(view, icon, bg, fg)
+                    } else {
+                        view.children.forEach { syncGroupText(it) }
+                    }
+                }
                 is LinearLayout -> {
                     view.children.forEach { syncGroupText(it) }
                 }
@@ -210,6 +232,8 @@ class SettingsActivity : AppCompatActivity() {
                     val sizeSp = view.textSize / resources.displayMetrics.scaledDensity
                     if (view.typeface?.isBold == true && sizeSp >= 13f) {
                         view.setTextColor(p.textPrimary)
+                    } else if (view.typeface?.isBold != true && sizeSp <= 11.75f) {
+                        view.setTextColor(p.textTertiary)
                     } else if (view.typeface?.isBold != true && sizeSp <= 13f) {
                         view.setTextColor(p.textSecondary)
                     }

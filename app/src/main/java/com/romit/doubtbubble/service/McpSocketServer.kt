@@ -158,17 +158,25 @@ internal class McpSocketServer(
         acceptThread = null
         if (thread != null) {
             thread.interrupt()
-            if (Thread.currentThread() !== thread) {
-                runCatching { thread.join(STOP_JOIN_TIMEOUT_MS) }
-            }
         }
 
         val pool = workerPool
         workerPool = null
         if (pool != null) {
-            runCatching {
-                pool.shutdownNow()
-                pool.awaitTermination(STOP_JOIN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            runCatching { pool.shutdownNow() }
+        }
+
+        if ((thread != null && Thread.currentThread() !== thread) || pool != null) {
+            Thread({
+                if (thread != null && Thread.currentThread() !== thread) {
+                    runCatching { thread.join(STOP_JOIN_TIMEOUT_MS) }
+                }
+                if (pool != null) {
+                    runCatching { pool.awaitTermination(STOP_JOIN_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
+                }
+            }, "McpServerStop").apply {
+                isDaemon = true
+                start()
             }
         }
 
