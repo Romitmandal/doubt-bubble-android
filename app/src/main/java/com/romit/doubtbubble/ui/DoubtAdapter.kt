@@ -222,6 +222,7 @@ class DoubtAdapter(
 
     private fun loadThumbnailAsync(path: String, target: android.widget.ImageView) {
         val cacheKey = thumbnailCacheKey(path)
+        target.tag = cacheKey
         val cached = thumbnailCache.get(cacheKey)
         if (cached != null && !cached.isRecycled) {
             target.setImageBitmap(cached)
@@ -239,7 +240,7 @@ class DoubtAdapter(
                     }
                     thumbnailCache.put(cacheKey, bitmap)
                     thumbHandler.post {
-                        if (target.tag == path && !bitmap.isRecycled) {
+                        if (target.tag == cacheKey && !bitmap.isRecycled) {
                             target.setImageBitmap(bitmap)
                         }
                     }
@@ -256,8 +257,9 @@ class DoubtAdapter(
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(path, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            val maxHeightPx = THUMB_MAX_WIDTH_PX * 2
             var sample = 1
-            while (bounds.outWidth / sample > THUMB_MAX_WIDTH_PX) {
+            while (bounds.outWidth / sample > THUMB_MAX_WIDTH_PX || bounds.outHeight / sample > maxHeightPx) {
                 sample *= 2
             }
             val opts = BitmapFactory.Options().apply {
@@ -345,6 +347,7 @@ class DoubtAdapter(
             MotionTokens.cancelAllSprings(binding.layoutSessionActionsExpanded)
             MotionTokens.cancelAllSprings(binding.layoutSessionInfo)
             MotionTokens.cancelAllSprings(binding.btnSessionActionToggle)
+            MotionTokens.cancelAllSprings(binding.ivSessionChevron)
             binding.root.scaleX = 1f
             binding.root.scaleY = 1f
             binding.root.translationY = 0f
@@ -420,10 +423,8 @@ class DoubtAdapter(
             }
 
             binding.cardSessionHeader.setOnClickListener {
-                if (openActionMenuKeys.remove(session.sectionKey)) {
-                    applyActionMenuState(open = false, animate = true)
-                }
-                MotionTokens.springRotate(binding.ivSessionChevron, if (row.isExpanded) 0f else 180f)
+                openActionMenuKeys.remove(session.sectionKey)
+                applyActionMenuState(open = false, animate = false)
                 toggleSection(session.sectionKey)
             }
             binding.btnShareAllSession.setOnClickListener {
@@ -475,13 +476,13 @@ class DoubtAdapter(
                         dampingRatio = MotionTokens.SNAPPY_DAMPING
                     )
                     MotionTokens.springFade(actions, 1f)
-                    MotionTokens.springFade(info, 0.12f)
+                    MotionTokens.springFade(info, 0f)
                     toggle.rotation = -90f
                     MotionTokens.springRotate(toggle, 0f)
                 } else {
                     actions.alpha = 1f
                     actions.translationX = 0f
-                    info.alpha = 0.12f
+                    info.alpha = 0f
                     toggle.rotation = 0f
                 }
             } else {

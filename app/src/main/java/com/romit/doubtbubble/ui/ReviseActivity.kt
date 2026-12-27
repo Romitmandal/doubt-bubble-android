@@ -323,6 +323,47 @@ class ReviseActivity : AppCompatActivity() {
             controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
+
+            val baseArrowMarginPx = (6f * resources.displayMetrics.density).toInt()
+            val baseBarPadHPx = (28f * resources.displayMetrics.density).toInt()
+            val baseBarPadBottomPx = (8f * resources.displayMetrics.density).toInt()
+            val baseBarPadTopPx = (14f * resources.displayMetrics.density).toInt()
+            val surf = activePalette.surface
+            val scrim = android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.BOTTOM_TOP,
+                intArrayOf(
+                    androidx.core.graphics.ColorUtils.setAlphaComponent(surf, 0xCC),
+                    androidx.core.graphics.ColorUtils.setAlphaComponent(surf, 0x59),
+                    android.graphics.Color.TRANSPARENT
+                )
+            )
+            binding.layoutReviseActions.background = scrim
+
+            androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(binding.layoutReviseRoot) { _, insets ->
+                val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+                (binding.btnRevisePrev.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                    val nextStart = baseArrowMarginPx + cutout.left
+                    if (lp.marginStart != nextStart) {
+                        lp.marginStart = nextStart
+                        binding.btnRevisePrev.layoutParams = lp
+                    }
+                }
+                (binding.btnReviseNext.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                    val nextEnd = baseArrowMarginPx + cutout.right
+                    if (lp.marginEnd != nextEnd) {
+                        lp.marginEnd = nextEnd
+                        binding.btnReviseNext.layoutParams = lp
+                    }
+                }
+                binding.layoutReviseActions.setPadding(
+                    baseBarPadHPx + cutout.left,
+                    baseBarPadTopPx,
+                    baseBarPadHPx + cutout.right,
+                    baseBarPadBottomPx + cutout.bottom
+                )
+                insets
+            }
+            androidx.core.view.ViewCompat.requestApplyInsets(binding.layoutReviseRoot)
         } else {
             WindowCompat.setDecorFitsSystemWindows(window, true)
             controller.show(WindowInsetsCompat.Type.systemBars())
@@ -341,6 +382,14 @@ class ReviseActivity : AppCompatActivity() {
         if (bar.alpha < 0.99f) {
             bar.animate().alpha(1f).setDuration(150L).start()
         }
+        for (arrow in listOf(binding.btnRevisePrev, binding.btnReviseNext)) {
+            if (arrow.visibility == View.VISIBLE) {
+                arrow.animate().cancel()
+                if (arrow.alpha < 0.88f) {
+                    arrow.animate().alpha(0.90f).setDuration(150L).start()
+                }
+            }
+        }
         scheduleLandscapeControlsDim()
     }
 
@@ -357,6 +406,14 @@ class ReviseActivity : AppCompatActivity() {
                     .alpha(LAND_CONTROLS_IDLE_ALPHA)
                     .setDuration(260L)
                     .start()
+                for (arrow in listOf(binding.btnRevisePrev, binding.btnReviseNext)) {
+                    if (arrow.visibility == View.VISIBLE) {
+                        arrow.animate()
+                            .alpha(0.32f)
+                            .setDuration(260L)
+                            .start()
+                    }
+                }
             }
         }
         landDimRunnable = task
@@ -1059,12 +1116,16 @@ class ReviseActivity : AppCompatActivity() {
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
             }
+            val isLand = parent.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
             val imageView = ZoomableImageView(parent.context).apply {
                 layoutParams = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
                 contentDescription = "Question screenshot — pinch to zoom or rotate"
+                if (isLand) {
+                    setPadding(0, 0, 0, (56f * density).toInt())
+                }
                 onMultiTouchListener = {
                     quickTagHold.cancel()
                 }
@@ -1078,8 +1139,10 @@ class ReviseActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER
                 textSize = 16f
                 setLineSpacing(4f * density, 1.15f)
-                val pad = (24f * density).toInt()
-                setPadding(pad, pad, pad, pad)
+                val padH = (52f * density).toInt()
+                val padTop = (24f * density).toInt()
+                val padBottom = ((if (isLand) 68f else 24f) * density).toInt()
+                setPadding(padH, padTop, padH, padBottom)
             }
             val textScroll = ScrollView(parent.context).apply {
                 layoutParams = FrameLayout.LayoutParams(

@@ -864,7 +864,8 @@
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
                     android:clipToPadding="false"
-                    android:paddingHorizontal="12dp"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="24dp"
                     android:paddingBottom="104dp" />
 
                 <!-- Ghost Quick Jump Rail (Recent) sitting in outer right gutter -->
@@ -953,7 +954,8 @@
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
                     android:clipToPadding="false"
-                    android:paddingHorizontal="12dp"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="24dp"
                     android:paddingBottom="104dp" />
 
                 <!-- Ghost Quick Jump Rail (Vault Folders / Items) sitting in outer right gutter -->
