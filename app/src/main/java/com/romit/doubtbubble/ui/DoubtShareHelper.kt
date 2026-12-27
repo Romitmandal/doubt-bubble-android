@@ -24,18 +24,36 @@ import java.io.File
 
 object DoubtShareHelper {
 
+    private fun resolveShareableFile(path: String?): File? {
+        val clean = path?.takeIf { it.isNotBlank() } ?: return null
+        val file = File(clean)
+        return file.takeIf { it.exists() && it.isFile && it.length() > 0L }
+    }
+
+    private fun resolveImageMimeType(files: List<File>): String {
+        val mimes = files.map { file ->
+            when (file.extension.lowercase()) {
+                "jpg", "jpeg" -> "image/jpeg"
+                "png" -> "image/png"
+                "webp" -> "image/webp"
+                "gif" -> "image/gif"
+                "bmp" -> "image/bmp"
+                else -> "image/*"
+            }
+        }.distinct()
+        return if (mimes.size == 1) mimes[0] else "image/*"
+    }
+
+    private fun strippedSolution(item: DoubtItem): String =
+        RichTextMarkup.stripFormatting(item.solutionText).trim()
+
     fun shareMixedItems(context: Context, items: List<DoubtItem>, subjectTitle: String) {
-        val validImagePairs = mutableListOf<Pair<DoubtItem, Uri>>()
+        val validImagePairs = mutableListOf<Triple<DoubtItem, File, Uri>>()
         val textOnlyItems = mutableListOf<DoubtItem>()
 
         for (item in items) {
-            val path = item.imagePath?.takeIf { it.isNotBlank() }
-            if (path == null) {
-                textOnlyItems.add(item)
-                continue
-            }
-            val file = File(path)
-            if (!file.exists() || !file.isFile || file.length() <= 0L) {
+            val file = resolveShareableFile(item.imagePath)
+            if (file == null) {
                 textOnlyItems.add(item)
                 continue
             }
@@ -45,37 +63,47 @@ object DoubtShareHelper {
                 null
             }
             if (uri != null) {
-                validImagePairs.add(item to uri)
+                validImagePairs.add(Triple(item, file, uri))
             } else {
                 textOnlyItems.add(item)
             }
         }
 
         if (validImagePairs.isEmpty()) {
-            if (items.any { !it.imagePath.isNullOrBlank() } && items.all { it.content.isBlank() && it.questionLabel.isNullOrBlank() }) {
+            if (items.any { !it.imagePath.isNullOrBlank() } && items.all { it.content.isBlank() && it.solutionText.isBlank() && it.questionLabel.isNullOrBlank() }) {
                 Toast.makeText(context, "No shareable images found", Toast.LENGTH_SHORT).show()
                 return
             }
             val body = items.mapIndexed { idx, item ->
                 val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
                 val note = RichTextMarkup.stripFormatting(item.content).trim()
+                val solution = strippedSolution(item)
                 val tagSuffix = if (item.tags.isNotEmpty()) " [${item.tags.joinToString(", ")}]" else ""
-                if (note.isNotBlank()) "${idx + 1}. $label$tagSuffix\n$note" else "${idx + 1}. $label$tagSuffix"
+                buildString {
+                    append("${idx + 1}. $label$tagSuffix")
+                    if (note.isNotBlank()) append("\n$note")
+                    if (solution.isNotBlank()) append("\nSolution: $solution")
+                }
             }.joinToString("\n\n")
             shareText(context, body, subjectTitle)
             return
         }
 
         val uris = ArrayList<Uri>(validImagePairs.size)
-        validImagePairs.forEach { (_, uri) -> uris.add(uri) }
+        val files = ArrayList<File>(validImagePairs.size)
+        validImagePairs.forEach { (_, file, uri) ->
+            files.add(file)
+            uris.add(uri)
+        }
         val orderedItems = validImagePairs.map { it.first } + textOnlyItems
         val hasMixedTextNotes = textOnlyItems.isNotEmpty()
         val caption = buildShareCaption(orderedItems, markTextOnlyNotes = hasMixedTextNotes)
+        val mimeType = resolveImageMimeType(files)
 
         val intent = if (uris.size == 1) {
             val uri = uris[0]
             Intent(Intent.ACTION_SEND).apply {
-                type = "image/jpeg"
+                type = mimeType
                 putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(Intent.EXTRA_TEXT, caption)
                 putExtra(Intent.EXTRA_SUBJECT, subjectTitle)
@@ -84,7 +112,7 @@ object DoubtShareHelper {
             }
         } else {
             Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                type = "image/jpeg"
+                type = mimeType
                 putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
                 putExtra(Intent.EXTRA_TEXT, caption)
                 putExtra(Intent.EXTRA_SUBJECT, subjectTitle)
@@ -257,7 +285,7 @@ object DoubtShareHelper {
             Toast.makeText(context, "No items in this section", Toast.LENGTH_SHORT).show()
             return
         }
-        val screenshots = allItems.filter { !it.imagePath.isNullOrBlank() }
+        val screenshots = allItems.filter { resolveShareableFile(it.imagePath) != null }
         val skippedOr = screenshots.filter { it.category == DoubtItem.CATEGORY_SKIPPED_OR }
         val doubts = screenshots.filter { it.category == DoubtItem.CATEGORY_DOUBT }
         val unsolved = screenshots.filter { !it.isEffectivelySolved }
@@ -297,8 +325,8 @@ object DoubtShareHelper {
 
     /**
      * Shares all valid screenshot images together with their corresponding numbered doubt text,
-     * status, and tags in a single ACTION_SEND_MULTIPLE intent. Items with valid images are
-     * numbered #01..#N matching EXTRA_STREAM 1-to-1; any text-only or missing-image entries
+     * solution, status, and tags in a single ACTION_SEND_MULTIPLE intent. Items with valid images
+     * are numbered #01..#N matching EXTRA_STREAM 1-to-1; any text-only or missing-image entries
      * follow clearly labeled without shifting image numbering.
      */
     fun shareAllWithDoubts(
@@ -311,17 +339,12 @@ object DoubtShareHelper {
             return
         }
 
-        val withValidImage = mutableListOf<Pair<DoubtItem, Uri>>()
+        val withValidImage = mutableListOf<Triple<DoubtItem, File, Uri>>()
         val withoutValidImage = mutableListOf<DoubtItem>()
 
         for (item in items) {
-            val path = item.imagePath?.takeIf { it.isNotBlank() }
-            if (path == null) {
-                withoutValidImage.add(item)
-                continue
-            }
-            val file = File(path)
-            if (!file.exists() || !file.isFile || file.length() <= 0L) {
+            val file = resolveShareableFile(item.imagePath)
+            if (file == null) {
                 withoutValidImage.add(item)
                 continue
             }
@@ -335,7 +358,7 @@ object DoubtShareHelper {
                 null
             }
             if (uri != null) {
-                withValidImage.add(item to uri)
+                withValidImage.add(Triple(item, file, uri))
             } else {
                 withoutValidImage.add(item)
             }
@@ -343,7 +366,7 @@ object DoubtShareHelper {
 
         val textBuilder = StringBuilder()
         var seq = 1
-        withValidImage.forEach { (item, _) ->
+        withValidImage.forEach { (item, _, _) ->
             if (textBuilder.isNotEmpty()) textBuilder.append("\n\n")
             textBuilder.append(formatCombinedShareEntry(seq++, item, hasImage = true))
         }
@@ -364,14 +387,17 @@ object DoubtShareHelper {
         }
 
         val uris = ArrayList<Uri>(withValidImage.size)
-        for ((_, uri) in withValidImage) {
+        val files = ArrayList<File>(withValidImage.size)
+        for ((_, file, uri) in withValidImage) {
+            files.add(file)
             uris.add(uri)
         }
+        val mimeType = resolveImageMimeType(files)
 
         val intent = if (uris.size == 1) {
             val uri = uris[0]
             Intent(Intent.ACTION_SEND).apply {
-                type = "image/jpeg"
+                type = mimeType
                 putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(Intent.EXTRA_TEXT, combinedText)
                 putExtra(Intent.EXTRA_SUBJECT, title)
@@ -380,7 +406,7 @@ object DoubtShareHelper {
             }
         } else {
             Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                type = "image/jpeg"
+                type = mimeType
                 putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
                 putExtra(Intent.EXTRA_TEXT, combinedText)
                 putExtra(Intent.EXTRA_SUBJECT, title)
@@ -393,7 +419,9 @@ object DoubtShareHelper {
             }
         }
 
-        copyShareTextFallback(context, combinedText)
+        if (uris.size > 1 || withoutValidImage.isNotEmpty()) {
+            copyShareTextFallback(context, combinedText)
+        }
 
         try {
             val chooser = Intent.createChooser(intent, "Share screenshots & doubts").apply {
@@ -413,6 +441,7 @@ object DoubtShareHelper {
         val num = number.toString().padStart(2, '0')
         val label = (item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title).trim()
         val note = RichTextMarkup.stripFormatting(item.content).trim()
+        val solution = strippedSolution(item)
         val doubtLine = when {
             note.isNotBlank() -> note
             label.isNotBlank() -> "(No doubt text — $label)"
@@ -429,7 +458,12 @@ object DoubtShareHelper {
             if (!hasImage) append(" • No image attached")
         }
         val tagsLine = if (item.tags.isNotEmpty()) item.tags.joinToString(", ") else "None"
-        return "#$num — Doubt: $doubtLine\nStatus: $statusLine\nTags: $tagsLine"
+        return buildString {
+            append("#$num — Doubt: $doubtLine")
+            if (solution.isNotBlank()) append("\nSolution: $solution")
+            append("\nStatus: $statusLine")
+            append("\nTags: $tagsLine")
+        }
     }
 
     fun shareScreenshotItems(
@@ -438,12 +472,11 @@ object DoubtShareHelper {
         sessionTitle: String
     ) {
         val validItems = mutableListOf<DoubtItem>()
+        val validFiles = ArrayList<File>()
         val uris = ArrayList<Uri>()
 
         for (item in items) {
-            val path = item.imagePath?.takeIf { it.isNotBlank() } ?: continue
-            val file = File(path)
-            if (!file.exists() || !file.isFile) continue
+            val file = resolveShareableFile(item.imagePath) ?: continue
             try {
                 val uri = FileProvider.getUriForFile(
                     context,
@@ -451,6 +484,7 @@ object DoubtShareHelper {
                     file
                 )
                 validItems.add(item)
+                validFiles.add(file)
                 uris.add(uri)
             } catch (_: Exception) {
                 // Skip files that cannot be resolved through FileProvider
@@ -467,10 +501,11 @@ object DoubtShareHelper {
         }
 
         val caption = buildShareCaption(validItems)
+        val mimeType = resolveImageMimeType(validFiles)
         val intent = if (uris.size == 1) {
             val uri = uris[0]
             Intent(Intent.ACTION_SEND).apply {
-                type = "image/jpeg"
+                type = mimeType
                 putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(Intent.EXTRA_TEXT, caption)
                 putExtra(Intent.EXTRA_SUBJECT, sessionTitle)
@@ -479,7 +514,7 @@ object DoubtShareHelper {
             }
         } else {
             Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                type = "image/jpeg"
+                type = mimeType
                 putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
                 putExtra(Intent.EXTRA_TEXT, caption)
                 putExtra(Intent.EXTRA_SUBJECT, sessionTitle)
@@ -516,20 +551,27 @@ object DoubtShareHelper {
                 DoubtItem.CATEGORY_DOUBT -> "DOUBT"
                 else -> "NOTE"
             }
-            val isTextOnly = item.imagePath.isNullOrBlank() || !File(item.imagePath).exists()
+            val isTextOnly = resolveShareableFile(item.imagePath) == null
             val textOnlyTag = if (markTextOnlyNotes && isTextOnly) " (text note — no image)" else ""
             val note = RichTextMarkup.stripFormatting(item.content).trim()
+            val solution = strippedSolution(item)
             val base = "${index + 1}. $label ($category)$textOnlyTag"
-            if (note.isNotBlank()) "$base — $note" else base
+            buildString {
+                append(base)
+                if (note.isNotBlank()) append(" — $note")
+                if (solution.isNotBlank()) append("\nSolution: $solution")
+            }
         }.joinToString("\n")
     }
 
     fun shareDoubt(context: Context, item: DoubtItem) {
         val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
+        val cleanNote = RichTextMarkup.stripFormatting(item.content).trim()
+        val solution = strippedSolution(item)
         val imgPath = item.imagePath?.takeIf { it.isNotBlank() }
         if (imgPath != null) {
-            val file = File(imgPath)
-            if (!file.exists()) {
+            val file = resolveShareableFile(imgPath)
+            if (file == null) {
                 Toast.makeText(context, "Screenshot file not found", Toast.LENGTH_SHORT).show()
                 return
             }
@@ -539,23 +581,33 @@ object DoubtShareHelper {
                     "${context.packageName}.fileprovider",
                     file
                 )
-                val cleanNote = RichTextMarkup.stripFormatting(item.content).trim()
-                val shareText = if (cleanNote.isNotBlank()) "$label\n$cleanNote" else label
+                val shareText = buildString {
+                    append(label)
+                    if (cleanNote.isNotBlank()) append("\n$cleanNote")
+                    if (solution.isNotBlank()) append("\nSolution: $solution")
+                }
                 val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "image/jpeg"
+                    type = resolveImageMimeType(listOf(file))
                     putExtra(Intent.EXTRA_STREAM, uri)
                     putExtra(Intent.EXTRA_TEXT, shareText)
-                    clipData = ClipData.newRawUri(label, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, label)
+                    clipData = ClipData.newUri(context.contentResolver, "DoubtBubble screenshot", uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                context.startActivity(Intent.createChooser(intent, "Share question"))
+                val chooser = Intent.createChooser(intent, "Share question").apply {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(chooser)
             } catch (_: Exception) {
                 Toast.makeText(context, "Unable to share screenshot", Toast.LENGTH_SHORT).show()
             }
         } else {
             val prefix = if (item.subject.isNotBlank()) "[${item.subject}] " else ""
-            val cleanNote = RichTextMarkup.stripFormatting(item.content).trim()
-            val body = "$prefix$label\n$cleanNote".trim()
+            val body = buildString {
+                append("$prefix$label")
+                if (cleanNote.isNotBlank()) append("\n$cleanNote")
+                if (solution.isNotBlank()) append("\nSolution: $solution")
+            }.trim()
             shareText(context, body, label)
         }
     }

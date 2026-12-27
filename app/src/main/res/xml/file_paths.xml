@@ -3,4 +3,7 @@
     <files-path
         name="doubt_captures"
         path="doubt_captures/" />
+    <files-path
+        name="doubt_attachments"
+        path="doubt_attachments/" />
 </paths>
