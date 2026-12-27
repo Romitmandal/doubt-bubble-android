@@ -132,8 +132,18 @@ class ZoomableImageView @JvmOverloads constructor(
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                if (currentScaleFactor > 1.2f || isRotated()) {
-                    fitToScreen()
+                if (drawable == null || width <= 0 || height <= 0) return true
+                // Complete any in-flight 90-degree snap before zooming/resetting so
+                // snappedRotationDeg and imgMatrix stay consistent (gestureDetector runs
+                // before ACTION_DOWN in onTouchEvent).
+                cancelRotationSnapAnimation()
+                if (currentScaleFactor > 1.2f) {
+                    // Reset zoom while preserving the user's snapped cardinal rotation.
+                    if (snappedRotationDeg != 0) {
+                        fitToCardinalRotation(snappedRotationDeg)
+                    } else {
+                        fitToScreen()
+                    }
                 } else {
                     onZoomOrPanListener?.invoke()
                     val applied = doubleTapScaleFactor / currentScaleFactor
@@ -165,6 +175,7 @@ class ZoomableImageView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        cancelRotationSnapAnimation()
         if (snappedRotationDeg != 0) {
             fitToCardinalRotation(snappedRotationDeg)
         } else {
@@ -365,6 +376,8 @@ class ZoomableImageView @JvmOverloads constructor(
         currentRotationDeg = norm.toFloat()
         baseScale = scale
         currentScaleFactor = 1f
+        isRotating = false
+        hasPassedRotationDeadzone = false
         liveTwistDeg = 0f
         appliedLiveTwistDeg = 0f
 
