@@ -156,8 +156,9 @@ class ScreenCaptureHelper(
         if (w == currentWidth && h == currentHeight && safeDpi == currentDensityDpi) return
 
         val oldReader = imageReader
+        var newReader: ImageReader? = null
         try {
-            val newReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, MAX_IMAGE_READER_BUFFERS)
+            newReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, MAX_IMAGE_READER_BUFFERS)
             display.resize(w, h, safeDpi)
             display.setSurface(newReader.surface)
             imageReader = newReader
@@ -169,6 +170,9 @@ class ScreenCaptureHelper(
             Log.i(TAG, "Resized capture surface: ${w}x${h} @ ${safeDpi}dpi")
         } catch (t: Exception) {
             Log.w(TAG, "Failed to resize capture surface", t)
+            if (newReader != null && imageReader !== newReader) {
+                runCatching { newReader.close() }
+            }
             release()
             onProjectionStopped()
         }

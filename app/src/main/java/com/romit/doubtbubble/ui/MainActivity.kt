@@ -358,6 +358,10 @@ class MainActivity : AppCompatActivity() {
                 selectedIds.addAll(it)
             }
             pendingImageTarget = restorePendingImageTarget(savedInstanceState)
+            pendingStartAfterPermissions = savedInstanceState.getBoolean(STATE_PENDING_START_AFTER_PERMS, false)
+            pendingProjectionOnly = savedInstanceState.getBoolean(STATE_PENDING_PROJECTION_ONLY, false)
+            openedForProjectionOnly = savedInstanceState.getBoolean(STATE_OPENED_FOR_PROJECTION_ONLY, false)
+            openedForVaultPicker = savedInstanceState.getBoolean(STATE_OPENED_FOR_VAULT_PICKER, false)
         }
 
         binding.tvSelectionCount.setTextColor(activePalette.textPrimary)
@@ -397,6 +401,10 @@ class MainActivity : AppCompatActivity() {
         outState.putBoolean(STATE_SELECTION_MODE, isSelectionMode)
         outState.putString(STATE_SELECTION_SCOPE_KEY, selectionScopeSessionKey)
         outState.putStringArrayList(STATE_SELECTED_IDS, ArrayList(selectedIds))
+        outState.putBoolean(STATE_PENDING_START_AFTER_PERMS, pendingStartAfterPermissions)
+        outState.putBoolean(STATE_PENDING_PROJECTION_ONLY, pendingProjectionOnly)
+        outState.putBoolean(STATE_OPENED_FOR_PROJECTION_ONLY, openedForProjectionOnly)
+        outState.putBoolean(STATE_OPENED_FOR_VAULT_PICKER, openedForVaultPicker)
         savePendingImageTarget(outState)
     }
 
@@ -5001,5 +5009,9 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_PENDING_IMG_VSUB = "state_pending_img_vsub"
         private const val STATE_PENDING_IMG_VCH = "state_pending_img_vch"
         private const val STATE_PENDING_IMG_VNAME = "state_pending_img_vname"
+        private const val STATE_PENDING_START_AFTER_PERMS = "state_pending_start_after_perms"
+        private const val STATE_PENDING_PROJECTION_ONLY = "state_pending_projection_only"
+        private const val STATE_OPENED_FOR_PROJECTION_ONLY = "state_opened_for_projection_only"
+        private const val STATE_OPENED_FOR_VAULT_PICKER = "state_opened_for_vault_picker"
     }
 }

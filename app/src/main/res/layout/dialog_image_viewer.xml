@@ -133,7 +133,7 @@
         <FrameLayout
             android:id="@+id/layoutViewerDockStage"
             android:layout_width="match_parent"
-            android:layout_height="210dp"
+            android:layout_height="224dp"
             android:layout_gravity="bottom"
             android:clipChildren="false"
             android:clipToPadding="false">
@@ -144,7 +144,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="bottom|center_horizontal"
-                android:layout_marginBottom="146dp"
+                android:layout_marginBottom="156dp"
                 android:background="@drawable/bg_viewer_panel"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
@@ -599,7 +599,7 @@
                 android:minHeight="40dp"
                 android:paddingHorizontal="16dp"
                 android:text="Save"
-                android:textColor="#091321"
+                android:textColor="@color/on_primary"
                 android:textSize="13sp"
                 android:textStyle="bold"
                 app:backgroundTint="@color/primary"

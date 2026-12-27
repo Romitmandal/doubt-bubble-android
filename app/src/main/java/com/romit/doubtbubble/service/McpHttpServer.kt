@@ -255,7 +255,7 @@ class McpHttpServer(
             if (++chunkCount > MAX_CHUNKS) {
                 throw HttpProtocolException(413, "Payload Too Large", "Too many chunks in request body")
             }
-            if (out.size() + chunkSize > MAX_BODY_BYTES) {
+            if (out.size().toLong() + chunkSize.toLong() > MAX_BODY_BYTES.toLong()) {
                 throw HttpProtocolException(413, "Payload Too Large", "Chunked request body exceeds limit")
             }
             var remaining = chunkSize
@@ -1158,6 +1158,6 @@ class McpHttpServer(
         private const val MAX_BODY_BYTES = 5 * 1024 * 1024
         private const val MAX_CHUNKS = 2048
         private const val MAX_TRAILER_LINES = 64
-        private const val FALLBACK_VERSION = "3.1.3"
+        private const val FALLBACK_VERSION = "unknown"
     }
 }
