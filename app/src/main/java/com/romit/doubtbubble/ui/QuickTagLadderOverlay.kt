@@ -37,11 +37,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Shared Quick-Tag MRU storage, invisible top-left 5s hold trigger, and
+ * Shared Quick-Tag MRU storage, invisible top-left 500ms hold trigger, and
  * cascading ladder-style floating tag overlay for ReviseActivity and ImageViewerDialog.
  *
- * - Hotzone: physical ~5cm x 5cm anchored top-left in BOTH portrait & landscape,
- *   safely capped at 45% of screen width and 45% of screen height.
+ * - Hotzone: physical ~6cm x 6cm anchored top-left in BOTH portrait & landscape,
+ *   safely capped at 50% of view width and 45% of view height.
  * - Zero visible icon, border, or hint text.
  * - MRU timestamps persisted in SharedPreferences (no DB schema changes).
  */
@@ -104,7 +104,9 @@ object QuickTagStore {
                 val arr = JSONArray(raw)
                 for (i in 0 until arr.length()) {
                     val clean = DoubtItem.normalizeTag(arr.optString(i, ""))
-                    if (clean.isNotEmpty()) list.add(clean)
+                    if (clean.isNotEmpty() && !clean.equals(DoubtItem.TAG_COPY, ignoreCase = true)) {
+                        list.add(clean)
+                    }
                 }
             } catch (_: Exception) {
             }
@@ -124,10 +126,12 @@ object QuickTagStore {
         for (tag in readSavedCustomTags(context)) {
             seen.putIfAbsent(tag.lowercase(), tag)
         }
-        // 3. Existing presets + custom tags saved across doubts
+        // 3. Existing presets + custom tags saved across doubts (exclude internal TAG_COPY flag)
         for (tag in repository.getAllAvailableTags()) {
             val clean = DoubtItem.normalizeTag(tag)
-            if (clean.isNotEmpty()) seen.putIfAbsent(clean.lowercase(), clean)
+            if (clean.isNotEmpty() && !clean.equals(DoubtItem.TAG_COPY, ignoreCase = true)) {
+                seen.putIfAbsent(clean.lowercase(), clean)
+            }
         }
         return seen.values.sortedWith(
             compareByDescending<String> { mru[it.lowercase()] ?: 0L }
@@ -146,8 +150,8 @@ object QuickTagStore {
     }
 
     fun saveCustomTag(context: Context, rawTag: String): String? {
-        val clean = DoubtItem.normalizeTag(rawTag)
-        if (clean.isEmpty()) return null
+        val clean = DoubtItem.normalizeTag(rawTag.trim().removePrefix("#"))
+        if (clean.isEmpty() || clean.equals(DoubtItem.TAG_COPY, ignoreCase = true)) return null
         val list = readSavedCustomTags(context)
         if (list.none { it.equals(clean, ignoreCase = true) }) {
             list.add(clean)
@@ -161,8 +165,8 @@ object QuickTagStore {
 }
 
 /**
- * Tracks a continuous single-finger 5-second hold strictly inside the invisible
- * top-left ~5cm x 5cm hotzone (capped at 45% width/height).
+ * Tracks a continuous single-finger 500ms hold strictly inside the invisible
+ * top-left ~6cm x 6cm hotzone (capped at 50% width / 45% height).
  */
 class QuickTagHoldDetector(
     private val rootView: View,
@@ -252,20 +256,25 @@ class QuickTagHoldDetector(
             if (!rootView.isShown || rootView.width <= 0 || rootView.height <= 0) return false
             val loc = IntArray(2)
             rootView.getLocationOnScreen(loc)
-            val insets = ViewCompat.getRootWindowInsets(rootView)
-                ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            val insetLeft = insets?.left ?: 0
-            val insetTop = insets?.top ?: 0
             val localX = rawX - loc[0]
             val localY = rawY - loc[1]
             if (localX < 0f || localY < 0f) return false
 
+            val insets = if (rootView.fitsSystemWindows) {
+                null
+            } else {
+                ViewCompat.getRootWindowInsets(rootView)
+                    ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            }
+            val insetLeft = insets?.left ?: 0
+            val insetTop = insets?.top ?: 0
+
             val dm = rootView.resources.displayMetrics
             val sixtyMmPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_MM, 60f, dm)
-            val zoneW = minOf(sixtyMmPx, rootView.width * 0.50f)
-            val zoneH = minOf(sixtyMmPx, rootView.height * 0.45f)
-            val rightBound = (insetLeft + zoneW).coerceAtMost(rootView.width * 0.50f + insetLeft)
-            val bottomBound = (insetTop + zoneH).coerceAtMost(rootView.height * 0.45f + insetTop)
+            val maxW = rootView.width * 0.50f
+            val maxH = rootView.height * 0.45f
+            val rightBound = (insetLeft + minOf(sixtyMmPx, maxW)).coerceAtMost(maxW)
+            val bottomBound = (insetTop + minOf(sixtyMmPx, maxH)).coerceAtMost(maxH)
             return localX <= rightBound && localY <= bottomBound
         }
     }
@@ -284,6 +293,7 @@ class QuickTagLadderOverlay(
     private val onDismissed: (() -> Unit)? = null
 ) {
     private var backdropView: FrameLayout? = null
+    private var customTagDialog: androidx.appcompat.app.AlertDialog? = null
     private var isExpanded = false
     private var isDismissing = false
 
@@ -439,6 +449,13 @@ class QuickTagLadderOverlay(
     }
 
     fun dismiss(animate: Boolean = true) {
+        if (!animate) {
+            try {
+                customTagDialog?.dismiss()
+            } catch (_: Exception) {
+            }
+            customTagDialog = null
+        }
         val view = backdropView ?: return
         if (isDismissing && animate) return
         if (!animate || MotionTokens.isReducedMotion(context)) {
@@ -672,7 +689,9 @@ class QuickTagLadderOverlay(
             ).show()
             return
         }
-        QuickTagStore.recordTagUsed(context, cleanTag)
+        if (added) {
+            QuickTagStore.recordTagUsed(context, cleanTag)
+        }
         onItemUpdated(updated)
         Toast.makeText(
             context,
@@ -705,21 +724,55 @@ class QuickTagLadderOverlay(
             addView(input)
         }
 
-        AppThemeManager.showStyledDialog(
+        val dialog = AppThemeManager.showStyledDialog(
             MaterialAlertDialogBuilder(context)
                 .setTitle("Add custom tag")
                 .setView(wrap)
-                .setPositiveButton("Add & Tag") { _, _ ->
-                    val saved = QuickTagStore.saveCustomTag(context, input.text?.toString().orEmpty())
-                    if (saved != null) {
-                        toggleTagOnCurrent(saved, forceAdd = true)
-                    } else {
-                        Toast.makeText(context, "Enter a tag name", Toast.LENGTH_SHORT).show()
-                    }
-                }
+                .setPositiveButton("Add & Tag", null)
                 .setNegativeButton("Cancel", null),
             palette
         )
+        customTagDialog = dialog
+        dialog.setOnDismissListener {
+            if (customTagDialog === dialog) customTagDialog = null
+        }
+        dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            val clean = DoubtItem.normalizeTag(input.text?.toString().orEmpty().trim().removePrefix("#"))
+            if (clean.isEmpty()) {
+                Toast.makeText(context, "Enter a tag name", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (clean.equals(DoubtItem.TAG_COPY, ignoreCase = true)) {
+                Toast.makeText(context, "\"copy\" is a reserved system tag", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val current = getCurrentItem()
+            val fresh = current?.let { repository.getDoubtById(it.id) ?: it }
+            if (fresh != null) {
+                val alreadyExists = fresh.tags.any { it.equals(clean, ignoreCase = true) }
+                val nonCopyCount = fresh.tags.count { !it.equals(DoubtItem.TAG_COPY, ignoreCase = true) }
+                if (!alreadyExists && nonCopyCount >= DoubtItem.MAX_TAGS) {
+                    Toast.makeText(
+                        context,
+                        "Max ${DoubtItem.MAX_TAGS} tags per item — remove one first",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@setOnClickListener
+                }
+            }
+            val saved = QuickTagStore.saveCustomTag(context, clean)
+            if (saved != null) {
+                dialog.dismiss()
+                toggleTagOnCurrent(saved, forceAdd = true)
+            } else {
+                Toast.makeText(context, "Enter a tag name", Toast.LENGTH_SHORT).show()
+            }
+        }
+        input.requestFocus()
+        input.post {
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+            imm?.showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        }
     }
 
     companion object {

@@ -173,6 +173,10 @@ class ReviseActivity : AppCompatActivity() {
             },
             onTrigger = {
                 cancelLandscapeControlsDim()
+                val now = android.os.SystemClock.uptimeMillis()
+                val cancelEv = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+                super.dispatchTouchEvent(cancelEv)
+                cancelEv.recycle()
                 quickTagLadder.show()
             }
         )
@@ -525,7 +529,13 @@ class ReviseActivity : AppCompatActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (!quickTagLadder.isShowing) {
+        val onNavArrow = ev.actionMasked == MotionEvent.ACTION_DOWN && (
+            isPointInView(ev.rawX, ev.rawY, binding.btnRevisePrev) ||
+                isPointInView(ev.rawX, ev.rawY, binding.btnReviseNext)
+            )
+        if (onNavArrow) {
+            quickTagHold.cancel()
+        } else if (!quickTagLadder.isShowing) {
             quickTagHold.onTouchEvent(ev)
         }
         if (ev.actionMasked == MotionEvent.ACTION_DOWN) {

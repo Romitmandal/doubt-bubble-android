@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Dialog
 import android.content.Context
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -12,18 +13,25 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.LruCache
 import android.view.KeyEvent
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.FloatPropertyCompat
 import androidx.dynamicanimation.animation.SpringAnimation
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
@@ -117,6 +125,7 @@ object ImageViewerDialog {
         var hideControlsRunnable: Runnable? = null
         var quickTagHold: QuickTagHoldDetector? = null
         var quickTagLadder: QuickTagLadderOverlay? = null
+        var discardDialog: AlertDialog? = null
         val imageExecutor = Executors.newFixedThreadPool(2)
         val mainHandler = Handler(Looper.getMainLooper())
 
@@ -140,7 +149,13 @@ object ImageViewerDialog {
         val dialog = Dialog(context, android.R.style.Theme_Translucent_NoTitleBar)
         dialog.setContentView(binding.root)
         dialog.setCanceledOnTouchOutside(false)
-        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        dialog.window?.let { win ->
+            win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            WindowInsetsControllerCompat(win, win.decorView).apply {
+                isAppearanceLightStatusBars = false
+                isAppearanceLightNavigationBars = false
+            }
+        }
 
         val density = context.resources.displayMetrics.density
         val dismissThresholdPx = 120f * density
@@ -392,19 +407,26 @@ object ImageViewerDialog {
             },
             onTrigger = {
                 cancelAutoHide()
+                val now = SystemClock.uptimeMillis()
+                val cancelEv = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+                binding.rvViewerPager.dispatchTouchEvent(cancelEv)
+                cancelEv.recycle()
                 quickTagLadder?.show()
             }
         )
 
         val pagerAdapter = object : RecyclerView.Adapter<PageViewHolder>() {
             override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageViewHolder {
+                val isLand = parent.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+                val padTop = ((if (isLand) 44f else 60f) * density).toInt()
+                val padBottom = ((if (isLand) 56f else 96f) * density).toInt()
                 val imageView = ZoomableImageView(parent.context).apply {
                     layoutParams = RecyclerView.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                     contentDescription = "Captured question screenshot"
-                    setPadding(0, (60f * density).toInt(), 0, (96f * density).toInt())
+                    setPadding(0, padTop, 0, padBottom)
                 }
                 return PageViewHolder(imageView)
             }
@@ -425,6 +447,9 @@ object ImageViewerDialog {
                 holder.imageView.onRawTouchListener = { ev ->
                     if (quickTagLadder?.isShowing != true) {
                         quickTagHold?.onTouchEvent(ev)
+                    }
+                    if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                        quickTagHold?.consumeFiredThisGesture()
                     }
                 }
 
@@ -562,9 +587,9 @@ object ImageViewerDialog {
         val computePanelHeights: () -> Pair<Int, Int> = {
             val rootH = binding.viewerRoot.height.takeIf { it > 0 }
                 ?: context.resources.displayMetrics.heightPixels
-            val maxAvail = (rootH - (76f * density).toInt()).coerceAtLeast((220f * density).toInt())
+            val maxAvail = (rootH - (76f * density).toInt()).coerceAtLeast(1).coerceAtMost(rootH)
             val compact = ((rootH * 0.36f).toInt())
-                .coerceIn((250f * density).toInt(), (320f * density).toInt())
+                .coerceIn((160f * density).toInt(), (320f * density).toInt())
                 .coerceAtMost(maxAvail)
             val expanded = maxAvail.coerceAtLeast(compact)
             compact to expanded
@@ -617,6 +642,14 @@ object ImageViewerDialog {
                 quickTagHold?.cancel()
                 if (quickTagLadder?.isShowing == true) {
                     quickTagLadder?.dismiss(animate = false)
+                }
+            }
+            if (isCropMode && newW > 0 && newH > 0 && (newW != oldW || newH != oldH)) {
+                binding.rvViewerPager.post {
+                    if (!dialog.isShowing || isClosing || !isCropMode) return@post
+                    activeZoomView()?.getDisplayedImageRect()?.let { bounds ->
+                        binding.cropOverlayView.setImageBounds(bounds)
+                    }
                 }
             }
             if (activePanelMode != null && newH != oldH && newH > 0) {
@@ -877,7 +910,8 @@ object ImageViewerDialog {
                 }
                 if (currentText != panelOriginalText) {
                     val label = if (mode == NotePanelMode.SOLUTION) "solution" else "doubt note"
-                    AppThemeManager.showStyledDialog(
+                    discardDialog?.dismiss()
+                    val dlg = AppThemeManager.showStyledDialog(
                         MaterialAlertDialogBuilder(context)
                             .setTitle("Discard changes?")
                             .setMessage("Your unsaved edits to this $label will be lost.")
@@ -885,6 +919,10 @@ object ImageViewerDialog {
                             .setNegativeButton("Keep Editing", null),
                         viewerPalette
                     )
+                    discardDialog = dlg
+                    dlg.setOnDismissListener {
+                        if (discardDialog === dlg) discardDialog = null
+                    }
                 } else {
                     exitAction()
                 }
@@ -1056,13 +1094,13 @@ object ImageViewerDialog {
             when {
                 activePanelMode != null -> requestCancelNotePanel()
                 isCropMode && !isProcessing -> setCropMode(false)
-                isDockExpanded -> setDockExpanded(false, true)
-                else -> closeWithAnimation()
+                isDockExpanded && !isProcessing -> setDockExpanded(false, true)
+                !isProcessing -> closeWithAnimation()
             }
         }
 
         binding.vViewerDockBackdrop.setOnClickListener {
-            if (activePanelMode == null && isDockExpanded) {
+            if (activePanelMode == null && isDockExpanded && !isProcessing) {
                 setDockExpanded(false, true)
             }
         }
@@ -1137,6 +1175,7 @@ object ImageViewerDialog {
                         isProcessing = false
                         val hostAlive = context !is Activity || (!context.isFinishing && !context.isDestroyed)
                         if (!dialog.isShowing || !hostAlive || isClosing) {
+                            if (rotated != null && !rotated.isRecycled) rotated.recycle()
                             return@post
                         }
                         binding.actionViewerRotate.isEnabled = isDockExpanded
@@ -1250,6 +1289,7 @@ object ImageViewerDialog {
                         isProcessing = false
                         val hostAlive = context !is Activity || (!context.isFinishing && !context.isDestroyed)
                         if (!dialog.isShowing || !hostAlive || isClosing) {
+                            if (cropped != null && !cropped.isRecycled) cropped.recycle()
                             return@post
                         }
                         binding.btnViewerCropSave.isEnabled = true
@@ -1282,14 +1322,30 @@ object ImageViewerDialog {
             }
         }
 
+        val hostLifecycle = (context as? ComponentActivity)?.lifecycle
+        val hostObserver = object : DefaultLifecycleObserver {
+            override fun onDestroy(owner: LifecycleOwner) {
+                try {
+                    discardDialog?.dismiss()
+                } catch (_: Exception) {
+                }
+                discardDialog = null
+                quickTagLadder?.dismiss(animate = false)
+                try {
+                    if (dialog.isShowing) dialog.dismiss()
+                } catch (_: Exception) {
+                }
+            }
+        }
+
         dialog.setOnKeyListener { _, keyCode, event ->
             if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
                 when {
                     quickTagLadder?.isShowing == true -> quickTagLadder?.dismiss(animate = true)
                     activePanelMode != null -> requestCancelNotePanel()
                     isCropMode && !isProcessing -> setCropMode(false)
-                    isDockExpanded -> setDockExpanded(false, true)
-                    else -> closeWithAnimation()
+                    isDockExpanded && !isProcessing -> setDockExpanded(false, true)
+                    !isProcessing -> closeWithAnimation()
                 }
                 true
             } else {
@@ -1298,6 +1354,12 @@ object ImageViewerDialog {
         }
 
         dialog.setOnDismissListener {
+            hostLifecycle?.removeObserver(hostObserver)
+            try {
+                discardDialog?.dismiss()
+            } catch (_: Exception) {
+            }
+            discardDialog = null
             quickTagHold?.cancel()
             quickTagLadder?.dismiss(animate = false)
             cancelAutoHide()
@@ -1370,6 +1432,14 @@ object ImageViewerDialog {
             }
         }
 
+        val hostAliveBeforeShow = context !is Activity || (!context.isFinishing && !context.isDestroyed)
+        if (!hostAliveBeforeShow) {
+            imageExecutor.shutdownNow()
+            panelEditorController.detach()
+            bitmapCache.evictAll()
+            return
+        }
+        hostLifecycle?.addObserver(hostObserver)
         dialog.show()
         scheduleAutoHide()
     }

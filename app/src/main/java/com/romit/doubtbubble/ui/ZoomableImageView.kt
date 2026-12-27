@@ -165,7 +165,11 @@ class ZoomableImageView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        fitToScreen()
+        if (snappedRotationDeg != 0) {
+            fitToCardinalRotation(snappedRotationDeg)
+        } else {
+            fitToScreen()
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -252,6 +256,7 @@ class ZoomableImageView @JvmOverloads constructor(
                     return true
                 }
                 if (isDragging && isTransformed()) {
+                    cancelRotationSnapAnimation()
                     parent?.requestDisallowInterceptTouchEvent(true)
                     val dx = event.x - lastTouch.x
                     val dy = event.y - lastTouch.y
@@ -426,8 +431,20 @@ class ZoomableImageView @JvmOverloads constructor(
             twist <= -SNAP_STEP_THRESHOLD_DEG -> -90
             else -> 0
         }
-        val targetCardinal = normalizeToCardinalInt(snappedRotationDeg + stepDelta)
+        val startCardinal = snappedRotationDeg
+        val targetCardinal = normalizeToCardinalInt(startCardinal + stepDelta)
         val totalAngleAdjust = stepDelta.toFloat() - currentApplied
+
+        val recomputeBaseScaleForCardinal: (Int) -> Unit = { cardinal ->
+            if (d != null && width > 0 && height > 0) {
+                val swapped = abs(cardinal) == 90
+                val effW = if (swapped) d.intrinsicHeight.toFloat() else d.intrinsicWidth.toFloat()
+                val effH = if (swapped) d.intrinsicWidth.toFloat() else d.intrinsicHeight.toFloat()
+                if (effW > 0f && effH > 0f) {
+                    baseScale = minOf(availWidth() / effW, availHeight() / effH)
+                }
+            }
+        }
 
         if (d == null || abs(totalAngleAdjust) < 0.05f || MotionTokens.isReducedMotion(context)) {
             appliedLiveTwistDeg = 0f
@@ -435,10 +452,13 @@ class ZoomableImageView @JvmOverloads constructor(
             currentRotationDeg = targetCardinal.toFloat()
             if (currentScaleFactor <= 1.05f) {
                 fitToCardinalRotation(targetCardinal)
-            } else if (d != null && abs(totalAngleAdjust) >= 0.05f) {
-                mappedRect.set(0f, 0f, d.intrinsicWidth.toFloat(), d.intrinsicHeight.toFloat())
-                imgMatrix.mapRect(mappedRect)
-                imgMatrix.postRotate(totalAngleAdjust, mappedRect.centerX(), mappedRect.centerY())
+            } else if (d != null) {
+                if (abs(totalAngleAdjust) >= 0.05f) {
+                    mappedRect.set(0f, 0f, d.intrinsicWidth.toFloat(), d.intrinsicHeight.toFloat())
+                    imgMatrix.mapRect(mappedRect)
+                    imgMatrix.postRotate(totalAngleAdjust, mappedRect.centerX(), mappedRect.centerY())
+                }
+                recomputeBaseScaleForCardinal(targetCardinal)
                 clampTranslation()
                 imageMatrix = imgMatrix
             }
@@ -446,6 +466,9 @@ class ZoomableImageView @JvmOverloads constructor(
         }
 
         cancelRotationSnapAnimation()
+        // Commit targetCardinal immediately so canceling the snap animation (e.g. fast second twist
+        // or tap) lands on the intended 90-degree orientation instead of reverting to the old one.
+        snappedRotationDeg = targetCardinal
         var lastVal = 0f
         rotationSnapAnimator = ValueAnimator.ofFloat(0f, totalAngleAdjust).apply {
             duration = ROTATION_SNAP_DURATION_MS
@@ -455,7 +478,7 @@ class ZoomableImageView @JvmOverloads constructor(
                 val frameDelta = v - lastVal
                 lastVal = v
                 appliedLiveTwistDeg = currentApplied + v
-                currentRotationDeg = normalizeAngleDeg(snappedRotationDeg + appliedLiveTwistDeg)
+                currentRotationDeg = normalizeAngleDeg(startCardinal + appliedLiveTwistDeg)
                 mappedRect.set(0f, 0f, d.intrinsicWidth.toFloat(), d.intrinsicHeight.toFloat())
                 imgMatrix.mapRect(mappedRect)
                 imgMatrix.postRotate(frameDelta, mappedRect.centerX(), mappedRect.centerY())
@@ -466,15 +489,18 @@ class ZoomableImageView @JvmOverloads constructor(
                 override fun onAnimationCancel(animation: Animator) {
                     if (rotationSnapAnimator === animation) {
                         rotationSnapAnimator = null
-                        val residual = appliedLiveTwistDeg
+                        val remainingDelta = totalAngleAdjust - lastVal
                         appliedLiveTwistDeg = 0f
-                        currentRotationDeg = snappedRotationDeg.toFloat()
+                        currentRotationDeg = targetCardinal.toFloat()
                         if (currentScaleFactor <= 1.05f) {
-                            fitToCardinalRotation(snappedRotationDeg)
-                        } else if (abs(residual) >= 0.05f) {
-                            mappedRect.set(0f, 0f, d.intrinsicWidth.toFloat(), d.intrinsicHeight.toFloat())
-                            imgMatrix.mapRect(mappedRect)
-                            imgMatrix.postRotate(-residual, mappedRect.centerX(), mappedRect.centerY())
+                            fitToCardinalRotation(targetCardinal)
+                        } else {
+                            if (abs(remainingDelta) >= 0.05f) {
+                                mappedRect.set(0f, 0f, d.intrinsicWidth.toFloat(), d.intrinsicHeight.toFloat())
+                                imgMatrix.mapRect(mappedRect)
+                                imgMatrix.postRotate(remainingDelta, mappedRect.centerX(), mappedRect.centerY())
+                            }
+                            recomputeBaseScaleForCardinal(targetCardinal)
                             clampTranslation()
                             imageMatrix = imgMatrix
                         }
@@ -485,11 +511,11 @@ class ZoomableImageView @JvmOverloads constructor(
                     if (rotationSnapAnimator !== animation) return
                     rotationSnapAnimator = null
                     appliedLiveTwistDeg = 0f
-                    snappedRotationDeg = targetCardinal
                     currentRotationDeg = targetCardinal.toFloat()
                     if (currentScaleFactor <= 1.05f) {
                         fitToCardinalRotation(targetCardinal)
                     } else {
+                        recomputeBaseScaleForCardinal(targetCardinal)
                         clampTranslation()
                         imageMatrix = imgMatrix
                     }
