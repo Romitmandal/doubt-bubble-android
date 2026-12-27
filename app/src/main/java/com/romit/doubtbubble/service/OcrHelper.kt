@@ -136,14 +136,25 @@ object OcrHelper {
      * Returns cleaned OCR text (possibly empty if no text was detected), or null if decoding/OCR failed.
      */
     private fun recognizeFromFile(imagePath: String): String? {
-        var bitmap: Bitmap? = null
-        return try {
-            val file = File(imagePath)
-            if (!file.exists() || !file.isFile || file.length() <= 0L) return null
-            bitmap = decodeOrientedBitmap(file) ?: return null
+        val file = File(imagePath)
+        if (!file.exists() || !file.isFile || file.length() <= 0L) return null
+        val bitmap = decodeOrientedBitmap(file) ?: return null
+        val task = try {
             val inputImage = InputImage.fromBitmap(bitmap, 0)
+            getRecognizer().process(inputImage)
+        } catch (t: Throwable) {
+            if (!bitmap.isRecycled) bitmap.recycle()
+            Log.w(TAG, "Offline OCR failed to start for $imagePath: ${t.message}")
+            return null
+        }
+        task.addOnCompleteListener {
+            if (!bitmap.isRecycled) {
+                bitmap.recycle()
+            }
+        }
+        return try {
             val result = Tasks.await(
-                getRecognizer().process(inputImage),
+                task,
                 RECOGNITION_TIMEOUT_SEC,
                 TimeUnit.SECONDS
             )
@@ -151,10 +162,6 @@ object OcrHelper {
         } catch (t: Throwable) {
             Log.w(TAG, "Offline OCR failed for $imagePath: ${t.message}")
             null
-        } finally {
-            bitmap?.let {
-                if (!it.isRecycled) it.recycle()
-            }
         }
     }
 

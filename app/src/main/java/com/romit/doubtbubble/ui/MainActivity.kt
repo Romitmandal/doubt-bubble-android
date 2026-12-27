@@ -272,7 +272,11 @@ class MainActivity : AppCompatActivity() {
                     val declineIntent = Intent(this, OverlayService::class.java).apply {
                         action = OverlayService.ACTION_PROJECTION_DECLINED
                     }
-                    startService(declineIntent)
+                    try {
+                        startService(declineIntent)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Could not notify OverlayService of declined projection", e)
+                    }
                 }
                 Toast.makeText(this, "Screenshot permission declined", Toast.LENGTH_SHORT).show()
             }
@@ -700,28 +704,31 @@ class MainActivity : AppCompatActivity() {
             getRowAt = { pos ->
                 if (pos in 0 until recentAdapter.itemCount) recentAdapter.currentList[pos] else null
             },
-            onToggleSolved = { item ->
+            onToggleSolved = { item, targetSolved ->
                 val fresh = repository.findDoubtByIdOrShortCode(item.id) ?: item
                 val prev = fresh.isEffectivelySolved
-                val next = !prev
-                val pos = recentAdapter.currentList.indexOfFirst {
-                    it is DoubtAdapter.Row.DoubtRow && it.doubt.id == fresh.id
-                }
-                if (!repository.setSolved(fresh.id, next)) {
-                    if (pos >= 0) recentAdapter.notifyItemChanged(pos)
-                    Toast.makeText(
-                        this,
-                        repository.lastWriteError ?: "Could not update solved state",
-                        Toast.LENGTH_LONG
-                    ).show()
-                } else {
+                if (prev == targetSolved) {
                     refreshAllViews()
-                    if (next) {
-                        burstConfettiAtAdapterItem(binding.rvDoubts, pos)
+                } else {
+                    val pos = recentAdapter.currentList.indexOfFirst {
+                        it is DoubtAdapter.Row.DoubtRow && it.doubt.id == fresh.id
                     }
-                    showSolvedUndoPill(if (next) "Marked solved" else "Marked unsolved") {
-                        repository.restoreSolvedStates(mapOf(fresh.id to prev))
+                    if (!repository.setSolved(fresh.id, targetSolved)) {
+                        if (pos >= 0) recentAdapter.notifyItemChanged(pos)
+                        Toast.makeText(
+                            this,
+                            repository.lastWriteError ?: "Could not update solved state",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
                         refreshAllViews()
+                        if (targetSolved) {
+                            burstConfettiAtAdapterItem(binding.rvDoubts, pos)
+                        }
+                        showSolvedUndoPill(if (targetSolved) "Marked solved" else "Marked unsolved") {
+                            repository.restoreSolvedStates(mapOf(fresh.id to prev))
+                            refreshAllViews()
+                        }
                     }
                 }
             },
@@ -956,33 +963,36 @@ class MainActivity : AppCompatActivity() {
                     null
                 }
             },
-            onToggleSolved = { item ->
+            onToggleSolved = { item, targetSolved ->
                 val fresh = repository.findDoubtByIdOrShortCode(item.id) ?: item
                 val prev = fresh.isEffectivelySolved
-                val next = !prev
-                val localIdx = vaultItemsAdapter.currentList.indexOfFirst {
-                    it is DoubtAdapter.Row.DoubtRow && it.doubt.id == fresh.id
-                }
-                if (!repository.setSolved(fresh.id, next)) {
-                    if (localIdx >= 0) vaultItemsAdapter.notifyItemChanged(localIdx)
-                    Toast.makeText(
-                        this,
-                        repository.lastWriteError ?: "Could not update solved state",
-                        Toast.LENGTH_LONG
-                    ).show()
-                } else {
+                if (prev == targetSolved) {
                     refreshAllViews()
-                    if (next && localIdx >= 0) {
-                        val globalPos = if (binding.rvVault.adapter === vaultConcatAdapter) {
-                            vaultFolderAdapter.itemCount + localIdx
-                        } else {
-                            localIdx
-                        }
-                        burstConfettiAtAdapterItem(binding.rvVault, globalPos)
+                } else {
+                    val localIdx = vaultItemsAdapter.currentList.indexOfFirst {
+                        it is DoubtAdapter.Row.DoubtRow && it.doubt.id == fresh.id
                     }
-                    showSolvedUndoPill(if (next) "Marked solved" else "Marked unsolved") {
-                        repository.restoreSolvedStates(mapOf(fresh.id to prev))
+                    if (!repository.setSolved(fresh.id, targetSolved)) {
+                        if (localIdx >= 0) vaultItemsAdapter.notifyItemChanged(localIdx)
+                        Toast.makeText(
+                            this,
+                            repository.lastWriteError ?: "Could not update solved state",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
                         refreshAllViews()
+                        if (targetSolved && localIdx >= 0) {
+                            val globalPos = if (binding.rvVault.adapter === vaultConcatAdapter) {
+                                vaultFolderAdapter.itemCount + localIdx
+                            } else {
+                                localIdx
+                            }
+                            burstConfettiAtAdapterItem(binding.rvVault, globalPos)
+                        }
+                        showSolvedUndoPill(if (targetSolved) "Marked solved" else "Marked unsolved") {
+                            repository.restoreSolvedStates(mapOf(fresh.id to prev))
+                            refreshAllViews()
+                        }
                     }
                 }
             },
@@ -4922,7 +4932,12 @@ class MainActivity : AppCompatActivity() {
                 putExtra(OverlayService.EXTRA_PROJECTION_DATA, projectionData)
             }
         }
-        ContextCompat.startForegroundService(this, intent)
+        try {
+            ContextCompat.startForegroundService(this, intent)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to start OverlayService", e)
+            Toast.makeText(this, "Could not start floating bubble — try again", Toast.LENGTH_SHORT).show()
+        }
         updateBubbleStatusUi()
     }
 
@@ -4932,7 +4947,13 @@ class MainActivity : AppCompatActivity() {
             putExtra(OverlayService.EXTRA_PROJECTION_RESULT_CODE, resultCode)
             putExtra(OverlayService.EXTRA_PROJECTION_DATA, data)
         }
-        ContextCompat.startForegroundService(this, intent)
+        try {
+            ContextCompat.startForegroundService(this, intent)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to send projection to OverlayService", e)
+            Toast.makeText(this, "Could not enable screen capture — try again", Toast.LENGTH_SHORT).show()
+            updateBubbleStatusUi()
+        }
     }
 
     companion object {

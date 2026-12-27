@@ -1,6 +1,5 @@
 package com.romit.doubtbubble.service
 
-import android.Manifest
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -12,7 +11,6 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.PixelFormat
@@ -41,7 +39,6 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.romit.doubtbubble.R
@@ -166,7 +163,14 @@ class OverlayService : Service() {
             ).show()
         }
 
-        startForegroundCompat(includeMediaProjection = false)
+        if (!startForegroundCompat(includeMediaProjection = false)) {
+            Log.w(TAG, "Unable to enter foreground; stopping OverlayService safely")
+            isRunning = false
+            hasActiveProjection = false
+            notifyRunningChanged(false)
+            stopSelf()
+            return
+        }
         lastAppliedThemeSignature = sessionPrefs.themeSignature
         sessionPrefs.addListener(sessionPrefsThemeListener)
         initOverlayViews()
@@ -250,6 +254,7 @@ class OverlayService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (!::screenCaptureHelper.isInitialized || !::bubbleBinding.isInitialized) return
         val metrics = resources.displayMetrics
         val screenW = metrics.widthPixels
         val screenH = metrics.heightPixels
@@ -287,7 +292,6 @@ class OverlayService : Service() {
             clearPendingFocusListener()
         }
         uiHandler.removeCallbacksAndMessages(null)
-        mainHandler.removeCallbacksAndMessages(null)
         if (::screenCaptureHelper.isInitialized) {
             screenCaptureHelper.shutdown()
         }
@@ -363,32 +367,26 @@ class OverlayService : Service() {
             .addAction(R.drawable.ic_close, getString(R.string.action_stop), stopIntent)
             .build()
 
-        val hasAudio = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            if (hasAudio) {
-                fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            }
             if (includeMediaProjection) {
                 fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             }
             try {
                 startForeground(NOTIFICATION_ID, notification, fgsType)
                 true
-            } catch (_: SecurityException) {
-                val fallbackType = if (hasAudio) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-                } else {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-                }
-                try {
-                    startForeground(NOTIFICATION_ID, notification, fallbackType)
-                } catch (_: SecurityException) {
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Primary startForeground failed (type=$fgsType), falling back to SPECIAL_USE", e)
+                if (includeMediaProjection) {
+                    try {
+                        startForeground(
+                            NOTIFICATION_ID,
+                            notification,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                        )
+                    } catch (fallbackErr: SecurityException) {
+                        Log.w(TAG, "Fallback SPECIAL_USE startForeground failed", fallbackErr)
+                    }
                 }
                 false
             }

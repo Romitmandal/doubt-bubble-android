@@ -27,7 +27,7 @@ import kotlin.math.abs
 class DoubtSwipeCallback(
     context: Context,
     private val getRowAt: (position: Int) -> DoubtAdapter.Row?,
-    private val onToggleSolved: (DoubtItem) -> Unit,
+    private val onToggleSolved: (DoubtItem, targetSolved: Boolean) -> Unit,
     private val onSaveToVault: (DoubtItem) -> Unit,
     private val vaultActionLabel: String = "Vault",
     private val isSwipeEnabled: () -> Boolean = { true },
@@ -149,17 +149,22 @@ class DoubtSwipeCallback(
         resettingViews[itemView] = true
         attachedRecyclerView?.invalidate()
 
+        val targetSolved = !doubt.isEffectivelySolved
         var dispatched = false
         val dispatchAction = {
             if (!dispatched) {
                 dispatched = true
                 pendingSwipeActions.remove(itemView)
                 when (direction) {
-                    ItemTouchHelper.RIGHT -> onToggleSolved(doubt)
+                    ItemTouchHelper.RIGHT -> onToggleSolved(doubt, targetSolved)
                     ItemTouchHelper.LEFT -> onSaveToVault(doubt)
                 }
             }
         }
+        // Dispatch immediately so clearView(), rapid re-swipes, or external refreshes can never
+        // drop the action or leave an orphaned callback in pendingSwipeActions.
+        dispatchAction()
+
         var finished = false
         val finishAndReset = {
             if (!finished) {
@@ -169,7 +174,6 @@ class DoubtSwipeCallback(
                 resetViewVisualState(itemView, viewHolder)
                 itemView.invalidate()
                 attachedRecyclerView?.invalidate()
-                dispatchAction()
                 // Notify only AFTER translationX is fully reset to 0f (never mid-translation) and
                 // only if clearView() hasn't already cleared ItemTouchHelper's mPendingCleanup.
                 val rv = attachedRecyclerView
@@ -191,7 +195,6 @@ class DoubtSwipeCallback(
         // Smoothly spring the card back to 0 without drawing a stuck background underneath.
         // Guard against canceled return springs (e.g. fast re-swipe or DiffUtil rebind) with a timeout
         // runnable so the card translation and touch state NEVER freeze.
-        pendingSwipeActions[itemView] = dispatchAction
         val fallbackReset = Runnable { finishAndReset() }
         pendingResetRunnables[itemView] = fallbackReset
         itemView.postDelayed(fallbackReset, SWIPE_RESET_TIMEOUT_MS)
