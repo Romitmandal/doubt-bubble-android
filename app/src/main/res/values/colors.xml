@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Primary Accent: Default Indigo (Paper Light) -->
-    <color name="primary">#2D6CDF</color>
+    <color name="primary">#2560CC</color>
     <color name="on_primary">#FFFFFF</color>
     <color name="primary_container">#E6EEFD</color>
     <color name="on_primary_container">#17408C</color>
@@ -18,7 +18,7 @@
     <!-- Typography Hierarchy (WCAG AA/AAA) -->
     <color name="text_primary">#1C1B18</color>
     <color name="text_secondary">#555148</color>
-    <color name="text_tertiary">#787368</color>
+    <color name="text_tertiary">#625E55</color>
 
     <!-- Semantic States -->
     <color name="danger">#C62828</color>

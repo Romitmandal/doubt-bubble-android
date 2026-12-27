@@ -186,7 +186,7 @@ object AppThemeManager {
                     inputBg = c("#191512"),
                     textPrimary = c("#F3ECE4"),
                     textSecondary = c("#B8ABA0"),
-                    textTertiary = c("#8E8176"),
+                    textTertiary = c("#9A8D82"),
                     primary = primary,
                     onPrimary = onPrimary,
                     primaryContainer = container,
@@ -230,7 +230,7 @@ object AppThemeManager {
                     inputBg = c("#EFEDE7"),
                     textPrimary = c("#1C1B18"),
                     textSecondary = c("#555148"),
-                    textTertiary = c("#767166"),
+                    textTertiary = c("#625E55"),
                     primary = primary,
                     onPrimary = onPrimary,
                     primaryContainer = container,
@@ -259,17 +259,19 @@ object AppThemeManager {
     }
 
     fun accentPrimary(accent: AccentColor, isDark: Boolean): Int = when (accent) {
-        AccentColor.INDIGO -> if (isDark) c("#6B9EFF") else c("#2D6CDF")
+        AccentColor.INDIGO -> if (isDark) c("#6B9EFF") else c("#2560CC")
         AccentColor.EMERALD -> if (isDark) c("#4ED694") else c("#127B52")
-        AccentColor.AMBER -> if (isDark) c("#F5B041") else c("#B45F06")
+        AccentColor.AMBER -> if (isDark) c("#F5B041") else c("#9F5305")
         AccentColor.ROSE -> if (isDark) c("#F47C98") else c("#BE185D")
         AccentColor.CYAN -> if (isDark) c("#4FD1E5") else c("#0E7490")
         AccentColor.VIOLET -> if (isDark) c("#A98BFF") else c("#6D28D9")
     }
 
     fun contrastInkFor(background: Int): Int {
-        val lum = ColorUtils.calculateLuminance(background)
-        return if (lum > 0.42) c("#111318") else Color.WHITE
+        val darkInk = c("#111318")
+        val darkContrast = ColorUtils.calculateContrast(darkInk, background)
+        val whiteContrast = ColorUtils.calculateContrast(Color.WHITE, background)
+        return if (darkContrast >= whiteContrast) darkInk else Color.WHITE
     }
 
     /**
