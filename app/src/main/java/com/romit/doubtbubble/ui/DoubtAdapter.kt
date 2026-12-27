@@ -250,29 +250,13 @@ class DoubtAdapter(
         }
     }
 
-    private fun decodeThumbnail(path: String): Bitmap? {
-        return try {
-            val file = File(path)
-            if (!file.exists()) return null
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(path, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            val maxHeightPx = THUMB_MAX_WIDTH_PX * 2
-            var sample = 1
-            while (bounds.outWidth / sample > THUMB_MAX_WIDTH_PX || bounds.outHeight / sample > maxHeightPx) {
-                sample *= 2
-            }
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.RGB_565
-            }
-            BitmapFactory.decodeFile(path, opts)
-        } catch (_: OutOfMemoryError) {
-            null
-        } catch (_: Exception) {
-            null
-        }
-    }
+    private fun decodeThumbnail(path: String): Bitmap? =
+        ImageDecodeHelper.decodeSampledBitmap(
+            file = File(path),
+            maxWidthPx = THUMB_MAX_WIDTH_PX,
+            maxHeightPx = THUMB_MAX_WIDTH_PX * 2,
+            preferredConfig = Bitmap.Config.RGB_565
+        )
 
     override fun getItemViewType(position: Int): Int = when (getItem(position)) {
         is Row.DayHeader -> VIEW_TYPE_DAY_HEADER

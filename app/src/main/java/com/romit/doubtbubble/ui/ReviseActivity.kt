@@ -1077,26 +1077,13 @@ class ReviseActivity : AppCompatActivity() {
     private fun cacheKeyForFile(file: File): String =
         "${file.absolutePath}:${file.lastModified()}:${file.length()}"
 
-    private fun decodeSampled(file: File, maxDim: Int): Bitmap? {
-        return try {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            var sample = 1
-            while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > maxDim) {
-                sample *= 2
-            }
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.RGB_565
-            }
-            BitmapFactory.decodeFile(file.absolutePath, opts)
-        } catch (_: OutOfMemoryError) {
-            null
-        } catch (_: Exception) {
-            null
-        }
-    }
+    private fun decodeSampled(file: File, maxDim: Int): Bitmap? =
+        ImageDecodeHelper.decodeSampledBitmap(
+            file = file,
+            maxWidthPx = maxDim,
+            maxHeightPx = maxDim,
+            preferredConfig = Bitmap.Config.RGB_565
+        )
 
     private inner class RevisePageViewHolder(
         val container: FrameLayout,

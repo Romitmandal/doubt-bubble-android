@@ -843,26 +843,11 @@ object DoubtEditorDialogs {
         }
     }
 
-    private fun decodeDialogThumbnail(path: String): Bitmap? {
-        return try {
-            val file = File(path)
-            if (!file.exists()) return null
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(path, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            var sample = 1
-            while (bounds.outWidth / sample > 320 || bounds.outHeight / sample > 320) {
-                sample *= 2
-            }
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.RGB_565
-            }
-            BitmapFactory.decodeFile(path, opts)
-        } catch (_: OutOfMemoryError) {
-            null
-        } catch (_: Exception) {
-            null
-        }
-    }
+    private fun decodeDialogThumbnail(path: String): Bitmap? =
+        ImageDecodeHelper.decodeSampledBitmap(
+            file = File(path),
+            maxWidthPx = 320,
+            maxHeightPx = 320,
+            preferredConfig = Bitmap.Config.RGB_565
+        )
 }

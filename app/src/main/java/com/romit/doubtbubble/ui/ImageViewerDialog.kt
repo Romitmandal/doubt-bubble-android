@@ -98,14 +98,6 @@ object ImageViewerDialog {
             .takeIf { it >= 0 }
             ?: startIndex.coerceIn(0, pageItems.lastIndex)
 
-        val initialFile = File(pageItems[initialFilteredIndex].imagePath!!)
-        val initialBitmap = decodeSampledBitmap(initialFile, MAX_DIMENSION_PX)
-            ?: decodeSampledBitmap(initialFile, FALLBACK_DIMENSION_PX)
-        if (initialBitmap == null) {
-            Toast.makeText(context, "Could not load screenshot", Toast.LENGTH_SHORT).show()
-            return
-        }
-
         val repository = DoubtRepository.getInstance(context)
         var currentIndex = initialFilteredIndex
         var currentItem = repository.getDoubtById(pageItems[currentIndex].id) ?: pageItems[currentIndex]
@@ -143,7 +135,6 @@ object ImageViewerDialog {
                 .filter { it == path || it.startsWith(prefix) }
                 .forEach { bitmapCache.remove(it) }
         }
-        bitmapCache.put(cacheKeyForFile(initialFile), initialBitmap)
 
         val binding = DialogImageViewerBinding.inflate(LayoutInflater.from(context))
         val dialog = Dialog(context, android.R.style.Theme_Translucent_NoTitleBar)
@@ -1164,11 +1155,44 @@ object ImageViewerDialog {
             binding.actionViewerEditCrop.alpha = 0.5f
             try {
                 imageExecutor.execute {
-                    val writablePath = repository.getWritableImagePath(itemId)
-                    val writableFile = writablePath?.let { File(it) }
-                    val rotated = if (writableFile != null && writableFile.exists()) {
-                        rotateImageFileClockwise90(writableFile)
+                    val oldFile = File(targetPath)
+                    val oldExt = oldFile.extension.lowercase()
+                    val isShared = repository.isImagePathShared(targetPath)
+                    val needsNewFile = isShared || (oldExt != "jpg" && oldExt != "jpeg")
+                    val destFile = if (needsNewFile) {
+                        val dir = oldFile.parentFile
+                        if (dir != null) {
+                            File(
+                                dir,
+                                "edit_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.jpg"
+                            )
+                        } else {
+                            null
+                        }
                     } else {
+                        oldFile
+                    }
+                    val rotated = if (oldFile.exists() && destFile != null) {
+                        rotateImageFileClockwise90(oldFile, destFile)
+                    } else {
+                        null
+                    }
+                    val committedFile = if (rotated != null && destFile != null && needsNewFile) {
+                        if (repository.replaceImagePathIfMatches(itemId, targetPath, destFile.absolutePath)) {
+                            if (!isShared && oldFile.absolutePath != destFile.absolutePath && oldFile.exists()) {
+                                runCatching { oldFile.delete() }
+                            }
+                            destFile
+                        } else {
+                            runCatching { destFile.delete() }
+                            null
+                        }
+                    } else if (rotated != null && destFile != null) {
+                        destFile
+                    } else {
+                        if (needsNewFile && destFile != null && destFile.exists()) {
+                            runCatching { destFile.delete() }
+                        }
                         null
                     }
                     mainHandler.post {
@@ -1182,8 +1206,8 @@ object ImageViewerDialog {
                         binding.actionViewerRotate.alpha = if (isDockExpanded) 1f else 0f
                         binding.actionViewerEditCrop.isEnabled = isDockExpanded
                         binding.actionViewerEditCrop.alpha = if (isDockExpanded) 1f else 0f
-                        if (rotated != null && writableFile != null) {
-                            val newPath = writableFile.absolutePath
+                        if (rotated != null && committedFile != null) {
+                            val newPath = committedFile.absolutePath
                             val updatedItem = pageItems[targetIndex].copy(imagePath = newPath, ocrText = "")
                             pageItems[targetIndex] = updatedItem
                             if (currentIndex == targetIndex) {
@@ -1191,12 +1215,14 @@ object ImageViewerDialog {
                             }
                             repository.updateOcrText(updatedItem.id, "")
                             OcrHelper.scanItemAsync(context, updatedItem.id, newPath)
+                            evictCacheForPath(targetPath)
                             evictCacheForPath(newPath)
-                            val newKey = cacheKeyForFile(writableFile)
+                            val newKey = cacheKeyForFile(committedFile)
                             bitmapCache.put(newKey, rotated)
                             pagerAdapter.notifyItemChanged(targetIndex)
                             onImageRotated?.invoke(newPath)
                         } else {
+                            if (rotated != null && !rotated.isRecycled) rotated.recycle()
                             Toast.makeText(context, "Could not rotate screenshot", Toast.LENGTH_SHORT).show()
                         }
                     }
@@ -1278,11 +1304,44 @@ object ImageViewerDialog {
             binding.btnViewerCropCancel.isEnabled = false
             try {
                 imageExecutor.execute {
-                    val writablePath = repository.getWritableImagePath(itemId)
-                    val writableFile = writablePath?.let { File(it) }
-                    val cropped = if (writableFile != null && writableFile.exists()) {
-                        cropImageFileNormalized(writableFile, normRect)
+                    val oldFile = File(targetPath)
+                    val oldExt = oldFile.extension.lowercase()
+                    val isShared = repository.isImagePathShared(targetPath)
+                    val needsNewFile = isShared || (oldExt != "jpg" && oldExt != "jpeg")
+                    val destFile = if (needsNewFile) {
+                        val dir = oldFile.parentFile
+                        if (dir != null) {
+                            File(
+                                dir,
+                                "edit_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.jpg"
+                            )
+                        } else {
+                            null
+                        }
                     } else {
+                        oldFile
+                    }
+                    val cropped = if (oldFile.exists() && destFile != null) {
+                        cropImageFileNormalized(oldFile, destFile, normRect)
+                    } else {
+                        null
+                    }
+                    val committedFile = if (cropped != null && destFile != null && needsNewFile) {
+                        if (repository.replaceImagePathIfMatches(itemId, targetPath, destFile.absolutePath)) {
+                            if (!isShared && oldFile.absolutePath != destFile.absolutePath && oldFile.exists()) {
+                                runCatching { oldFile.delete() }
+                            }
+                            destFile
+                        } else {
+                            runCatching { destFile.delete() }
+                            null
+                        }
+                    } else if (cropped != null && destFile != null) {
+                        destFile
+                    } else {
+                        if (needsNewFile && destFile != null && destFile.exists()) {
+                            runCatching { destFile.delete() }
+                        }
                         null
                     }
                     mainHandler.post {
@@ -1294,8 +1353,8 @@ object ImageViewerDialog {
                         }
                         binding.btnViewerCropSave.isEnabled = true
                         binding.btnViewerCropCancel.isEnabled = true
-                        if (cropped != null && writableFile != null) {
-                            val newPath = writableFile.absolutePath
+                        if (cropped != null && committedFile != null) {
+                            val newPath = committedFile.absolutePath
                             val updatedItem = pageItems[targetIndex].copy(imagePath = newPath, ocrText = "")
                             pageItems[targetIndex] = updatedItem
                             if (currentIndex == targetIndex) {
@@ -1303,14 +1362,16 @@ object ImageViewerDialog {
                             }
                             repository.updateOcrText(updatedItem.id, "")
                             OcrHelper.scanItemAsync(context, updatedItem.id, newPath)
+                            evictCacheForPath(targetPath)
                             evictCacheForPath(newPath)
-                            val newKey = cacheKeyForFile(writableFile)
+                            val newKey = cacheKeyForFile(committedFile)
                             bitmapCache.put(newKey, cropped)
                             setCropMode(false)
                             pagerAdapter.notifyItemChanged(targetIndex)
                             onImageRotated?.invoke(newPath)
                             Toast.makeText(context, "Screenshot cropped", Toast.LENGTH_SHORT).show()
                         } else {
+                            if (cropped != null && !cropped.isRecycled) cropped.recycle()
                             Toast.makeText(context, "Could not crop screenshot", Toast.LENGTH_SHORT).show()
                         }
                     }
@@ -1450,14 +1511,14 @@ object ImageViewerDialog {
         var boundKey: String? = null
     }
 
-    private fun cropImageFileNormalized(file: File, normRect: RectF): Bitmap? {
-        val parent = file.parentFile ?: return null
-        val tmpFile = File(parent, "${file.name}.tmp")
+    private fun cropImageFileNormalized(srcFile: File, destFile: File, normRect: RectF): Bitmap? {
+        val parent = destFile.parentFile ?: return null
+        val tmpFile = File(parent, "${destFile.name}.tmp")
         var source: Bitmap? = null
         var cropped: Bitmap? = null
         return try {
-            source = decodeSampledBitmap(file, MAX_DIMENSION_PX)
-                ?: decodeSampledBitmap(file, FALLBACK_DIMENSION_PX)
+            source = decodeSampledBitmap(srcFile, MAX_DIMENSION_PX)
+                ?: decodeSampledBitmap(srcFile, FALLBACK_DIMENSION_PX)
                 ?: return null
             val left = (normRect.left * source.width).toInt().coerceIn(0, source.width - 1)
             val top = (normRect.top * source.height).toInt().coerceIn(0, source.height - 1)
@@ -1475,8 +1536,8 @@ object ImageViewerDialog {
                     throw IllegalStateException("JPEG compress failed")
                 }
             }
-            if (!tmpFile.renameTo(file)) {
-                tmpFile.copyTo(file, overwrite = true)
+            if (!tmpFile.renameTo(destFile)) {
+                tmpFile.copyTo(destFile, overwrite = true)
                 tmpFile.delete()
             }
             cropped
@@ -1493,14 +1554,14 @@ object ImageViewerDialog {
         }
     }
 
-    private fun rotateImageFileClockwise90(file: File): Bitmap? {
-        val parent = file.parentFile ?: return null
-        val tmpFile = File(parent, "${file.name}.tmp")
+    private fun rotateImageFileClockwise90(srcFile: File, destFile: File): Bitmap? {
+        val parent = destFile.parentFile ?: return null
+        val tmpFile = File(parent, "${destFile.name}.tmp")
         var source: Bitmap? = null
         var rotated: Bitmap? = null
         return try {
-            source = decodeSampledBitmap(file, MAX_DIMENSION_PX)
-                ?: decodeSampledBitmap(file, FALLBACK_DIMENSION_PX)
+            source = decodeSampledBitmap(srcFile, MAX_DIMENSION_PX)
+                ?: decodeSampledBitmap(srcFile, FALLBACK_DIMENSION_PX)
                 ?: return null
             val matrix = Matrix().apply { postRotate(90f) }
             rotated = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
@@ -1513,8 +1574,8 @@ object ImageViewerDialog {
                     throw IllegalStateException("JPEG compress failed")
                 }
             }
-            if (!tmpFile.renameTo(file)) {
-                tmpFile.copyTo(file, overwrite = true)
+            if (!tmpFile.renameTo(destFile)) {
+                tmpFile.copyTo(destFile, overwrite = true)
                 tmpFile.delete()
             }
             rotated
@@ -1531,31 +1592,13 @@ object ImageViewerDialog {
         }
     }
 
-    private fun decodeSampledBitmap(file: File, maxDim: Int): Bitmap? {
-        return try {
-            val boundsOpts = BitmapFactory.Options().apply {
-                inJustDecodeBounds = true
-            }
-            BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
-            if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
-            var sampleSize = 1
-            while (
-                boundsOpts.outWidth / sampleSize > maxDim ||
-                boundsOpts.outHeight / sampleSize > maxDim
-            ) {
-                sampleSize *= 2
-            }
-            val decodeOpts = BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
-        } catch (_: OutOfMemoryError) {
-            null
-        } catch (_: Exception) {
-            null
-        }
-    }
+    private fun decodeSampledBitmap(file: File, maxDim: Int): Bitmap? =
+        ImageDecodeHelper.decodeSampledBitmap(
+            file = file,
+            maxWidthPx = maxDim,
+            maxHeightPx = maxDim,
+            preferredConfig = Bitmap.Config.ARGB_8888
+        )
 
     private const val MAX_DIMENSION_PX = 2048
     private const val FALLBACK_DIMENSION_PX = 1280

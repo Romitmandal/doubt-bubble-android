@@ -120,8 +120,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var vaultConcatAdapter: ConcatAdapter
     private lateinit var vaultItemsSwipeHelper: ItemTouchHelper
     private val dialogThumbExecutor: ExecutorService = Executors.newSingleThreadExecutor()
-    private val imageImportExecutor: ExecutorService = Executors.newSingleThreadExecutor()
-    private val backupExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val imageImportExecutor: ExecutorService = com.romit.doubtbubble.data.AppExecutors.imageImportExecutor
+    private val backupExecutor: ExecutorService = com.romit.doubtbubble.data.AppExecutors.backupExecutor
     private val uiHandler = Handler(Looper.getMainLooper())
     private val speedDialTasks = mutableListOf<Runnable>()
     private var paceTickRunnable: Runnable? = null
@@ -326,12 +326,18 @@ class MainActivity : AppCompatActivity() {
         AppThemeManager.applyWindowChrome(this, activePalette)
 
         val autoDeleteDays = sessionPrefs.autoDeleteMode.days
-        if (autoDeleteDays > 0) {
-            repository.purgeOldDoubts(autoDeleteDays)
-        }
         val trashAutoDeleteDays = sessionPrefs.trashAutoDeleteMode.days
-        if (trashAutoDeleteDays > 0) {
-            repository.purgeExpiredTrashed(trashAutoDeleteDays)
+        if (autoDeleteDays > 0 || trashAutoDeleteDays > 0) {
+            runCatching {
+                com.romit.doubtbubble.data.AppExecutors.ioExecutor.execute {
+                    if (autoDeleteDays > 0) {
+                        repository.purgeOldDoubts(autoDeleteDays)
+                    }
+                    if (trashAutoDeleteDays > 0) {
+                        repository.purgeExpiredTrashed(trashAutoDeleteDays)
+                    }
+                }
+            }
         }
 
         if (savedInstanceState != null) {
@@ -2450,8 +2456,6 @@ class MainActivity : AppCompatActivity() {
         searchRevealAnimator = null
         pacePulseAnimator?.cancel()
         dialogThumbExecutor.shutdownNow()
-        imageImportExecutor.shutdownNow()
-        backupExecutor.shutdownNow()
         recentAdapter.shutdown()
         vaultItemsAdapter.shutdown()
         super.onDestroy()
@@ -4795,26 +4799,13 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
-    private fun decodePeekBitmap(path: String): Bitmap? {
-        return try {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(path, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            var sample = 1
-            while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > 960) {
-                sample *= 2
-            }
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.RGB_565
-            }
-            BitmapFactory.decodeFile(path, opts)
-        } catch (_: OutOfMemoryError) {
-            null
-        } catch (_: Exception) {
-            null
-        }
-    }
+    private fun decodePeekBitmap(path: String): Bitmap? =
+        ImageDecodeHelper.decodeSampledBitmap(
+            file = File(path),
+            maxWidthPx = 960,
+            maxHeightPx = 960,
+            preferredConfig = Bitmap.Config.RGB_565
+        )
 
     private fun clearPeekBitmap() {
         binding.ivPeekImage.tag = null

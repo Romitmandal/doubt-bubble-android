@@ -29,6 +29,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.romit.doubtbubble.R
+import com.romit.doubtbubble.data.AppExecutors
 import com.romit.doubtbubble.data.BackupArchiveManager
 import com.romit.doubtbubble.data.DoubtRepository
 import com.romit.doubtbubble.data.McpBridgePrefs
@@ -41,7 +42,6 @@ import com.romit.doubtbubble.service.OcrHelper
 import java.time.LocalDate
 import java.util.Locale
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 
 class SettingsActivity : AppCompatActivity() {
@@ -50,7 +50,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var sessionPrefs: SessionPrefs
     private lateinit var repository: DoubtRepository
     private lateinit var vaultRepo: VaultRepository
-    private val backupExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val backupExecutor: ExecutorService = AppExecutors.backupExecutor
     private var suppressMcpSwitchCallback = false
     private var pendingStartMcpAfterNotif = false
     private lateinit var activePalette: AppThemeManager.Palette
@@ -138,7 +138,6 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        backupExecutor.shutdownNow()
     }
 
     private fun applyThemePaletteToScreen() {
@@ -420,14 +419,21 @@ class SettingsActivity : AppCompatActivity() {
             sessionPrefs.autoDeleteMode = mode
             updateAutoDelete(mode)
             if (mode.days > 0 && previous != mode) {
-                val removed = repository.purgeOldDoubts(mode.days)
-                if (removed > 0) {
-                    Toast.makeText(
-                        this,
-                        "Cleaned up $removed old doubt(s) (Vault kept safe)",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    updateStorageStatsUi()
+                runCatching {
+                    AppExecutors.ioExecutor.execute {
+                        val removed = repository.purgeOldDoubts(mode.days)
+                        if (removed > 0) {
+                            runOnUiThread {
+                                if (isFinishing || isDestroyed) return@runOnUiThread
+                                Toast.makeText(
+                                    this,
+                                    "Cleaned up $removed old doubt(s) (Vault kept safe)",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                updateStorageStatsUi()
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -572,22 +578,29 @@ class SettingsActivity : AppCompatActivity() {
             binding.btnSettingsScanOcr.text = "Scanning"
             return
         }
-        val missingCount = repository.getItemsMissingOcr().size
-        val hasMissing = missingCount > 0
-        val shotWord = if (missingCount == 1) "screenshot" else "screenshots"
-        binding.tvSettingsOcrStats.text = if (hasMissing) {
-            "$missingCount $shotWord pending offline OCR"
-        } else {
-            "All screenshots scanned • searchable via AI"
+        runCatching {
+            AppExecutors.ioExecutor.execute {
+                val missingCount = repository.getItemsMissingOcr().size
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || OcrHelper.isBackfillActive()) return@runOnUiThread
+                    val hasMissing = missingCount > 0
+                    val shotWord = if (missingCount == 1) "screenshot" else "screenshots"
+                    binding.tvSettingsOcrStats.text = if (hasMissing) {
+                        "$missingCount $shotWord pending offline OCR"
+                    } else {
+                        "All screenshots scanned • searchable via AI"
+                    }
+                    binding.btnSettingsScanOcr.isEnabled = hasMissing
+                    binding.btnSettingsScanOcr.alpha = if (hasMissing) 1f else 0.45f
+                    binding.btnSettingsScanOcr.text = if (hasMissing) "Scan" else "Done"
+                    val p = activePalette
+                    val btnTextColor = if (hasMissing) p.onPrimaryContainer else p.textSecondary
+                    val btnBgColor = ColorStateList.valueOf(if (hasMissing) p.primaryContainer else p.surfaceHigh)
+                    binding.btnSettingsScanOcr.setTextColor(btnTextColor)
+                    binding.btnSettingsScanOcr.backgroundTintList = btnBgColor
+                }
+            }
         }
-        binding.btnSettingsScanOcr.isEnabled = hasMissing
-        binding.btnSettingsScanOcr.alpha = if (hasMissing) 1f else 0.45f
-        binding.btnSettingsScanOcr.text = if (hasMissing) "Scan" else "Done"
-        val p = activePalette
-        val btnTextColor = if (hasMissing) p.onPrimaryContainer else p.textSecondary
-        val btnBgColor = ColorStateList.valueOf(if (hasMissing) p.primaryContainer else p.surfaceHigh)
-        binding.btnSettingsScanOcr.setTextColor(btnTextColor)
-        binding.btnSettingsScanOcr.backgroundTintList = btnBgColor
     }
 
     private fun bindMcpBridgeSection() {
@@ -728,7 +741,20 @@ class SettingsActivity : AppCompatActivity() {
         binding.tvAppVersionInfo.text = resolveVersionLabel()
     }
 
-    private fun updateStorageStatsUi(stats: DoubtRepository.StorageStats = repository.getStorageStats()) {
+    private fun updateStorageStatsUi(stats: DoubtRepository.StorageStats? = null) {
+        if (stats == null) {
+            runCatching {
+                AppExecutors.ioExecutor.execute {
+                    val fetched = repository.getStorageStats()
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            updateStorageStatsUi(fetched)
+                        }
+                    }
+                }
+            }
+            return
+        }
         val shotWord = if (stats.screenshotCount == 1) "screenshot" else "screenshots"
         val summary = buildString {
             append("${stats.screenshotCount} $shotWord • ${formatBytes(stats.totalBytes)}")

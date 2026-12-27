@@ -2923,6 +2923,42 @@ class DoubtRepository private constructor(context: Context) {
         )
     }
 
+    fun isImagePathShared(path: String): Boolean {
+        val clean = path.takeIf { it.isNotBlank() } ?: return false
+        val targetCanonical = runCatching { File(clean).canonicalPath }.getOrNull() ?: return false
+        return synchronized(lock) {
+            doubts.count { item ->
+                val p = item.imagePath?.takeIf(String::isNotBlank) ?: return@count false
+                val c = runCatching { File(p).canonicalPath }.getOrNull() ?: return@count false
+                c == targetCanonical
+            } > 1
+        }
+    }
+
+    fun replaceImagePathIfMatches(
+        itemId: String,
+        expectedOldPath: String,
+        newPath: String
+    ): Boolean {
+        val updated = synchronized(lock) {
+            if (loadFailedOnExistingData) return false
+            val idx = doubts.indexOfFirst { it.id == itemId }
+            if (idx < 0) return false
+            val current = doubts[idx]
+            if (current.imagePath != expectedOldPath) return false
+            doubts[idx] = current.copy(imagePath = newPath)
+            if (!saveToDiskLocked()) {
+                doubts[idx] = current
+                return false
+            }
+            true
+        }
+        if (updated) {
+            notifyListeners()
+        }
+        return updated
+    }
+
     /**
      * Copy-on-write helper for screenshot edits (rotate/crop).
      * Returns the item's existing imagePath when only 1 item (active or trashed) references the file;
