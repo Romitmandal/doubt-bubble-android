@@ -196,6 +196,7 @@
                                         android:id="@+id/tvThemeMidnightSub"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
+                                        android:ellipsize="end"
                                         android:maxLines="1"
                                         android:text="Default Dark"
                                         android:textSize="10.5sp" />
@@ -249,6 +250,7 @@
                                         android:id="@+id/tvThemeObsidianSub"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
+                                        android:ellipsize="end"
                                         android:maxLines="1"
                                         android:text="True AMOLED"
                                         android:textSize="10.5sp" />
@@ -309,6 +311,7 @@
                                         android:id="@+id/tvThemeWarmDarkSub"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
+                                        android:ellipsize="end"
                                         android:maxLines="1"
                                         android:text="Night Reading"
                                         android:textSize="10.5sp" />
@@ -362,6 +365,7 @@
                                         android:id="@+id/tvThemePaperLightSub"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
+                                        android:ellipsize="end"
                                         android:maxLines="1"
                                         android:text="Warm Paper"
                                         android:textSize="10.5sp" />

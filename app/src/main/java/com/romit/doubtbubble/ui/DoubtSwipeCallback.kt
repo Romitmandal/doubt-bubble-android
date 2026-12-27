@@ -118,7 +118,11 @@ class DoubtSwipeCallback(
         itemView.isClickable = true
         val pos = viewHolder?.bindingAdapterPosition ?: RecyclerView.NO_POSITION
         val row = if (pos != RecyclerView.NO_POSITION) getRowAt(pos) as? DoubtAdapter.Row.DoubtRow else null
-        itemView.alpha = if (row?.doubt?.isEffectivelySolved == true) 0.78f else 1.0f
+        itemView.alpha = when {
+            row?.doubt?.isEffectivelySolved == true && row.isSelected -> 0.94f
+            row?.doubt?.isEffectivelySolved == true -> 0.78f
+            else -> 1.0f
+        }
     }
 
     override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) {

@@ -833,15 +833,17 @@ class ReviseActivity : AppCompatActivity() {
         header.addView(
             ImageButton(this).apply {
                 layoutParams = LinearLayout.LayoutParams(
-                    (40f * density).toInt(),
-                    (40f * density).toInt()
+                    (48f * density).toInt(),
+                    (48f * density).toInt()
                 )
-                background = null
+                val outValue = android.util.TypedValue()
+                theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, outValue, true)
+                setBackgroundResource(outValue.resourceId)
                 setPadding(
-                    (10f * density).toInt(),
-                    (10f * density).toInt(),
-                    (10f * density).toInt(),
-                    (10f * density).toInt()
+                    (12f * density).toInt(),
+                    (12f * density).toInt(),
+                    (12f * density).toInt(),
+                    (12f * density).toInt()
                 )
                 setImageResource(R.drawable.ic_close)
                 imageTintList = ColorStateList.valueOf(p.textSecondary)
@@ -1011,17 +1013,21 @@ class ReviseActivity : AppCompatActivity() {
             return
         }
         val stuckItem = deckItems.removeAt(targetIdx)
+        val insertAt: Int
         val nextIndex: Int
         if (targetIdx >= deckItems.size) {
+            insertAt = deckItems.size
             deckItems.add(stuckItem)
             nextIndex = 0
         } else {
-            val insertAt = (targetIdx + 2).coerceAtMost(deckItems.size)
+            insertAt = (targetIdx + 2).coerceAtMost(deckItems.size)
             deckItems.add(insertAt, stuckItem)
             nextIndex = targetIdx
         }
         currentIndex = nextIndex
-        pagerAdapter.notifyDataSetChanged()
+        if (insertAt != targetIdx) {
+            pagerAdapter.notifyItemMoved(targetIdx, insertAt)
+        }
         binding.rvRevisePager.scrollToPosition(currentIndex)
         binding.rvRevisePager.post {
             if (!isFinishing && !isDestroyed && deckItems.isNotEmpty()) {

@@ -50,10 +50,13 @@ object DoubtShareHelper {
     fun shareMixedItems(context: Context, items: List<DoubtItem>, subjectTitle: String) {
         val validImagePairs = mutableListOf<Triple<DoubtItem, File, Uri>>()
         val textOnlyItems = mutableListOf<DoubtItem>()
+        var missingImageCount = 0
 
         for (item in items) {
+            val hasImagePath = !item.imagePath.isNullOrBlank()
             val file = resolveShareableFile(item.imagePath)
             if (file == null) {
+                if (hasImagePath) missingImageCount++
                 textOnlyItems.add(item)
                 continue
             }
@@ -65,14 +68,32 @@ object DoubtShareHelper {
             if (uri != null) {
                 validImagePairs.add(Triple(item, file, uri))
             } else {
+                missingImageCount++
                 textOnlyItems.add(item)
             }
+        }
+
+        if (missingImageCount > 0 && validImagePairs.isNotEmpty()) {
+            val msg = if (missingImageCount == 1) {
+                "1 missing image skipped — included as text"
+            } else {
+                "$missingImageCount missing images skipped — included as text"
+            }
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }
 
         if (validImagePairs.isEmpty()) {
             if (items.any { !it.imagePath.isNullOrBlank() } && items.all { it.content.isBlank() && it.solutionText.isBlank() && it.questionLabel.isNullOrBlank() }) {
                 Toast.makeText(context, "No shareable images found", Toast.LENGTH_SHORT).show()
                 return
+            }
+            if (missingImageCount > 0) {
+                val msg = if (missingImageCount == 1) {
+                    "Image file missing — sharing text only"
+                } else {
+                    "$missingImageCount image files missing — sharing text only"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             }
             val body = items.mapIndexed { idx, item ->
                 val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title

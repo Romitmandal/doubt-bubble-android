@@ -302,7 +302,7 @@ class QuickTagLadderOverlay(
 
     fun show() {
         val current = getCurrentItem() ?: return
-        dismiss(animate = false)
+        dismiss(animate = false, notifyDismissed = false)
 
         val density = context.resources.displayMetrics.density
         val palette = AppThemeManager.palette(context)
@@ -448,7 +448,7 @@ class QuickTagLadderOverlay(
         animateLadder(animatedViews, density, startDelayOffsetMs = 0L)
     }
 
-    fun dismiss(animate: Boolean = true) {
+    fun dismiss(animate: Boolean = true, notifyDismissed: Boolean = true) {
         if (!animate) {
             try {
                 customTagDialog?.dismiss()
@@ -464,7 +464,7 @@ class QuickTagLadderOverlay(
             isExpanded = false
             view.animate().cancel()
             rootContainer.removeView(view)
-            onDismissed?.invoke()
+            if (notifyDismissed) onDismissed?.invoke()
             return
         }
         isDismissing = true
@@ -480,7 +480,7 @@ class QuickTagLadderOverlay(
                 isDismissing = false
                 isExpanded = false
                 rootContainer.removeView(view)
-                onDismissed?.invoke()
+                if (notifyDismissed) onDismissed?.invoke()
             }
             .start()
     }

@@ -61,6 +61,7 @@ class CropOverlayView @JvmOverloads constructor(
     private val imageBounds = RectF()
     private val cropRect = RectF()
     private var activeHandle = Handle.NONE
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private var lastX = 0f
     private var lastY = 0f
 
@@ -151,16 +152,25 @@ class CropOverlayView @JvmOverloads constructor(
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 activeHandle = hitTestHandle(event.x, event.y)
-                lastX = event.x
-                lastY = event.y
-                return activeHandle != Handle.NONE
+                if (activeHandle != Handle.NONE) {
+                    activePointerId = event.getPointerId(0)
+                    lastX = event.x
+                    lastY = event.y
+                    return true
+                }
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                return false
             }
             MotionEvent.ACTION_MOVE -> {
-                if (activeHandle == Handle.NONE) return false
-                val dx = event.x - lastX
-                val dy = event.y - lastY
-                lastX = event.x
-                lastY = event.y
+                if (activeHandle == Handle.NONE || activePointerId == MotionEvent.INVALID_POINTER_ID) return false
+                val pointerIndex = event.findPointerIndex(activePointerId)
+                if (pointerIndex < 0) return true
+                val currX = event.getX(pointerIndex)
+                val currY = event.getY(pointerIndex)
+                val dx = currX - lastX
+                val dy = currY - lastY
+                lastX = currX
+                lastY = currY
 
                 val minW = minOf(minCropPx, imageBounds.width())
                 val minH = minOf(minCropPx, imageBounds.height())
@@ -192,9 +202,26 @@ class CropOverlayView @JvmOverloads constructor(
                 invalidate()
                 return true
             }
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (activeHandle == Handle.NONE) return false
+                val actionIndex = event.actionIndex
+                if (event.getPointerId(actionIndex) == activePointerId) {
+                    val newIndex = if (actionIndex == 0) 1 else 0
+                    if (newIndex < event.pointerCount) {
+                        activePointerId = event.getPointerId(newIndex)
+                        lastX = event.getX(newIndex)
+                        lastY = event.getY(newIndex)
+                    } else {
+                        activePointerId = MotionEvent.INVALID_POINTER_ID
+                        activeHandle = Handle.NONE
+                    }
+                }
+                return true
+            }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 val handled = activeHandle != Handle.NONE
                 activeHandle = Handle.NONE
+                activePointerId = MotionEvent.INVALID_POINTER_ID
                 if (event.actionMasked == MotionEvent.ACTION_UP && handled) {
                     performClick()
                 }
