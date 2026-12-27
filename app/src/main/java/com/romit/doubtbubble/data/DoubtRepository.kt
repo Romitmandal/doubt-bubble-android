@@ -82,6 +82,13 @@ class DoubtRepository private constructor(context: Context) {
         val cappedCount: Int
     )
 
+    data class TagBatchResult(
+        val success: Boolean,
+        val affectedCount: Int,
+        val affectedIds: Set<String> = emptySet(),
+        val error: String? = null
+    )
+
     data class VaultSnapshot(
         val vaultSubjectId: String?,
         val vaultChapterId: String?,
@@ -1325,6 +1332,146 @@ class DoubtRepository private constructor(context: Context) {
             result.addAll(customTags)
             return result
         }
+    }
+
+    fun countDoubtsWithTag(tag: String, includeTrashed: Boolean = false): Int {
+        val key = DoubtItem.normalizeTag(tag.trim().trimStart('#').trim()).lowercase(Locale.ROOT)
+        if (key.isEmpty()) return 0
+        synchronized(lock) {
+            return doubts.count { item ->
+                (includeTrashed || !item.trashed) &&
+                    item.tags.any { it.lowercase(Locale.ROOT) == key }
+            }
+        }
+    }
+
+    fun renameTagAcrossAllDoubts(oldTag: String, newTag: String): TagBatchResult {
+        val cleanOld = DoubtItem.normalizeTag(oldTag.trim().trimStart('#').trim())
+        val cleanNew = DoubtItem.normalizeTag(newTag.trim().trimStart('#').trim())
+        if (cleanOld.isEmpty() || cleanNew.isEmpty()) {
+            return TagBatchResult(success = false, affectedCount = 0, error = "Enter a valid tag name")
+        }
+        if (cleanOld.equals(DoubtItem.TAG_COPY, ignoreCase = true) ||
+            cleanNew.equals(DoubtItem.TAG_COPY, ignoreCase = true)
+        ) {
+            return TagBatchResult(
+                success = false,
+                affectedCount = 0,
+                error = "\"${DoubtItem.TAG_COPY}\" is a reserved system tag"
+            )
+        }
+        if (cleanOld == cleanNew) {
+            return TagBatchResult(success = true, affectedCount = 0)
+        }
+        val oldKey = cleanOld.lowercase(Locale.ROOT)
+        val affectedIds = mutableSetOf<String>()
+        synchronized(lock) {
+            if (loadFailedOnExistingData) {
+                lastWriteError = lastLoadError ?: "Storage is read-only"
+                return TagBatchResult(success = false, affectedCount = 0, error = lastWriteError)
+            }
+            val prevSnapshot = doubts.toList()
+            for (i in doubts.indices) {
+                val cur = doubts[i]
+                if (cur.tags.none { it.lowercase(Locale.ROOT) == oldKey }) continue
+                val replaced = cur.tags.map { existing ->
+                    if (existing.lowercase(Locale.ROOT) == oldKey) cleanNew else existing
+                }
+                val nextTags = DoubtItem.normalizeTags(replaced)
+                if (nextTags != cur.tags) {
+                    doubts[i] = cur.copy(tags = nextTags)
+                    affectedIds.add(cur.id)
+                }
+            }
+            if (affectedIds.isNotEmpty() && !saveToDiskLocked()) {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+                return TagBatchResult(
+                    success = false,
+                    affectedCount = 0,
+                    error = lastWriteError ?: "Could not rename tag"
+                )
+            }
+        }
+        if (affectedIds.isNotEmpty()) notifyListeners()
+        return TagBatchResult(success = true, affectedCount = affectedIds.size, affectedIds = affectedIds)
+    }
+
+    fun deleteTagAcrossAllDoubts(tag: String): TagBatchResult {
+        val clean = DoubtItem.normalizeTag(tag.trim().trimStart('#').trim())
+        if (clean.isEmpty() || clean.equals(DoubtItem.TAG_COPY, ignoreCase = true)) {
+            return TagBatchResult(success = false, affectedCount = 0, error = "Cannot delete this tag")
+        }
+        val targetKey = clean.lowercase(Locale.ROOT)
+        val affectedIds = mutableSetOf<String>()
+        synchronized(lock) {
+            if (loadFailedOnExistingData) {
+                lastWriteError = lastLoadError ?: "Storage is read-only"
+                return TagBatchResult(success = false, affectedCount = 0, error = lastWriteError)
+            }
+            val prevSnapshot = doubts.toList()
+            for (i in doubts.indices) {
+                val cur = doubts[i]
+                val nextTags = cur.tags.filterNot { it.lowercase(Locale.ROOT) == targetKey }
+                if (nextTags.size != cur.tags.size) {
+                    doubts[i] = cur.copy(tags = nextTags)
+                    affectedIds.add(cur.id)
+                }
+            }
+            if (affectedIds.isNotEmpty() && !saveToDiskLocked()) {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+                return TagBatchResult(
+                    success = false,
+                    affectedCount = 0,
+                    error = lastWriteError ?: "Could not delete tag"
+                )
+            }
+        }
+        if (affectedIds.isNotEmpty()) notifyListeners()
+        return TagBatchResult(success = true, affectedCount = affectedIds.size, affectedIds = affectedIds)
+    }
+
+    fun restoreTagAcrossDoubts(tag: String, doubtIds: Set<String>): TagBatchResult {
+        val clean = DoubtItem.normalizeTag(tag.trim().trimStart('#').trim())
+        if (clean.isEmpty() || clean.equals(DoubtItem.TAG_COPY, ignoreCase = true)) {
+            return TagBatchResult(success = false, affectedCount = 0, error = "Cannot restore this tag")
+        }
+        if (doubtIds.isEmpty()) {
+            return TagBatchResult(success = true, affectedCount = 0)
+        }
+        val targetKey = clean.lowercase(Locale.ROOT)
+        val affectedIds = mutableSetOf<String>()
+        synchronized(lock) {
+            if (loadFailedOnExistingData) {
+                lastWriteError = lastLoadError ?: "Storage is read-only"
+                return TagBatchResult(success = false, affectedCount = 0, error = lastWriteError)
+            }
+            val prevSnapshot = doubts.toList()
+            for (i in doubts.indices) {
+                val cur = doubts[i]
+                if (!doubtIds.contains(cur.id)) continue
+                if (cur.tags.any { it.lowercase(Locale.ROOT) == targetKey }) continue
+                val nonCopyCount = cur.tags.count { !it.equals(DoubtItem.TAG_COPY, ignoreCase = true) }
+                if (nonCopyCount >= DoubtItem.MAX_TAGS) continue
+                val nextTags = DoubtItem.normalizeTags(cur.tags + clean)
+                if (nextTags != cur.tags) {
+                    doubts[i] = cur.copy(tags = nextTags)
+                    affectedIds.add(cur.id)
+                }
+            }
+            if (affectedIds.isNotEmpty() && !saveToDiskLocked()) {
+                doubts.clear()
+                doubts.addAll(prevSnapshot)
+                return TagBatchResult(
+                    success = false,
+                    affectedCount = 0,
+                    error = lastWriteError ?: "Could not restore tag"
+                )
+            }
+        }
+        if (affectedIds.isNotEmpty()) notifyListeners()
+        return TagBatchResult(success = true, affectedCount = affectedIds.size, affectedIds = affectedIds)
     }
 
     fun getDoubtsForVaultSubject(
