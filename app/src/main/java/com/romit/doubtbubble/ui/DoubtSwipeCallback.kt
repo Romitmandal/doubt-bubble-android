@@ -14,13 +14,14 @@ import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.RecyclerView
 import com.romit.doubtbubble.R
+import com.romit.doubtbubble.data.SessionPrefs
 import com.romit.doubtbubble.model.DoubtItem
 import java.util.WeakHashMap
 import kotlin.math.abs
 
 /**
  * Horizontal swipe callback restricted strictly to DoubtRow cards:
- * - Swipe RIGHT -> Toggle Solved (green sweep + check icon + haptic tick)
+ * - Swipe RIGHT -> Toggle Solved ("Mark solved" green sweep + check icon, or "Mark unsolved" muted sweep + close icon + haptic tick)
  * - Swipe LEFT  -> Save to Vault / Move (indigo sweep + bookmark icon + haptic tick)
  * Returns smoothly with a spatial spring instead of snapping abruptly to 0.
  */
@@ -40,6 +41,14 @@ class DoubtSwipeCallback(
     private val solveBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.swipe_solve_bg)
     }
+    private val unsolveBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val palette = AppThemeManager.palette(context)
+        color = when {
+            !palette.isDark -> Color.parseColor("#8A4A17")
+            palette.baseTheme == SessionPrefs.BaseTheme.WARM_DARK -> Color.parseColor("#5C4430")
+            else -> Color.parseColor("#475569")
+        }
+    }
     private val vaultBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.swipe_vault_bg)
     }
@@ -50,6 +59,9 @@ class DoubtSwipeCallback(
     }
     private val bgRect = RectF()
     private val checkIcon = ContextCompat.getDrawable(context, R.drawable.ic_check)?.mutate()?.apply {
+        setTint(Color.WHITE)
+    }
+    private val unsolveIcon = ContextCompat.getDrawable(context, R.drawable.ic_close)?.mutate()?.apply {
         setTint(Color.WHITE)
     }
     private val vaultIcon = ContextCompat.getDrawable(context, R.drawable.ic_bookmark)?.mutate()?.apply {
@@ -297,27 +309,31 @@ class DoubtSwipeCallback(
         val cy = itemView.top + (itemView.height - insetBottom) / 2f
 
         if (clampedDx > 1f) {
+            val row = if (pos != RecyclerView.NO_POSITION) getRowAt(pos) as? DoubtAdapter.Row.DoubtRow else null
+            val isSolved = row?.doubt?.isEffectivelySolved == true
+            val bgPaint = if (isSolved) unsolveBgPaint else solveBgPaint
+            val icon = if (isSolved) unsolveIcon else checkIcon
+            val text = if (isSolved) "Mark unsolved" else "Mark solved"
+
             bgRect.set(
                 itemView.left + insetStart,
                 itemView.top.toFloat(),
                 itemView.right - insetEnd,
                 itemView.bottom - insetBottom
             )
-            solveBgPaint.alpha = (progress * 255).toInt()
-            c.drawRoundRect(bgRect, radius, radius, solveBgPaint)
+            bgPaint.alpha = (progress * 255).toInt()
+            c.drawRoundRect(bgRect, radius, radius, bgPaint)
 
-            val iconLeft = (itemView.left + insetStart + dp(18f)).toInt()
+            val iconLeft = (itemView.left + insetStart + dp(14f)).toInt()
             val iconTop = (cy - iconSize / 2f).toInt()
-            checkIcon?.setBounds(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize)
-            checkIcon?.alpha = (progress * 255).toInt()
-            checkIcon?.draw(c)
+            icon?.setBounds(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize)
+            icon?.alpha = (progress * 255).toInt()
+            icon?.draw(c)
 
-            val row = if (pos != RecyclerView.NO_POSITION) getRowAt(pos) as? DoubtAdapter.Row.DoubtRow else null
-            val text = if (row?.doubt?.isEffectivelySolved == true) "Unsolved" else "Solved"
             labelPaint.alpha = (progress * 255).toInt()
             labelPaint.textAlign = Paint.Align.LEFT
             val textY = cy - (labelPaint.descent() + labelPaint.ascent()) / 2f
-            c.drawText(text, iconLeft + iconSize + dp(8f), textY, labelPaint)
+            c.drawText(text, iconLeft + iconSize + dp(6f), textY, labelPaint)
         } else if (clampedDx < -1f) {
             bgRect.set(
                 itemView.left + insetStart,
@@ -404,7 +420,7 @@ class DoubtSwipeCallback(
 
     companion object {
         private const val SWIPE_THRESHOLD = 0.28f
-        private const val MAX_SWIPE_FRACTION = 0.42f
+        private const val MAX_SWIPE_FRACTION = 0.48f
         private const val SWIPE_RESET_TIMEOUT_MS = 240L
     }
 }
