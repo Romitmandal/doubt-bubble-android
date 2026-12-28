@@ -204,10 +204,10 @@ class SettingsActivity : AppCompatActivity() {
 
         // Gently sync primary/secondary/tertiary text, icon tiles, and hairline dividers inside grouped settings cards
         val tileColorsByDrawableTag = mapOf(
-            "amber" to (p.orBg to p.orText),
+            "amber" to ((if (p.isMono) p.goldContainer else p.orBg) to (if (p.isMono) p.goldText else p.orText)),
             "violet" to (p.vaultContainer to p.vaultAccent),
             "teal" to (p.noteBg to p.noteText),
-            "blue" to (p.primaryContainer to p.primary),
+            "blue" to ((if (p.isMono) p.surfaceHigh else p.primaryContainer) to p.primary),
             "danger" to (p.dangerContainer to p.danger),
             "neutral" to (p.surfaceHigh to p.textSecondary)
         )

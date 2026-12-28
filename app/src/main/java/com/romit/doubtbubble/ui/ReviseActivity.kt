@@ -358,6 +358,7 @@ class ReviseActivity : AppCompatActivity() {
                 window.isStatusBarContrastEnforced = false
                 window.isNavigationBarContrastEnforced = false
             }
+            binding.layoutReviseHeader.visibility = View.GONE
             binding.layoutReviseRoot.fitsSystemWindows = false
             WindowCompat.setDecorFitsSystemWindows(window, false)
             controller.systemBarsBehavior =
@@ -617,11 +618,24 @@ class ReviseActivity : AppCompatActivity() {
 
     private fun setupControls() {
         binding.btnReviseDone.setOnClickListener { finish() }
+        binding.btnReviseBack.setOnClickListener { finish() }
+        MotionTokens.attachPressFeedback(binding.btnReviseBack, 0.92f, haptic = true)
         MotionTokens.attachPressFeedback(binding.btnReviseStuck, 0.96f, haptic = true)
         MotionTokens.attachPressFeedback(binding.btnReviseGotIt, 0.96f, haptic = true)
         MotionTokens.attachPressFeedback(binding.btnReviseModeToggle, 0.9f, haptic = true)
         MotionTokens.attachPressFeedback(binding.btnReviseAgain, 0.96f, haptic = true)
         MotionTokens.attachPressFeedback(binding.btnReviseDone, 0.96f, haptic = true)
+
+        binding.pillReviseDoubt.setOnClickListener {
+            MotionTokens.popView(it, 0.93f)
+            updateReviseFlipPills(showSolution = false)
+            showNoteSheet(isSolution = false)
+        }
+        binding.pillReviseSolution.setOnClickListener {
+            MotionTokens.popView(it, 0.93f)
+            updateReviseFlipPills(showSolution = true)
+            showNoteSheet(isSolution = true)
+        }
 
         binding.btnReviseAgain.setOnClickListener {
             val refreshed = initialItems.mapNotNull { repository.getDoubtById(it.id)?.takeUnless { item -> item.trashed } }
@@ -686,11 +700,12 @@ class ReviseActivity : AppCompatActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        val onNavArrow = ev.actionMasked == MotionEvent.ACTION_DOWN && (
+        val onNavOrHeader = ev.actionMasked == MotionEvent.ACTION_DOWN && (
             isPointInView(ev.rawX, ev.rawY, binding.btnRevisePrev) ||
-                isPointInView(ev.rawX, ev.rawY, binding.btnReviseNext)
+                isPointInView(ev.rawX, ev.rawY, binding.btnReviseNext) ||
+                isPointInView(ev.rawX, ev.rawY, binding.layoutReviseHeader)
             )
-        if (onNavArrow) {
+        if (onNavOrHeader) {
             quickTagHold.cancel()
         } else if (!quickTagLadder.isShowing) {
             quickTagHold.onTouchEvent(ev)
@@ -819,14 +834,14 @@ class ReviseActivity : AppCompatActivity() {
         if (info) {
             left.text = "Doubt"
             left.setIconResource(R.drawable.ic_note_text)
-            left.backgroundTintList = ColorStateList.valueOf(p.doubtBg)
-            left.setTextColor(p.doubtText)
-            left.iconTint = ColorStateList.valueOf(p.doubtText)
+            left.backgroundTintList = ColorStateList.valueOf(if (p.isMono) p.surfaceHigh else p.doubtBg)
+            left.setTextColor(if (p.isMono) p.textPrimary else p.doubtText)
+            left.iconTint = ColorStateList.valueOf(if (p.isMono) p.textPrimary else p.doubtText)
         } else {
             left.text = "Still Stuck"
             left.icon = null
-            left.backgroundTintList = ColorStateList.valueOf(p.orBg)
-            left.setTextColor(p.orText)
+            left.backgroundTintList = ColorStateList.valueOf(if (p.isMono) p.surfaceHigh else p.orBg)
+            left.setTextColor(if (p.isMono) p.textPrimary else p.orText)
         }
     }
 
@@ -836,21 +851,25 @@ class ReviseActivity : AppCompatActivity() {
         if (info) {
             right.text = "Solution"
             right.setIconResource(R.drawable.ic_bulb)
-            right.backgroundTintList = ColorStateList.valueOf(p.noteBg)
-            right.setTextColor(p.noteText)
-            right.iconTint = ColorStateList.valueOf(p.noteText)
+            right.backgroundTintList = ColorStateList.valueOf(if (p.isMono) p.primary else p.noteBg)
+            right.setTextColor(if (p.isMono) p.onPrimary else p.noteText)
+            right.iconTint = ColorStateList.valueOf(if (p.isMono) p.goldAccent else p.noteText)
         } else {
-            val onSuccess = AppThemeManager.contrastInkFor(p.success)
+            val bg = if (p.isMono) p.primary else p.success
+            val fg = if (p.isMono) p.onPrimary else AppThemeManager.contrastInkFor(p.success)
+            val iconFg = if (p.isMono) p.goldAccent else fg
             right.text = "Got It!"
             right.setIconResource(R.drawable.ic_check)
-            right.backgroundTintList = ColorStateList.valueOf(p.success)
-            right.setTextColor(onSuccess)
-            right.iconTint = ColorStateList.valueOf(onSuccess)
+            right.backgroundTintList = ColorStateList.valueOf(bg)
+            right.setTextColor(fg)
+            right.iconTint = ColorStateList.valueOf(iconFg)
         }
     }
 
     private fun applyToggleButtonVisual(info: Boolean) {
         val p = activePalette
+        val density = resources.displayMetrics.density
+        val hairlinePx = (1f * density).toInt().coerceAtLeast(1)
         val toggle = binding.btnReviseModeToggle
         if (info) {
             toggle.setImageResource(R.drawable.ic_close)
@@ -859,10 +878,25 @@ class ReviseActivity : AppCompatActivity() {
             toggle.contentDescription = "Return to Still Stuck and Got It"
         } else {
             toggle.setImageResource(R.drawable.ic_info)
-            toggle.background = AppThemeManager.pillDrawable(p.surfaceLow)
-            toggle.imageTintList = ColorStateList.valueOf(p.textSecondary)
+            toggle.background = AppThemeManager.pillDrawable(
+                fillColor = p.card,
+                strokeColor = p.divider,
+                strokeWidthPx = if (p.isMono) hairlinePx else 0
+            )
+            toggle.imageTintList = ColorStateList.valueOf(p.textPrimary)
             toggle.contentDescription = "Toggle Doubt and Solution buttons"
         }
+    }
+
+    private fun updateReviseFlipPills(showSolution: Boolean) {
+        val p = activePalette
+        val density = resources.displayMetrics.density
+        AppThemeManager.applySegmentSelection(
+            p,
+            density,
+            binding.pillReviseDoubt to !showSolution,
+            binding.pillReviseSolution to showSolution
+        )
     }
 
     private fun showNoteSheet(isSolution: Boolean) {
@@ -1031,12 +1065,40 @@ class ReviseActivity : AppCompatActivity() {
         binding.layoutReviseComplete.visibility = View.GONE
         binding.layoutReviseDeck.visibility = View.VISIBLE
         binding.layoutReviseActions.visibility = View.VISIBLE
+        binding.layoutReviseHeader.visibility = if (isLandscape()) View.GONE else View.VISIBLE
     }
 
     private fun updateEdgeArrows() {
         val hasMultiple = deckItems.size > 1
         binding.btnRevisePrev.visibility = if (hasMultiple && currentIndex > 0) View.VISIBLE else View.GONE
         binding.btnReviseNext.visibility = if (hasMultiple && currentIndex < deckItems.lastIndex) View.VISIBLE else View.GONE
+        updateReviseHeaderCounter()
+    }
+
+    private fun updateReviseHeaderCounter() {
+        val total = deckItems.size.coerceAtLeast(1)
+        val idx = (currentIndex + 1).coerceIn(1, total)
+        binding.tvReviseIndexCurrent.text = String.format(java.util.Locale.US, "%02d", idx)
+        binding.tvReviseIndexTotal.text = String.format(java.util.Locale.US, "/ %02d", total)
+        val item = deckItems.getOrNull(currentIndex)
+        val deckTitle = intent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "Revise"
+        binding.tvReviseMetaTitle.text = item?.questionLabel?.takeIf { it.isNotBlank() } ?: deckTitle
+        val metaParts = buildList {
+            if (item != null && item.tags.isNotEmpty()) {
+                add(item.tags.take(2).joinToString(" • ") { "#$it" })
+            } else {
+                add(deckTitle)
+            }
+            if (item != null && item.solutionText.isNotBlank()) {
+                add("Solution ready")
+            }
+        }
+        binding.tvReviseMetaTags.text = metaParts.joinToString("  •  ")
+        binding.vReviseGoldDot.visibility = if (item?.isEffectivelySolved == true || item?.solutionText?.isNotBlank() == true) {
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
     }
 
     private fun refreshDeckMetadata() {
@@ -1088,6 +1150,7 @@ class ReviseActivity : AppCompatActivity() {
             if (current != null && current.imagePath.isNullOrBlank()) {
                 pagerAdapter.notifyItemChanged(currentIndex)
             }
+            updateReviseHeaderCounter()
         }
     }
 
@@ -1180,6 +1243,7 @@ class ReviseActivity : AppCompatActivity() {
         if (::quickTagLadder.isInitialized) quickTagLadder.dismiss(animate = false)
         if (isInfoMode) setInfoMode(false, animate = false)
         activeNoteSheet?.dismiss()
+        binding.layoutReviseHeader.visibility = View.GONE
         binding.layoutReviseDeck.visibility = View.GONE
         binding.layoutReviseActions.visibility = View.GONE
         binding.btnRevisePrev.visibility = View.GONE
@@ -1197,17 +1261,37 @@ class ReviseActivity : AppCompatActivity() {
 
     private fun applyThemePalette() {
         val p = activePalette
-        val accent = activeSubjectTint?.color ?: p.primary
-        val onAccent = activeSubjectTint?.onSolid ?: p.onPrimary
+        val density = resources.displayMetrics.density
+        val hairlinePx = (1f * density).toInt().coerceAtLeast(1)
+        val accent = if (p.isMono) p.primary else activeSubjectTint?.color ?: p.primary
+        val onAccent = if (p.isMono) p.onPrimary else activeSubjectTint?.onSolid ?: p.onPrimary
 
         binding.layoutReviseRoot.setBackgroundColor(p.surface)
+        binding.btnReviseBack.background = AppThemeManager.pillDrawable(
+            fillColor = p.card,
+            strokeColor = p.divider,
+            strokeWidthPx = if (p.isMono) hairlinePx else 0
+        )
+        binding.btnReviseBack.imageTintList = ColorStateList.valueOf(p.textPrimary)
+        binding.tvReviseIndexCurrent.setTextColor(p.textPrimary)
+        binding.tvReviseIndexTotal.setTextColor(p.textTertiary)
+        binding.tvReviseMetaTitle.setTextColor(p.textPrimary)
+        binding.tvReviseMetaTags.setTextColor(p.textTertiary)
+        binding.vReviseGoldDot.backgroundTintList = ColorStateList.valueOf(p.goldAccent)
+        binding.layoutReviseFlipToggle.background = AppThemeManager.pillDrawable(p.surfaceHigh)
+        updateReviseFlipPills(showSolution = false)
+
         binding.btnRevisePrev.imageTintList = ColorStateList.valueOf(p.textPrimary)
         binding.btnReviseNext.imageTintList = ColorStateList.valueOf(p.textPrimary)
 
         applyActionButtonsVisual(isInfoMode)
 
-        binding.bgReviseCompleteBadge.background = AppThemeManager.pillDrawable(p.successContainer)
-        binding.ivReviseCompleteIcon.imageTintList = ColorStateList.valueOf(p.success)
+        binding.bgReviseCompleteBadge.background = AppThemeManager.pillDrawable(
+            if (p.isMono) p.goldContainer else p.successContainer
+        )
+        binding.ivReviseCompleteIcon.imageTintList = ColorStateList.valueOf(
+            if (p.isMono) p.goldText else p.success
+        )
         binding.tvReviseSummaryTitle.setTextColor(p.textPrimary)
         binding.tvReviseSummarySubtitle.setTextColor(p.textSecondary)
         binding.btnReviseAgain.setTextColor(accent)

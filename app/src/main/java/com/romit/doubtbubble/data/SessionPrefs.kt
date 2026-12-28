@@ -36,6 +36,7 @@ class SessionPrefs private constructor(context: Context) {
         val key: String,
         val displayName: String
     ) {
+        MONO("mono", "Monochrome"),
         INDIGO("indigo", "Indigo"),
         EMERALD("emerald", "Emerald"),
         AMBER("amber", "Amber"),
@@ -45,7 +46,7 @@ class SessionPrefs private constructor(context: Context) {
 
         companion object {
             fun fromKey(key: String?): AccentColor =
-                entries.firstOrNull { it.key == key } ?: INDIGO
+                entries.firstOrNull { it.key == key } ?: MONO
         }
     }
 
@@ -136,10 +137,10 @@ class SessionPrefs private constructor(context: Context) {
             val saved = BaseTheme.fromKey(prefs.getString(KEY_BASE_THEME, null))
             if (saved != null) return saved
             // Seamless migration from legacy v3.0 ThemeMode
-            val legacy = ThemeMode.fromKey(prefs.getString(KEY_THEME_MODE, ThemeMode.DARK.key))
+            val legacy = ThemeMode.fromKey(prefs.getString(KEY_THEME_MODE, ThemeMode.LIGHT.key))
             return when (legacy) {
-                ThemeMode.LIGHT -> BaseTheme.PAPER_LIGHT
-                ThemeMode.DARK, ThemeMode.SYSTEM -> BaseTheme.MIDNIGHT_SLATE
+                ThemeMode.LIGHT, ThemeMode.SYSTEM -> BaseTheme.PAPER_LIGHT
+                ThemeMode.DARK -> BaseTheme.MIDNIGHT_SLATE
             }
         }
         set(value) {
@@ -153,7 +154,7 @@ class SessionPrefs private constructor(context: Context) {
         }
 
     var accentColor: AccentColor
-        get() = AccentColor.fromKey(prefs.getString(KEY_ACCENT_COLOR, AccentColor.INDIGO.key))
+        get() = AccentColor.fromKey(prefs.getString(KEY_ACCENT_COLOR, AccentColor.MONO.key))
         set(value) {
             prefs.edit().putString(KEY_ACCENT_COLOR, value.key).apply()
             notifyListeners()

@@ -5,9 +5,10 @@
     android:layout_height="wrap_content"
     android:layout_marginBottom="13dp"
     app:cardBackgroundColor="@color/card_surface"
-    app:cardCornerRadius="@dimen/radius_lg"
+    app:cardCornerRadius="22dp"
     app:cardElevation="0dp"
-    app:strokeWidth="0dp">
+    app:strokeColor="@color/divider_subtle"
+    app:strokeWidth="1dp">
 
     <LinearLayout
         android:layout_width="match_parent"

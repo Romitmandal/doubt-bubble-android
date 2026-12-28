@@ -387,6 +387,7 @@ class MainActivity : AppCompatActivity() {
         setupUndoBar()
         setupBubbleAndSessionControls()
         setupBackHandler()
+        setupMonoBottomDock()
         applyThemePaletteToScreen()
         applyRestoredUiState()
 
@@ -1178,6 +1179,7 @@ class MainActivity : AppCompatActivity() {
     private fun collapseSearchBar() {
         if (!isSearchExpanded) return
         isSearchExpanded = false
+        updateMonoBottomDockVisuals()
         syncHeaderScrollState()
         searchRevealAnimator?.cancel()
         searchRevealAnimator = null
@@ -1480,7 +1482,7 @@ class MainActivity : AppCompatActivity() {
             activePalette.onPrimaryContainer
         }
         if (!activeTag.isNullOrBlank()) {
-            button.imageTintList = ColorStateList.valueOf(accent)
+            button.imageTintList = ColorStateList.valueOf(onContainer)
             button.background = AppThemeManager.pillDrawable(container)
             activeContainer.visibility = View.VISIBLE
             activeChip.text = "Tag: $activeTag"
@@ -4097,6 +4099,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnBulkDelete.alpha = alpha
 
         binding.fabVaultAdd.visibility = if (isSelectionMode) View.GONE else View.VISIBLE
+        binding.layoutMonoBottomDock.visibility = if (isSelectionMode) View.GONE else View.VISIBLE
         if (!isSelectionMode) {
             resetFabVisibility(extend = false)
         }
@@ -4139,13 +4142,13 @@ class MainActivity : AppCompatActivity() {
                 binding.rvDoubts.paddingLeft,
                 binding.rvDoubts.paddingTop,
                 binding.rvDoubts.paddingRight,
-                (104f * density).toInt()
+                (116f * density).toInt()
             )
             binding.rvVault.setPadding(
                 binding.rvVault.paddingLeft,
                 binding.rvVault.paddingTop,
                 binding.rvVault.paddingRight,
-                (104f * density).toInt()
+                (116f * density).toInt()
             )
             if (animate && bar.visibility == View.VISIBLE && !MotionTokens.isReducedMotion(this)) {
                 MotionTokens.springFade(bar, 0f)
@@ -4336,21 +4339,39 @@ class MainActivity : AppCompatActivity() {
     private fun applyThemePaletteToScreen() {
         val p = activePalette
         val density = resources.displayMetrics.density
+        val hairlinePx = (1f * density).toInt().coerceAtLeast(1)
 
         binding.layoutMainRoot.setBackgroundColor(p.surface)
         binding.appBarMain.setBackgroundColor(p.surface)
         binding.tvAppTitle.setTextColor(p.textPrimary)
-        binding.btnSearchToggle.imageTintList = ColorStateList.valueOf(p.textSecondary)
-        binding.btnExportAll.imageTintList = ColorStateList.valueOf(p.textSecondary)
-        binding.btnSettings.imageTintList = ColorStateList.valueOf(p.textPrimary)
 
-        binding.layoutSearchExpanded.background = AppThemeManager.pillDrawable(p.inputBg)
+        val circlePillBg = {
+            AppThemeManager.pillDrawable(
+                fillColor = p.card,
+                strokeColor = p.divider,
+                strokeWidthPx = if (p.isMono) hairlinePx else 0
+            )
+        }
+        binding.btnSearchToggle.background = circlePillBg()
+        binding.btnSearchToggle.imageTintList = ColorStateList.valueOf(p.textPrimary)
+        binding.btnExportAll.background = circlePillBg()
+        binding.btnExportAll.imageTintList = ColorStateList.valueOf(p.textPrimary)
+        binding.btnSettings.background = circlePillBg()
+        binding.btnSettings.imageTintList = ColorStateList.valueOf(p.textPrimary)
+        binding.btnTopQuickAdd.background = AppThemeManager.pillDrawable(p.primary)
+        binding.btnTopQuickAdd.imageTintList = ColorStateList.valueOf(p.onPrimary)
+
+        binding.layoutSearchExpanded.background = AppThemeManager.pillDrawable(
+            fillColor = p.inputBg,
+            strokeColor = if (p.isMono) p.divider else Color.TRANSPARENT,
+            strokeWidthPx = if (p.isMono) hairlinePx else 0
+        )
         binding.ivSearchBarIcon.imageTintList = ColorStateList.valueOf(p.primary)
         binding.etSearch.setTextColor(p.textPrimary)
         binding.etSearch.setHintTextColor(p.textTertiary)
         binding.btnSearchClear.imageTintList = ColorStateList.valueOf(p.textSecondary)
 
-        AppThemeManager.applyCardChrome(binding.cardBubbleControl, p, radiusDp = 16f)
+        AppThemeManager.applyCardChrome(binding.cardBubbleControl, p, radiusDp = 24f)
         binding.tvBubbleTitleCompact.setTextColor(p.textPrimary)
         binding.tvBubbleStatus.setTextColor(p.textTertiary)
         binding.vBubbleDivider.setBackgroundColor(p.divider)
@@ -4360,14 +4381,19 @@ class MainActivity : AppCompatActivity() {
         binding.btnMainResetSession.imageTintList = ColorStateList.valueOf(p.danger)
         binding.btnEnableCapture.backgroundTintList = ColorStateList.valueOf(p.primaryContainer)
         binding.btnEnableCapture.setTextColor(p.onPrimaryContainer)
-        binding.btnEnableCapture.iconTint = ColorStateList.valueOf(p.primary)
+        binding.btnEnableCapture.iconTint = ColorStateList.valueOf(p.onPrimaryContainer)
         binding.vExamPaceTrack.background = AppThemeManager.pillDrawable(p.surfaceLow)
 
-        binding.layoutSegmentedSwitch.background = AppThemeManager.pillDrawable(p.surfaceLow)
-        binding.vSegmentIndicator.background = AppThemeManager.pillDrawable(p.card)
-        binding.vSegmentIndicator.elevation = if (p.isDark) 0f else 1.5f * density
-        binding.tabRecent.setTextColor(if (currentTab == MainTab.RECENT) p.primary else p.textSecondary)
-        binding.tabVault.setTextColor(if (currentTab == MainTab.VAULT) p.primary else p.textSecondary)
+        binding.layoutSegmentedSwitch.background = AppThemeManager.pillDrawable(
+            if (p.isMono) p.surfaceHigh else p.surfaceLow
+        )
+        binding.vSegmentIndicator.background = AppThemeManager.pillDrawable(
+            if (p.isMono) p.primary else p.card
+        )
+        binding.vSegmentIndicator.elevation = if (p.isDark || p.isMono) 0f else 1.5f * density
+        val activeTabText = if (p.isMono) p.onPrimary else p.primary
+        binding.tabRecent.setTextColor(if (currentTab == MainTab.RECENT) activeTabText else p.textSecondary)
+        binding.tabVault.setTextColor(if (currentTab == MainTab.VAULT) activeTabText else p.textSecondary)
 
         val defaultChipBg = AppThemeManager.chipBgStateList(p.primaryContainer, p.chipBg)
         val defaultChipText = AppThemeManager.chipTextStateList(p.onPrimaryContainer, p.textSecondary)
@@ -4387,16 +4413,31 @@ class MainActivity : AppCompatActivity() {
             chip.chipStrokeWidth = 0f
         }
 
-        binding.layoutSmartStrip.background = AppThemeManager.roundedDrawable(p.sessionStripBg, 14f * density)
+        binding.layoutSmartStrip.background = AppThemeManager.roundedDrawable(
+            fillColor = p.sessionStripBg,
+            radiusPx = 18f * density,
+            strokeColor = if (p.isMono) p.divider else Color.TRANSPARENT,
+            strokeWidthPx = if (p.isMono) hairlinePx else 0
+        )
         binding.tvSmartStripText.setTextColor(p.textPrimary)
         binding.btnSmartStripDismiss.imageTintList = ColorStateList.valueOf(p.textSecondary)
 
-        binding.layoutVaultOverview.background = AppThemeManager.roundedDrawable(p.card, 14f * density)
+        binding.layoutVaultOverview.background = AppThemeManager.roundedDrawable(
+            fillColor = p.card,
+            radiusPx = 18f * density,
+            strokeColor = if (p.isMono) p.divider else Color.TRANSPARENT,
+            strokeWidthPx = if (p.isMono) hairlinePx else 0
+        )
         binding.tvVaultOverviewStats.setTextColor(p.textPrimary)
-        binding.btnVaultOverviewRevise.setTextColor(p.success)
-        binding.btnVaultOverviewRevise.iconTint = ColorStateList.valueOf(p.success)
+        binding.btnVaultOverviewRevise.setTextColor(if (p.isMono) p.primary else p.success)
+        binding.btnVaultOverviewRevise.iconTint = ColorStateList.valueOf(if (p.isMono) p.goldAccent else p.success)
 
-        binding.layoutSelectionBar.background = AppThemeManager.roundedDrawable(p.card, 18f * density)
+        binding.layoutSelectionBar.background = AppThemeManager.roundedDrawable(
+            fillColor = p.card,
+            radiusPx = 24f * density,
+            strokeColor = if (p.isMono) p.divider else Color.TRANSPARENT,
+            strokeWidthPx = if (p.isMono) hairlinePx else 0
+        )
         binding.tvSelectionCount.setTextColor(p.textPrimary)
         binding.btnSelectionAll.setTextColor(p.primary)
         binding.btnSelectionCancel.imageTintList = ColorStateList.valueOf(p.textSecondary)
@@ -4410,17 +4451,17 @@ class MainActivity : AppCompatActivity() {
         binding.btnBulkUnvault.iconTint = ColorStateList.valueOf(p.orText)
         binding.btnBulkTag.setTextColor(p.textPrimary)
         binding.btnBulkTag.iconTint = ColorStateList.valueOf(p.textPrimary)
-        binding.btnBulkSolved.setTextColor(p.success)
-        binding.btnBulkSolved.iconTint = ColorStateList.valueOf(p.success)
+        binding.btnBulkSolved.setTextColor(if (p.isMono) p.goldText else p.success)
+        binding.btnBulkSolved.iconTint = ColorStateList.valueOf(if (p.isMono) p.goldAccent else p.success)
         binding.btnBulkShare.setTextColor(p.primary)
         binding.btnBulkShare.iconTint = ColorStateList.valueOf(p.primary)
         binding.btnBulkDelete.setTextColor(p.danger)
         binding.btnBulkDelete.iconTint = ColorStateList.valueOf(p.danger)
 
-        val undoBg = if (p.isDark) p.surfaceHigh else Color.parseColor("#1F242D")
-        val undoAccent = if (p.isDark) p.primary else ColorUtils.blendARGB(p.primary, Color.WHITE, 0.45f)
-        binding.layoutUndoBar.background = AppThemeManager.roundedDrawable(undoBg, 16f * density)
-        binding.tvUndoMessage.setTextColor(Color.parseColor("#F3F5F8"))
+        val undoBg = if (p.isDark) p.surfaceHigh else Color.parseColor("#0E0E0E")
+        val undoAccent = if (p.isMono) p.goldAccent else if (p.isDark) p.primary else ColorUtils.blendARGB(p.primary, Color.WHITE, 0.45f)
+        binding.layoutUndoBar.background = AppThemeManager.roundedDrawable(undoBg, 20f * density)
+        binding.tvUndoMessage.setTextColor(Color.parseColor("#F4F4F0"))
         binding.btnUndoAction.setTextColor(undoAccent)
         binding.vUndoTimerFill.setBackgroundColor(undoAccent)
 
@@ -4434,7 +4475,7 @@ class MainActivity : AppCompatActivity() {
             binding.btnSpeedDialImportImages
         ).forEach { row ->
             (row.getChildAt(0) as? TextView)?.apply {
-                background = AppThemeManager.pillDrawable(p.card)
+                background = AppThemeManager.pillDrawable(p.card, p.divider, if (p.isMono) hairlinePx else 0)
                 setTextColor(p.textPrimary)
             }
         }
@@ -4446,10 +4487,10 @@ class MainActivity : AppCompatActivity() {
             ColorStateList.valueOf(p.noteText)
         (binding.btnSpeedDialImportImages.getChildAt(1) as? View)?.backgroundTintList = ColorStateList.valueOf(p.primaryContainer)
         ((binding.btnSpeedDialImportImages.getChildAt(1) as? ViewGroup)?.getChildAt(0) as? android.widget.ImageView)?.imageTintList =
-            ColorStateList.valueOf(p.primary)
+            ColorStateList.valueOf(p.onPrimaryContainer)
 
         binding.bgRecentEmptyIcon.background = AppThemeManager.pillDrawable(p.primaryContainer)
-        binding.ivRecentEmptyIcon.imageTintList = ColorStateList.valueOf(p.primary)
+        binding.ivRecentEmptyIcon.imageTintList = ColorStateList.valueOf(p.onPrimaryContainer)
         binding.tvEmptyTitle.setTextColor(p.textPrimary)
         binding.tvEmptySubtitle.setTextColor(p.textSecondary)
 
@@ -4465,25 +4506,33 @@ class MainActivity : AppCompatActivity() {
         binding.tvVaultJumpBubble.background = AppThemeManager.pillDrawable(p.primary)
         binding.tvVaultJumpBubble.setTextColor(p.onPrimary)
 
-        AppThemeManager.applyCardChrome(binding.cardPeekPreview, p, radiusDp = 16f)
+        AppThemeManager.applyCardChrome(binding.cardPeekPreview, p, radiusDp = 24f)
         binding.cardPeekPreview.cardElevation = 14f * density
         binding.tvPeekTitle.setTextColor(p.textPrimary)
         binding.tvPeekMeta.setTextColor(p.textTertiary)
         binding.cardPeekImage.setCardBackgroundColor(p.inputBg)
         binding.tvPeekDoubtLabel.setTextColor(p.primary)
         binding.tvPeekDoubtText.setTextColor(p.textPrimary)
-        binding.tvPeekSolutionLabel.setTextColor(p.success)
+        binding.tvPeekSolutionLabel.setTextColor(if (p.isMono) p.goldText else p.success)
         binding.tvPeekSolutionText.setTextColor(p.textSecondary)
-        binding.tvPeekSelectTarget.background = AppThemeManager.pillDrawable(Color.argb(180, 26, 33, 48))
-        binding.tvPeekSelectTarget.setTextColor(Color.parseColor("#E2E8F0"))
+        binding.tvPeekSelectTarget.background = AppThemeManager.pillDrawable(Color.argb(215, 14, 14, 14))
+        binding.tvPeekSelectTarget.setTextColor(Color.parseColor("#F4F4F0"))
+
+        updateMonoBottomDockVisuals()
 
         listOf(
             binding.fabVaultAdd,
+            binding.btnTopQuickAdd,
             binding.btnVaultRevise,
             binding.btnVaultOverviewRevise,
             binding.btnEnableCapture,
-            binding.layoutActiveSessionChip
-        ).forEach { MotionTokens.attachPressFeedback(it, pressedScale = 0.97f, haptic = true) }
+            binding.layoutActiveSessionChip,
+            binding.btnDockHome,
+            binding.btnDockVault,
+            binding.btnDockOverview,
+            binding.btnDockRevise,
+            binding.btnDockSearch
+        ).forEach { MotionTokens.attachPressFeedback(it, pressedScale = 0.94f, haptic = true) }
     }
 
     private fun applyVaultSubjectTint(tint: AppThemeManager.SubjectTint?) {
@@ -5022,6 +5071,641 @@ class MainActivity : AppCompatActivity() {
                 vaultItemsAdapter.evictThumbnail(rotatedPath)
             },
             onShareClick = { DoubtShareHelper.shareDoubt(this, it) }
+        )
+    }
+
+    // --- Minimal Monochrome Navigation Dock, Quick-Strip & Overview / Tags Sheet ---
+
+    private fun setupMonoBottomDock() {
+        binding.btnTopQuickAdd.setOnClickListener {
+            binding.fabVaultAdd.performClick()
+        }
+        binding.btnDockHome.setOnClickListener {
+            MotionTokens.popView(it, 0.9f)
+            if (currentTab != MainTab.RECENT) {
+                switchTab(MainTab.RECENT)
+            } else {
+                binding.rvDoubts.smoothScrollToPosition(0)
+            }
+        }
+        binding.btnDockVault.setOnClickListener {
+            MotionTokens.popView(it, 0.9f)
+            if (currentTab != MainTab.VAULT) {
+                switchTab(MainTab.VAULT)
+            } else if (selectedVaultSubjectId != null) {
+                selectedVaultSubjectId = null
+                selectedVaultChapterId = null
+                refreshVaultView()
+            } else {
+                binding.rvVault.smoothScrollToPosition(0)
+            }
+        }
+        binding.btnDockOverview.setOnClickListener {
+            MotionTokens.popView(it, 0.9f)
+            showMonoOverviewSheet()
+        }
+        binding.btnDockRevise.setOnClickListener {
+            MotionTokens.popView(it, 0.9f)
+            val subId = selectedVaultSubjectId
+            val chId = selectedVaultChapterId
+            if (currentTab == MainTab.VAULT && !chId.isNullOrBlank()) {
+                val ch = vaultRepo.getChapterById(chId)
+                startActivity(
+                    ReviseActivity.createIntent(
+                        context = this,
+                        title = ch?.name ?: "Folder",
+                        chapterId = chId,
+                        unsolvedOnly = true
+                    )
+                )
+            } else if (currentTab == MainTab.VAULT && !subId.isNullOrBlank()) {
+                val sub = vaultRepo.getSubjectById(subId)
+                startActivity(
+                    ReviseActivity.createIntent(
+                        context = this,
+                        title = sub?.name ?: "Subject",
+                        subjectId = subId,
+                        unsolvedOnly = true
+                    )
+                )
+            } else {
+                val unsolvedVaulted = repository.getAllUnsolvedVaultedDoubts()
+                if (unsolvedVaulted.isEmpty()) {
+                    Toast.makeText(this, "No unsolved vaulted items to revise yet", Toast.LENGTH_SHORT).show()
+                } else {
+                    startActivity(
+                        ReviseActivity.createIntent(
+                            context = this,
+                            title = "Vault Revision",
+                            reviseAllVaulted = true,
+                            unsolvedOnly = true
+                        )
+                    )
+                }
+            }
+        }
+        binding.btnDockSearch.setOnClickListener {
+            MotionTokens.popView(it, 0.9f)
+            expandSearchBar()
+        }
+        updateMonoBottomDockVisuals()
+    }
+
+    private fun updateMonoBottomDockVisuals() {
+        val p = activePalette
+        val density = resources.displayMetrics.density
+        val hairlinePx = (1f * density).toInt().coerceAtLeast(1)
+
+        fun styleDockBtn(btn: android.widget.ImageButton, active: Boolean) {
+            btn.background = AppThemeManager.pillDrawable(
+                fillColor = if (active) p.primary else p.card,
+                strokeColor = if (active) Color.TRANSPARENT else p.divider,
+                strokeWidthPx = if (active || !p.isMono) 0 else hairlinePx
+            )
+            btn.imageTintList = ColorStateList.valueOf(if (active) p.onPrimary else p.textPrimary)
+            btn.elevation = if (active) 4f * density else 1f * density
+        }
+
+        styleDockBtn(binding.btnDockHome, currentTab == MainTab.RECENT)
+        styleDockBtn(binding.btnDockVault, currentTab == MainTab.VAULT)
+        styleDockBtn(binding.btnDockOverview, false)
+        styleDockBtn(binding.btnDockRevise, false)
+        styleDockBtn(binding.btnDockSearch, isSearchExpanded)
+    }
+
+    private fun refreshMonoQuickStrip() {
+        val strip = binding.layoutMonoQuickStrip
+        val scroll = binding.scrollMonoQuickStrip
+        val p = activePalette
+        val density = resources.displayMetrics.density
+        val hairlinePx = (1f * density).toInt().coerceAtLeast(1)
+
+        val recentPhotos = repository.getAllDoubts()
+            .filter { !it.imagePath.isNullOrBlank() && java.io.File(it.imagePath).exists() }
+            .sortedByDescending { it.createdAtMillis }
+            .take(5)
+        val subjects = vaultRepo.getSubjects()
+
+        if (recentPhotos.isEmpty() && subjects.isEmpty()) {
+            scroll.visibility = View.GONE
+            return
+        }
+        scroll.visibility = View.VISIBLE
+        strip.removeAllViews()
+
+        // 1. Recent capture thumbnail squares
+        recentPhotos.forEachIndexed { idx, item ->
+            val path = item.imagePath ?: return@forEachIndexed
+            val size = (36f * density).toInt()
+            val frame = android.widget.FrameLayout(this).apply {
+                layoutParams = android.widget.LinearLayout.LayoutParams(size, size).apply {
+                    marginEnd = (6f * density).toInt()
+                }
+                background = AppThemeManager.roundedDrawable(p.card, 11f * density, p.divider, hairlinePx)
+                clipToOutline = true
+                isClickable = true
+                isFocusable = true
+                contentDescription = item.title
+                setOnClickListener {
+                    openImageViewer(
+                        items = recentPhotos,
+                        startIndex = idx,
+                        sourceRect = null
+                    )
+                }
+            }
+            val iv = android.widget.ImageView(this).apply {
+                layoutParams = android.widget.FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+            }
+            frame.addView(iv)
+            strip.addView(frame)
+            dialogThumbExecutor.execute {
+                val bmp = ImageDecodeHelper.decodeSampledBitmap(
+                    file = java.io.File(path),
+                    maxWidthPx = 128,
+                    maxHeightPx = 128,
+                    preferredConfig = Bitmap.Config.RGB_565
+                )
+                if (bmp != null) {
+                    uiHandler.post {
+                        if (!isFinishing && !isDestroyed && !bmp.isRecycled) {
+                            iv.setImageBitmap(bmp)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (recentPhotos.isNotEmpty() && subjects.isNotEmpty()) {
+            strip.addView(
+                View(this).apply {
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        hairlinePx,
+                        (20f * density).toInt()
+                    ).apply {
+                        marginStart = (4f * density).toInt()
+                        marginEnd = (10f * density).toInt()
+                    }
+                    setBackgroundColor(p.divider)
+                }
+            )
+        }
+
+        // 2. Quick Vault subject pills
+        subjects.take(8).forEach { subject ->
+            val isSelected = currentTab == MainTab.VAULT && selectedVaultSubjectId == subject.id
+            val pill = TextView(this).apply {
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    (34f * density).toInt()
+                ).apply {
+                    marginEnd = (6f * density).toInt()
+                }
+                gravity = Gravity.CENTER
+                setPadding((14f * density).toInt(), 0, (14f * density).toInt(), 0)
+                text = subject.name
+                textSize = 12f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                background = AppThemeManager.pillDrawable(
+                    fillColor = if (isSelected) p.primary else p.card,
+                    strokeColor = if (isSelected) Color.TRANSPARENT else p.divider,
+                    strokeWidthPx = if (isSelected) 0 else hairlinePx
+                )
+                setTextColor(if (isSelected) p.onPrimary else p.textPrimary)
+                setOnClickListener {
+                    selectedVaultSubjectId = subject.id
+                    selectedVaultChapterId = null
+                    if (currentTab != MainTab.VAULT) {
+                        switchTab(MainTab.VAULT)
+                    } else {
+                        refreshVaultView()
+                        refreshMonoQuickStrip()
+                    }
+                }
+            }
+            strip.addView(pill)
+        }
+    }
+
+    private fun showMonoOverviewSheet() {
+        if (isFinishing || isDestroyed) return
+        val p = activePalette
+        val density = resources.displayMetrics.density
+        val hairlinePx = (1f * density).toInt().coerceAtLeast(1)
+        val dialog = BottomSheetDialog(this)
+
+        val allDoubts = repository.getAllDoubts()
+        val totalCount = allDoubts.size
+        val solvedCount = allDoubts.count { it.isEffectivelySolved }
+        val pendingCount = (totalCount - solvedCount).coerceAtLeast(0)
+        val vaultedCount = allDoubts.count { it.isVaulted }
+        val solvedFraction = if (totalCount > 0) solvedCount.toFloat() / totalCount.toFloat() else 0f
+
+        val tagCounts = linkedMapOf<String, Int>()
+        for (item in allDoubts) {
+            for (tag in item.tags) {
+                val key = tag.lowercase(java.util.Locale.ROOT)
+                val existing = tagCounts.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }
+                if (existing != null) {
+                    tagCounts[existing.key] = existing.value + 1
+                } else {
+                    tagCounts[tag] = 1
+                }
+            }
+        }
+        val orderedTags = (QuickTagStore.getOrderedTags(this, repository) + tagCounts.keys)
+            .distinctBy { it.lowercase(java.util.Locale.ROOT) }
+            .filter { it.isNotBlank() && !it.equals(DoubtItem.TAG_COPY, ignoreCase = true) }
+
+        val root = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            val padH = (20f * density).toInt()
+            val padTop = (14f * density).toInt()
+            val padBottom = (22f * density).toInt()
+            setPadding(padH, padTop, padH, padBottom)
+        }
+
+        // Drag handle
+        root.addView(
+            View(this).apply {
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    (36f * density).toInt(),
+                    (4f * density).toInt()
+                ).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    bottomMargin = (16f * density).toInt()
+                }
+                background = AppThemeManager.pillDrawable(p.dragPill)
+            }
+        )
+
+        // Header
+        val header = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (14f * density).toInt() }
+        }
+        header.addView(
+            TextView(this).apply {
+                layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                text = "Overview & Tags"
+                textSize = 20f
+                letterSpacing = -0.025f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                setTextColor(p.textPrimary)
+            }
+        )
+        header.addView(
+            android.widget.ImageButton(this).apply {
+                val sz = (36f * density).toInt()
+                layoutParams = android.widget.LinearLayout.LayoutParams(sz, sz)
+                background = AppThemeManager.pillDrawable(p.surfaceHigh)
+                setImageResource(R.drawable.ic_close)
+                imageTintList = ColorStateList.valueOf(p.textPrimary)
+                val pad = (9f * density).toInt()
+                setPadding(pad, pad, pad, pad)
+                contentDescription = "Close overview"
+                setOnClickListener { dialog.dismiss() }
+            }
+        )
+        root.addView(header)
+
+        // Horizontal Tag Scrubber Strip (tap to filter; 0.5s long-press to Rename / Delete custom tags)
+        root.addView(
+            TextView(this).apply {
+                text = "TAGS  •  HOLD CUSTOM TAG TO MANAGE"
+                textSize = 10.5f
+                letterSpacing = 0.06f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                setTextColor(p.textTertiary)
+                setPadding(0, 0, 0, (8f * density).toInt())
+            }
+        )
+
+        val tagScroll = android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (18f * density).toInt() }
+        }
+        val tagRow = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val activeFilterTag = if (currentTab == MainTab.VAULT) selectedVaultTagFilter else selectedTagFilter
+        val clearChip = TextView(this).apply {
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                (38f * density).toInt()
+            ).apply { marginEnd = (8f * density).toInt() }
+            gravity = Gravity.CENTER
+            setPadding((14f * density).toInt(), 0, (14f * density).toInt(), 0)
+            text = "All"
+            textSize = 12.5f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            val isAll = activeFilterTag.isNullOrBlank()
+            background = AppThemeManager.pillDrawable(
+                fillColor = if (isAll) p.primary else p.surfaceHigh
+            )
+            setTextColor(if (isAll) p.onPrimary else p.textPrimary)
+            setOnClickListener {
+                if (currentTab == MainTab.VAULT) selectedVaultTagFilter = null else selectedTagFilter = null
+                refreshAllViews()
+                dialog.dismiss()
+            }
+        }
+        tagRow.addView(clearChip)
+
+        orderedTags.forEach { tag ->
+            val count = tagCounts.entries.firstOrNull { it.key.equals(tag, ignoreCase = true) }?.value ?: 0
+            val isSelected = !activeFilterTag.isNullOrBlank() && activeFilterTag.equals(tag, ignoreCase = true)
+            val isCustom = QuickTagStore.isCustomTag(tag)
+            val chip = TextView(this).apply {
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    (38f * density).toInt()
+                ).apply { marginEnd = (8f * density).toInt() }
+                gravity = Gravity.CENTER
+                setPadding((14f * density).toInt(), 0, (14f * density).toInt(), 0)
+                text = if (count > 0) "#$tag  $count" else "#$tag"
+                textSize = 12.5f
+                fontFeatureSettings = "tnum"
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                background = AppThemeManager.pillDrawable(
+                    fillColor = if (isSelected) p.primary else p.surfaceHigh,
+                    strokeColor = if (isSelected) Color.TRANSPARENT else p.divider,
+                    strokeWidthPx = if (isSelected) 0 else hairlinePx
+                )
+                setTextColor(if (isSelected) p.onPrimary else p.textPrimary)
+                setOnClickListener {
+                    if (currentTab == MainTab.VAULT) {
+                        selectedVaultTagFilter = tag
+                    } else {
+                        selectedTagFilter = tag
+                    }
+                    refreshAllViews()
+                    dialog.dismiss()
+                }
+                if (isCustom) {
+                    setOnLongClickListener { v ->
+                        v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        showOverviewCustomTagMenu(tag) {
+                            dialog.dismiss()
+                            showMonoOverviewSheet()
+                        }
+                        true
+                    }
+                }
+            }
+            tagRow.addView(chip)
+        }
+        tagScroll.addView(tagRow)
+        root.addView(tagScroll)
+
+        // Subject Breakdown List (compact monochrome rows)
+        val subjects = vaultRepo.getSubjects()
+        if (subjects.isNotEmpty()) {
+            root.addView(
+                TextView(this).apply {
+                    text = "VAULT BREAKDOWN"
+                    textSize = 10.5f
+                    letterSpacing = 0.06f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    setTextColor(p.textTertiary)
+                    setPadding(0, 0, 0, (8f * density).toInt())
+                }
+            )
+            subjects.take(4).forEach { subject ->
+                val subItems = allDoubts.filter { it.vaultSubjectId == subject.id }
+                val subSolved = subItems.count { it.isEffectivelySolved }
+                val subTotal = subItems.size
+                val subPending = (subTotal - subSolved).coerceAtLeast(0)
+                val row = android.widget.LinearLayout(this).apply {
+                    orientation = android.widget.LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        (48f * density).toInt()
+                    ).apply { bottomMargin = (6f * density).toInt() }
+                    setPadding((14f * density).toInt(), 0, (14f * density).toInt(), 0)
+                    background = AppThemeManager.roundedDrawable(p.surfaceHigh, 16f * density)
+                    setOnClickListener {
+                        dialog.dismiss()
+                        selectedVaultSubjectId = subject.id
+                        selectedVaultChapterId = null
+                        if (currentTab != MainTab.VAULT) switchTab(MainTab.VAULT) else refreshVaultView()
+                    }
+                }
+                row.addView(
+                    TextView(this).apply {
+                        layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                        text = subject.name
+                        textSize = 14f
+                        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                        setTextColor(p.textPrimary)
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    }
+                )
+                row.addView(
+                    TextView(this).apply {
+                        text = "$subSolved/$subTotal"
+                        textSize = 12f
+                        fontFeatureSettings = "tnum"
+                        setTextColor(p.textTertiary)
+                        setPadding(0, 0, (12f * density).toInt(), 0)
+                    }
+                )
+                row.addView(
+                    TextView(this).apply {
+                        text = String.format(java.util.Locale.US, "%02d", subPending)
+                        textSize = 20f
+                        fontFeatureSettings = "tnum"
+                        letterSpacing = -0.04f
+                        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                        setTextColor(p.textPrimary)
+                    }
+                )
+                root.addView(row)
+            }
+        }
+
+        // Signature Floating Jet-Black Summary Card (3rd Reference Screen Adaptation)
+        val summaryCard = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (14f * density).toInt() }
+            val pad = (20f * density).toInt()
+            setPadding(pad, pad, pad, pad)
+            background = AppThemeManager.roundedDrawable(p.focalSurface, 26f * density)
+        }
+
+        val statsRow = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        fun addMetric(label: String, value: Int, highlightGold: Boolean = false) {
+            val col = android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            col.addView(
+                TextView(this).apply {
+                    text = String.format(java.util.Locale.US, "%02d", value)
+                    textSize = 30f
+                    includeFontPadding = false
+                    fontFeatureSettings = "tnum"
+                    letterSpacing = -0.04f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    setTextColor(if (highlightGold) p.goldAccent else p.focalOnSurface)
+                }
+            )
+            col.addView(
+                TextView(this).apply {
+                    text = label
+                    textSize = 10.5f
+                    letterSpacing = 0.04f
+                    setTextColor(p.focalMuted)
+                    setPadding(0, (3f * density).toInt(), 0, 0)
+                }
+            )
+            statsRow.addView(col)
+        }
+
+        addMetric("PENDING", pendingCount)
+        addMetric("SOLVED", solvedCount, highlightGold = solvedCount > 0)
+        addMetric("VAULTED", vaultedCount)
+        addMetric("TOTAL", totalCount)
+        summaryCard.addView(statsRow)
+
+        // Thin monochrome progress track with gold mastery fill
+        val track = android.widget.FrameLayout(this).apply {
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (5f * density).toInt()
+            ).apply {
+                topMargin = (16f * density).toInt()
+                bottomMargin = (14f * density).toInt()
+            }
+            background = AppThemeManager.pillDrawable(p.focalDivider)
+        }
+        val fill = View(this).apply {
+            layoutParams = android.widget.FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT)
+            background = AppThemeManager.pillDrawable(p.goldAccent)
+        }
+        track.addView(fill)
+        track.post {
+            val w = (track.width * solvedFraction).toInt().coerceAtLeast(if (solvedCount > 0) (8f * density).toInt() else 0)
+            fill.layoutParams = android.widget.FrameLayout.LayoutParams(w, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        summaryCard.addView(track)
+
+        val ctaRow = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        ctaRow.addView(
+            TextView(this).apply {
+                layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                text = if (totalCount == 0) "Capture a doubt to begin" else "${(solvedFraction * 100).toInt()}% mastered"
+                textSize = 12.5f
+                fontFeatureSettings = "tnum"
+                setTextColor(p.focalMuted)
+            }
+        )
+        ctaRow.addView(
+            TextView(this).apply {
+                val hPad = (18f * density).toInt()
+                val vPad = (10f * density).toInt()
+                setPadding(hPad, vPad, hPad, vPad)
+                text = "Revise"
+                textSize = 13f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                background = AppThemeManager.pillDrawable(p.focalOnSurface)
+                setTextColor(p.focalSurface)
+                setOnClickListener {
+                    dialog.dismiss()
+                    binding.btnDockRevise.performClick()
+                }
+            }
+        )
+        summaryCard.addView(ctaRow)
+        root.addView(summaryCard)
+
+        dialog.setContentView(root)
+        dialog.setOnShowListener { AppThemeManager.styleBottomSheet(dialog, p) }
+        dialog.show()
+    }
+
+    private fun showOverviewCustomTagMenu(tag: String, onChanged: () -> Unit) {
+        val options = arrayOf("Rename \"#$tag\"", "Delete \"#$tag\"")
+        AppThemeManager.showStyledDialog(
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Manage Tag")
+                .setItems(options) { _, which ->
+                    if (which == 0) {
+                        val input = android.widget.EditText(this).apply {
+                            setText(tag)
+                            setSelection(tag.length)
+                            hint = "New tag name"
+                            setSingleLine(true)
+                        }
+                        AppThemeManager.showStyledDialog(
+                            MaterialAlertDialogBuilder(this)
+                                .setTitle("Rename Tag")
+                                .setView(input)
+                                .setPositiveButton("Rename") { _, _ ->
+                                    val next = QuickTagStore.normalizeInputTag(input.text?.toString().orEmpty())
+                                    if (next.isNotBlank() && next != tag) {
+                                        QuickTagStore.renameCustomTag(this, tag, next)
+                                        repository.renameTagAcrossAllDoubts(tag, next)
+                                        if (selectedTagFilter.equals(tag, ignoreCase = true)) selectedTagFilter = next
+                                        if (selectedVaultTagFilter.equals(tag, ignoreCase = true)) selectedVaultTagFilter = next
+                                        refreshAllViews()
+                                        onChanged()
+                                    }
+                                }
+                                .setNegativeButton("Cancel", null),
+                            activePalette
+                        )
+                    } else {
+                        AppThemeManager.showStyledDialog(
+                            MaterialAlertDialogBuilder(this)
+                                .setTitle("Delete \"#$tag\"?")
+                                .setMessage("Removes this custom tag from your quick list and all doubts.")
+                                .setPositiveButton("Delete") { _, _ ->
+                                    QuickTagStore.deleteCustomTag(this, tag)
+                                    repository.deleteTagAcrossAllDoubts(tag)
+                                    if (selectedTagFilter.equals(tag, ignoreCase = true)) selectedTagFilter = null
+                                    if (selectedVaultTagFilter.equals(tag, ignoreCase = true)) selectedVaultTagFilter = null
+                                    refreshAllViews()
+                                    onChanged()
+                                }
+                                .setNegativeButton("Cancel", null),
+                            activePalette
+                        )
+                    }
+                }
+                .setNegativeButton("Cancel", null),
+            activePalette
         )
     }
 

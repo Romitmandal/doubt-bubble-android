@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - exp/monochrome-ui-v1
   workflow_dispatch:
 
 concurrency:
@@ -125,12 +126,36 @@ jobs:
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
 
+      - name: Package & Verify Dev Mono APK (non-main)
+        if: github.ref != 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK_SRC"
+
+          BUILD_TOOLS_DIR=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
+          AAPT2="$BUILD_TOOLS_DIR/aapt2"
+          BADGING=$("$AAPT2" dump badging "$APK_SRC")
+          PKG=$(echo "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n 1)
+          VER_NAME=$(echo "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)
+          APP_LABEL=$(echo "$BADGING" | sed -n "s/^application-label:'\([^']*\)'.*/\1/p" | head -n 1)
+
+          echo "Dev APK package: $PKG"
+          echo "Dev APK label:   $APP_LABEL"
+          echo "Dev APK version: $VER_NAME"
+
+          test "$PKG" = "com.romit.doubtbubble.monodev"
+          test "$APP_LABEL" = "DoubtBubble Mono"
+
+          mkdir -p dist
+          cp "$APK_SRC" "dist/DoubtBubble-Mono-v${VER_NAME}-debug.apk"
+
       - name: Upload Dev Test APK
         if: github.ref != 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
-          name: doubt-bubble-redesign-test-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: doubt-bubble-mono-dev-apk
+          path: dist/DoubtBubble-Mono-*-debug.apk
           if-no-files-found: error
 
       - name: Publish GitHub Release APK

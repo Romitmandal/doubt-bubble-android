@@ -4,8 +4,10 @@
     android:layout_height="wrap_content"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingTop="@dimen/space_4"
-    android:paddingBottom="6dp">
+    android:paddingStart="6dp"
+    android:paddingTop="18dp"
+    android:paddingEnd="6dp"
+    android:paddingBottom="8dp">
 
     <TextView
         android:id="@+id/tvDayTitle"
@@ -13,19 +15,18 @@
         android:layout_height="wrap_content"
         android:ellipsize="end"
         android:fontFeatureSettings="tnum"
-        android:letterSpacing="0.01"
+        android:letterSpacing="0.06"
         android:maxLines="1"
-        android:paddingStart="4dp"
-        android:paddingVertical="3dp"
-        android:textColor="@color/text_secondary"
-        android:textSize="12.5sp"
+        android:textAllCaps="true"
+        android:textColor="@color/text_tertiary"
+        android:textSize="11sp"
         android:textStyle="bold" />
 
     <View
         android:id="@+id/vDayDivider"
         android:layout_width="0dp"
         android:layout_height="1dp"
-        android:layout_marginHorizontal="10dp"
+        android:layout_marginHorizontal="12dp"
         android:layout_weight="1"
         android:background="@color/divider_subtle" />
 
@@ -35,8 +36,8 @@
         android:layout_height="wrap_content"
         android:ellipsize="end"
         android:fontFeatureSettings="tnum"
+        android:letterSpacing="0.02"
         android:maxLines="1"
-        android:paddingEnd="4dp"
         android:textColor="@color/text_tertiary"
-        android:textSize="11.5sp" />
+        android:textSize="11sp" />
 </LinearLayout>

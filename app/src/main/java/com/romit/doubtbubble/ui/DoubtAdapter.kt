@@ -66,7 +66,8 @@ class DoubtAdapter(
 
         data class SessionHeader(
             val session: SessionGroup,
-            val isExpanded: Boolean
+            val isExpanded: Boolean,
+            val isFocal: Boolean = false
         ) : Row()
 
         data class DoubtRow(
@@ -86,12 +87,31 @@ class DoubtAdapter(
     private var selectionMode = false
     private var selectedIds: Set<String> = emptySet()
     private var subjectTintOverride: Int? = null
+    private var activeSessionId: String? = null
+    private var focalSectionKey: String? = null
 
     fun setSubjectTintOverride(color: Int?) {
         if (subjectTintOverride != color) {
             subjectTintOverride = color
             notifyDataSetChanged()
         }
+    }
+
+    fun setActiveSessionId(sessionId: String?) {
+        if (activeSessionId != sessionId) {
+            activeSessionId = sessionId
+            focalSectionKey = resolveFocalSectionKey()
+            rebuildRows()
+        }
+    }
+
+    private fun resolveFocalSectionKey(): String? {
+        val allSessions = latestGroups.flatMap { it.sessions }
+        if (allSessions.isEmpty()) return null
+        val activeMatch = activeSessionId?.let { id ->
+            allSessions.firstOrNull { it.sessionId == id }?.sectionKey
+        }
+        return activeMatch ?: allSessions.firstOrNull()?.sectionKey
     }
 
     private val thumbHandler = Handler(Looper.getMainLooper())
@@ -201,7 +221,13 @@ class DoubtAdapter(
                 )
                 for (session in day.sessions) {
                     val expanded = !collapsedSectionKeys.contains(session.sectionKey)
-                    add(Row.SessionHeader(session = session, isExpanded = expanded))
+                    add(
+                        Row.SessionHeader(
+                            session = session,
+                            isExpanded = expanded,
+                            isFocal = (session.sectionKey == focalSectionKey)
+                        )
+                    )
                     if (expanded) {
                         for (doubt in session.doubts) {
                             add(
@@ -320,6 +346,7 @@ class DoubtAdapter(
     ) : RecyclerView.ViewHolder(binding.root) {
 
         private var boundSectionKey: String? = null
+        private var boundIsFocal: Boolean = false
 
         init {
             MotionTokens.attachPressFeedback(binding.cardSessionHeader, pressedScale = 0.97f, haptic = true)
@@ -330,6 +357,7 @@ class DoubtAdapter(
             MotionTokens.cancelAllSprings(binding.root)
             MotionTokens.cancelAllSprings(binding.layoutSessionActionsExpanded)
             MotionTokens.cancelAllSprings(binding.layoutSessionInfo)
+            MotionTokens.cancelAllSprings(binding.layoutSessionBigCount)
             MotionTokens.cancelAllSprings(binding.btnSessionActionToggle)
             MotionTokens.cancelAllSprings(binding.ivSessionChevron)
             binding.root.scaleX = 1f
@@ -338,34 +366,83 @@ class DoubtAdapter(
             binding.root.alpha = 1f
             val ctx = binding.root.context
             val palette = AppThemeManager.palette(ctx)
+            val density = ctx.resources.displayMetrics.density
             val session = row.session
+            val isFocal = palette.isMono && row.isFocal
             boundSectionKey = session.sectionKey
+            boundIsFocal = isFocal
+
             val count = session.doubts.size
             val orCount = session.doubts.count { it.category == DoubtItem.CATEGORY_SKIPPED_OR }
             val doubtCount = session.doubts.count { it.category == DoubtItem.CATEGORY_DOUBT }
             val noteCount = session.doubts.count { it.category == DoubtItem.CATEGORY_NOTE }
             val resolved = session.doubts.count { it.isEffectivelySolved }
+            val pending = (count - resolved).coerceAtLeast(0)
             val countLabel = if (count == 1) "1 item" else "$count items"
+            val numeralValue = if (count > 0 && pending > 0) pending else count
+            val isRunningActive = !activeSessionId.isNullOrBlank() && session.sessionId == activeSessionId
 
-            binding.cardSessionHeader.setCardBackgroundColor(palette.surfaceLow)
+            binding.cardSessionHeader.radius = 26f * density
             binding.cardSessionHeader.strokeWidth = 0
-            binding.cardSessionHeader.rippleColor = ColorStateList.valueOf(palette.rippleSubtle)
-            binding.tvSessionTitle.setTextColor(palette.textPrimary)
-            binding.tvSessionMeta.setTextColor(palette.textTertiary)
-            binding.ivSessionChevron.imageTintList = ColorStateList.valueOf(palette.textTertiary)
-            binding.layoutSessionActionsExpanded.background = AppThemeManager.pillDrawable(palette.card)
-            binding.btnShareAllSession.imageTintList = ColorStateList.valueOf(palette.primary)
-            binding.btnCopySession.imageTintList = ColorStateList.valueOf(palette.primary)
-            binding.btnSessionMore.imageTintList = ColorStateList.valueOf(palette.textSecondary)
+            binding.cardSessionHeader.cardElevation = 0f
+            binding.tvSessionBigCount.text = String.format(Locale.US, "%02d", numeralValue)
 
-            val (iconRes, iconTint, tileBg) = when {
-                session.isGeneral -> Triple(R.drawable.ic_folder, palette.textSecondary, palette.surfaceHigh)
+            val (iconRes, defaultTint, defaultTileBg) = when {
+                session.isGeneral -> Triple(R.drawable.ic_folder, palette.textSecondary, palette.card)
                 session.isQuickFallback -> Triple(R.drawable.ic_bolt, palette.dialOrange, palette.sessionStripBg)
                 session.isCustom -> Triple(R.drawable.ic_tag, palette.vaultAccent, palette.vaultContainer)
-                else -> Triple(R.drawable.ic_timer, palette.primary, palette.primaryContainer)
+                else -> Triple(R.drawable.ic_timer, palette.primary, palette.card)
             }
             binding.ivSessionIcon.setImageResource(iconRes)
-            AppThemeManager.applyIconTile(binding.layoutSessionIconTile, binding.ivSessionIcon, tileBg, iconTint)
+
+            if (isFocal) {
+                binding.cardSessionHeader.setCardBackgroundColor(palette.focalSurface)
+                binding.cardSessionHeader.rippleColor = ColorStateList.valueOf(
+                    androidx.core.graphics.ColorUtils.setAlphaComponent(palette.focalOnSurface, 36)
+                )
+                binding.tvSessionTitle.setTextColor(palette.focalOnSurface)
+                binding.tvSessionMeta.setTextColor(palette.focalMuted)
+                binding.tvSessionBigCount.setTextColor(palette.focalOnSurface)
+                binding.ivSessionChevron.imageTintList = ColorStateList.valueOf(palette.focalMuted)
+                binding.layoutSessionActionsExpanded.background = AppThemeManager.pillDrawable(palette.focalDivider)
+                binding.btnShareAllSession.imageTintList = ColorStateList.valueOf(palette.focalOnSurface)
+                binding.btnCopySession.imageTintList = ColorStateList.valueOf(palette.focalOnSurface)
+                binding.btnSessionMore.imageTintList = ColorStateList.valueOf(palette.focalMuted)
+                AppThemeManager.applyIconTile(
+                    binding.layoutSessionIconTile,
+                    binding.ivSessionIcon,
+                    palette.focalDivider,
+                    palette.focalOnSurface,
+                    radiusDp = 12f
+                )
+            } else {
+                binding.cardSessionHeader.setCardBackgroundColor(
+                    if (palette.isMono) palette.surfaceHigh else palette.surfaceLow
+                )
+                binding.cardSessionHeader.rippleColor = ColorStateList.valueOf(palette.rippleSubtle)
+                binding.tvSessionTitle.setTextColor(palette.textPrimary)
+                binding.tvSessionMeta.setTextColor(palette.textTertiary)
+                binding.tvSessionBigCount.setTextColor(palette.textPrimary)
+                binding.ivSessionChevron.imageTintList = ColorStateList.valueOf(palette.textTertiary)
+                binding.layoutSessionActionsExpanded.background = AppThemeManager.pillDrawable(palette.card)
+                binding.btnShareAllSession.imageTintList = ColorStateList.valueOf(palette.primary)
+                binding.btnCopySession.imageTintList = ColorStateList.valueOf(palette.primary)
+                binding.btnSessionMore.imageTintList = ColorStateList.valueOf(palette.textSecondary)
+                AppThemeManager.applyIconTile(
+                    binding.layoutSessionIconTile,
+                    binding.ivSessionIcon,
+                    if (palette.isMono) palette.card else defaultTileBg,
+                    if (palette.isMono) palette.primary else defaultTint,
+                    radiusDp = 12f
+                )
+            }
+
+            val showGoldDot = isRunningActive || (count > 0 && pending == 0)
+            binding.vSessionStatusDot.visibility = if (showGoldDot) View.VISIBLE else View.GONE
+            if (showGoldDot) {
+                binding.vSessionStatusDot.backgroundTintList = ColorStateList.valueOf(palette.goldAccent)
+            }
+
             binding.tvSessionTitle.text = session.title
 
             val summaryParts = mutableListOf<String>()
@@ -429,6 +506,7 @@ class DoubtAdapter(
         private fun applyActionMenuState(open: Boolean, animate: Boolean) {
             val actions = binding.layoutSessionActionsExpanded
             val info = binding.layoutSessionInfo
+            val bigCount = binding.layoutSessionBigCount
             val toggle = binding.btnSessionActionToggle
             val ctx = binding.root.context
             val density = ctx.resources.displayMetrics.density
@@ -437,13 +515,17 @@ class DoubtAdapter(
 
             MotionTokens.cancelAllSprings(actions)
             MotionTokens.cancelAllSprings(info)
+            MotionTokens.cancelAllSprings(bigCount)
             MotionTokens.cancelAllSprings(toggle)
 
             val palette = AppThemeManager.palette(ctx)
             toggle.setImageResource(if (open) R.drawable.ic_close else R.drawable.ic_more_horiz)
-            toggle.imageTintList = ColorStateList.valueOf(
+            val toggleColor = if (boundIsFocal) {
+                if (open) palette.focalOnSurface else palette.focalMuted
+            } else {
                 if (open) palette.primary else palette.textSecondary
-            )
+            }
+            toggle.imageTintList = ColorStateList.valueOf(toggleColor)
             toggle.contentDescription = if (open) "Close session actions" else "Session actions"
 
             val shouldAnimate = animate && !MotionTokens.isReducedMotion(ctx)
@@ -461,17 +543,20 @@ class DoubtAdapter(
                     )
                     MotionTokens.springFade(actions, 1f)
                     MotionTokens.springFade(info, 0f)
+                    MotionTokens.springFade(bigCount, 0f)
                     toggle.rotation = -90f
                     MotionTokens.springRotate(toggle, 0f)
                 } else {
                     actions.alpha = 1f
                     actions.translationX = 0f
                     info.alpha = 0f
+                    bigCount.alpha = 0f
                     toggle.rotation = 0f
                 }
             } else {
                 if (shouldAnimate && actions.visibility == View.VISIBLE) {
                     MotionTokens.springFade(info, 1f)
+                    MotionTokens.springFade(bigCount, 1f)
                     MotionTokens.springTo(
                         view = actions,
                         property = androidx.dynamicanimation.animation.DynamicAnimation.TRANSLATION_X,
@@ -492,6 +577,7 @@ class DoubtAdapter(
                     actions.alpha = 0f
                     actions.translationX = 0f
                     info.alpha = 1f
+                    bigCount.alpha = 1f
                     toggle.rotation = 0f
                 }
             }
@@ -534,9 +620,15 @@ class DoubtAdapter(
             binding.tvDoubtNotePreview.setTextColor(palette.textSecondary)
             binding.tvDoubtContent.setTextColor(palette.textSecondary)
             binding.tvCustomTagsLine.setTextColor(palette.textTertiary)
-            binding.tvResolvedBadge.background = AppThemeManager.pillDrawable(palette.successContainer)
-            binding.tvResolvedBadge.setTextColor(palette.success)
-            binding.cbSolved.buttonTintList = ColorStateList.valueOf(palette.success)
+            binding.tvResolvedBadge.background = AppThemeManager.pillDrawable(
+                if (palette.isMono) palette.goldContainer else palette.successContainer
+            )
+            binding.tvResolvedBadge.setTextColor(
+                if (palette.isMono) palette.goldText else palette.success
+            )
+            binding.cbSolved.buttonTintList = ColorStateList.valueOf(
+                if (palette.isMono) palette.goldAccent else palette.success
+            )
             binding.btnShare.imageTintList = ColorStateList.valueOf(accent)
             binding.btnMore.imageTintList = ColorStateList.valueOf(palette.textSecondary)
             binding.cardThumbnail.setCardBackgroundColor(palette.inputBg)
@@ -611,7 +703,9 @@ class DoubtAdapter(
                         strokeWidthPx = (2f * density).toInt(),
                         strokeColor = accent
                     )
-                    binding.cardDoubtRoot.setCardBackgroundColor(palette.primaryContainer)
+                    binding.cardDoubtRoot.setCardBackgroundColor(
+                        if (palette.isMono) palette.surfaceHigh else palette.primaryContainer
+                    )
                 } else {
                     binding.ivSelectCheck.background = AppThemeManager.pillDrawable(
                         android.graphics.Color.TRANSPARENT,

@@ -35,13 +35,13 @@
             android:paddingHorizontal="@dimen/space_4"
             android:paddingBottom="@dimen/space_1">
 
-            <!-- Default App Bar Row -->
+            <!-- Default App Bar Row: Editorial Wordmark + Circular Pill Actions + Solid Black + Button -->
             <LinearLayout
                 android:id="@+id/layoutTopBarDefault"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
-                android:minHeight="48dp"
+                android:minHeight="52dp"
                 android:orientation="horizontal">
 
                 <ImageView
@@ -50,49 +50,72 @@
                     android:contentDescription="@string/app_name"
                     android:src="@drawable/ic_app_icon" />
 
-                <TextView
-                    android:id="@+id/tvAppTitle"
+                <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="10dp"
                     android:layout_weight="1"
-                    android:ellipsize="end"
-                    android:letterSpacing="-0.025"
-                    android:maxLines="1"
-                    android:text="@string/app_name"
-                    android:textColor="@color/text_primary"
-                    android:textSize="20sp"
-                    android:textStyle="bold" />
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/tvAppTitle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:letterSpacing="-0.035"
+                        android:maxLines="1"
+                        android:text="@string/app_name"
+                        android:textColor="@color/text_primary"
+                        android:textSize="20sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
 
                 <ImageButton
                     android:id="@+id/btnSearchToggle"
-                    android:layout_width="44dp"
-                    android:layout_height="@dimen/touch_target_min"
-                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/bg_status_dot"
+                    android:backgroundTint="@color/card_surface"
                     android:contentDescription="Search"
-                    android:padding="11dp"
+                    android:padding="10dp"
                     android:src="@drawable/ic_search"
-                    app:tint="@color/text_secondary" />
+                    app:tint="@color/text_primary" />
 
                 <ImageButton
                     android:id="@+id/btnExportAll"
-                    android:layout_width="44dp"
-                    android:layout_height="@dimen/touch_target_min"
-                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/bg_status_dot"
+                    android:backgroundTint="@color/card_surface"
                     android:contentDescription="Export"
-                    android:padding="11dp"
+                    android:padding="10dp"
                     android:src="@drawable/ic_copy"
-                    app:tint="@color/text_secondary" />
+                    app:tint="@color/text_primary" />
 
                 <ImageButton
                     android:id="@+id/btnSettings"
-                    android:layout_width="44dp"
-                    android:layout_height="@dimen/touch_target_min"
-                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/bg_status_dot"
+                    android:backgroundTint="@color/card_surface"
                     android:contentDescription="Settings"
-                    android:padding="11dp"
+                    android:padding="10dp"
                     android:src="@drawable/ic_settings"
                     app:tint="@color/text_primary" />
+
+                <ImageButton
+                    android:id="@+id/btnTopQuickAdd"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_status_dot"
+                    android:backgroundTint="@color/primary"
+                    android:contentDescription="Quick capture"
+                    android:padding="9dp"
+                    android:src="@drawable/ic_add"
+                    app:tint="@color/on_primary" />
             </LinearLayout>
 
             <!-- Morphing Expanded Search Bar -->
@@ -103,7 +126,7 @@
                 android:background="@drawable/bg_input_box"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
-                android:paddingStart="12dp"
+                android:paddingStart="14dp"
                 android:visibility="gone">
 
                 <ImageView
@@ -142,18 +165,39 @@
             </LinearLayout>
         </FrameLayout>
 
+        <!-- Compact Editorial Quick-Strip: Recent Capture Thumbnails & Subject Chips -->
+        <HorizontalScrollView
+            android:id="@+id/scrollMonoQuickStrip"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:clipToPadding="false"
+            android:overScrollMode="never"
+            android:paddingHorizontal="@dimen/space_4"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/layoutMonoQuickStrip"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
+
         <!-- Slim Collapsible Floating Bubble Card (Single-line when Off, springs open when On) -->
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/cardBubbleControl"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginHorizontal="@dimen/space_4"
-            android:layout_marginTop="4dp"
+            android:layout_marginTop="2dp"
             android:layout_marginBottom="10dp"
             app:cardBackgroundColor="@color/card_surface"
-            app:cardCornerRadius="@dimen/radius_lg"
+            app:cardCornerRadius="24dp"
             app:cardElevation="0dp"
-            app:strokeWidth="0dp">
+            app:strokeColor="@color/divider_subtle"
+            app:strokeWidth="1dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -368,7 +412,7 @@
                     android:focusable="true"
                     android:gravity="center"
                     android:text="@string/tab_recent"
-                    android:textColor="@color/primary"
+                    android:textColor="@color/on_primary"
                     android:textSize="13.5sp"
                     android:textStyle="bold" />
 
@@ -959,8 +1003,8 @@
                     android:layout_height="match_parent"
                     android:clipToPadding="false"
                     android:paddingStart="12dp"
-                    android:paddingEnd="24dp"
-                    android:paddingBottom="104dp" />
+                    android:paddingEnd="22dp"
+                    android:paddingBottom="116dp" />
 
                 <!-- Ghost Quick Jump Rail (Vault Folders / Items) sitting in outer right gutter -->
                 <com.romit.doubtbubble.ui.GhostJumpRailView
@@ -1248,7 +1292,7 @@
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
         android:layout_marginHorizontal="16dp"
-        android:layout_marginBottom="16dp"
+        android:layout_marginBottom="84dp"
         android:background="@drawable/bg_undo_bar"
         android:clickable="false"
         android:elevation="10dp"
@@ -1316,7 +1360,7 @@
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|end"
         android:layout_marginEnd="@dimen/space_4"
-        android:layout_marginBottom="86dp"
+        android:layout_marginBottom="148dp"
         android:clipChildren="false"
         android:clipToPadding="false"
         android:gravity="end"
@@ -1459,7 +1503,7 @@
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|end"
         android:layout_marginEnd="@dimen/space_4"
-        android:layout_marginBottom="@dimen/space_4"
+        android:layout_marginBottom="84dp"
         android:elevation="6dp"
         android:text="New Subject"
         android:textColor="@color/on_primary"
@@ -1467,6 +1511,80 @@
         app:backgroundTint="@color/primary"
         app:icon="@drawable/ic_add"
         app:iconTint="@color/on_primary" />
+
+    <!-- Minimal Floating Monochrome Bottom Navigation Dock -->
+    <LinearLayout
+        android:id="@+id/layoutMonoBottomDock"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="16dp"
+        android:elevation="10dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="6dp">
+
+        <ImageButton
+            android:id="@+id/btnDockHome"
+            android:layout_width="@dimen/mono_dock_size"
+            android:layout_height="@dimen/mono_dock_size"
+            android:layout_marginHorizontal="5dp"
+            android:background="@drawable/bg_status_dot"
+            android:backgroundTint="@color/primary"
+            android:contentDescription="Recent home"
+            android:padding="12dp"
+            android:src="@drawable/ic_home"
+            app:tint="@color/on_primary" />
+
+        <ImageButton
+            android:id="@+id/btnDockVault"
+            android:layout_width="@dimen/mono_dock_size"
+            android:layout_height="@dimen/mono_dock_size"
+            android:layout_marginHorizontal="5dp"
+            android:background="@drawable/bg_status_dot"
+            android:backgroundTint="@color/card_surface"
+            android:contentDescription="Vault folders"
+            android:padding="12dp"
+            android:src="@drawable/ic_folder"
+            app:tint="@color/text_primary" />
+
+        <ImageButton
+            android:id="@+id/btnDockOverview"
+            android:layout_width="@dimen/mono_dock_size"
+            android:layout_height="@dimen/mono_dock_size"
+            android:layout_marginHorizontal="5dp"
+            android:background="@drawable/bg_status_dot"
+            android:backgroundTint="@color/card_surface"
+            android:contentDescription="Overview and tags"
+            android:padding="12dp"
+            android:src="@drawable/ic_grid_overview"
+            app:tint="@color/text_primary" />
+
+        <ImageButton
+            android:id="@+id/btnDockRevise"
+            android:layout_width="@dimen/mono_dock_size"
+            android:layout_height="@dimen/mono_dock_size"
+            android:layout_marginHorizontal="5dp"
+            android:background="@drawable/bg_status_dot"
+            android:backgroundTint="@color/card_surface"
+            android:contentDescription="Revise doubts"
+            android:padding="12dp"
+            android:src="@drawable/ic_play"
+            app:tint="@color/text_primary" />
+
+        <ImageButton
+            android:id="@+id/btnDockSearch"
+            android:layout_width="@dimen/mono_dock_size"
+            android:layout_height="@dimen/mono_dock_size"
+            android:layout_marginHorizontal="5dp"
+            android:background="@drawable/bg_status_dot"
+            android:backgroundTint="@color/card_surface"
+            android:contentDescription="Search"
+            android:padding="12dp"
+            android:src="@drawable/ic_search"
+            app:tint="@color/text_primary" />
+    </LinearLayout>
 
     <!-- Long-Press Floating Peek Preview Overlay (releases on finger lift; slide down to Select) -->
     <FrameLayout

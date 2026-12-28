@@ -4,26 +4,27 @@
     android:id="@+id/cardDoubtRoot"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginStart="4dp"
-    android:layout_marginEnd="4dp"
-    android:layout_marginBottom="13dp"
+    android:layout_marginStart="2dp"
+    android:layout_marginEnd="2dp"
+    android:layout_marginBottom="12dp"
     android:clickable="true"
     android:focusable="true"
     android:longClickable="true"
     app:cardBackgroundColor="@color/card_surface"
-    app:cardCornerRadius="@dimen/radius_lg"
+    app:cardCornerRadius="22dp"
     app:cardElevation="0dp"
     app:rippleColor="@color/ripple_subtle"
-    app:strokeWidth="0dp">
+    app:strokeColor="@color/divider_subtle"
+    app:strokeWidth="1dp">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:paddingStart="16dp"
-        android:paddingTop="12dp"
-        android:paddingEnd="8dp"
-        android:paddingBottom="8dp">
+        android:paddingStart="18dp"
+        android:paddingTop="14dp"
+        android:paddingEnd="10dp"
+        android:paddingBottom="10dp">
 
         <!-- Row 1: Prominent Title + Muted Meta-Line on left, optional Solved pill + 48dp Checkbox on right -->
         <LinearLayout
@@ -38,29 +39,30 @@
                 android:layout_weight="1"
                 android:orientation="vertical"
                 android:paddingTop="4dp"
-                android:paddingEnd="6dp">
+                android:paddingEnd="8dp">
 
                 <TextView
                     android:id="@+id/tvDoubtTitle"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
-                    android:letterSpacing="-0.01"
+                    android:letterSpacing="-0.02"
                     android:maxLines="2"
                     android:textColor="@color/text_primary"
-                    android:textSize="16sp"
+                    android:textSize="16.5sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/tvCardMetaLine"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="3dp"
+                    android:layout_marginTop="4dp"
                     android:ellipsize="end"
                     android:fontFeatureSettings="tnum"
+                    android:letterSpacing="0.02"
                     android:maxLines="1"
                     android:textColor="@color/text_tertiary"
-                    android:textSize="12sp" />
+                    android:textSize="11.5sp" />
             </LinearLayout>
 
             <TextView
@@ -70,10 +72,11 @@
                 android:layout_gravity="center_vertical"
                 android:layout_marginEnd="2dp"
                 android:background="@drawable/bg_resolved_badge"
-                android:paddingHorizontal="8dp"
+                android:letterSpacing="0.02"
+                android:paddingHorizontal="9dp"
                 android:paddingVertical="3dp"
                 android:text="Solved"
-                android:textColor="@color/success"
+                android:textColor="@color/mono_gold_text"
                 android:textSize="10.5sp"
                 android:textStyle="bold"
                 android:visibility="gone" />
@@ -82,7 +85,7 @@
                 android:id="@+id/cbSolved"
                 android:layout_width="@dimen/touch_target_min"
                 android:layout_height="@dimen/touch_target_min"
-                android:buttonTint="@color/success"
+                android:buttonTint="@color/mono_gold"
                 android:contentDescription="Mark as solved"
                 android:gravity="center"
                 android:minWidth="@dimen/touch_target_min"
@@ -107,7 +110,7 @@
             </FrameLayout>
         </LinearLayout>
 
-        <!-- Row 2: Screenshot Doubt Note Preview (comfortable reading hierarchy) -->
+        <!-- Row 2: Screenshot Doubt Note Preview -->
         <TextView
             android:id="@+id/tvDoubtNotePreview"
             android:layout_width="match_parent"
@@ -122,12 +125,12 @@
             android:textSize="14sp"
             android:visibility="gone" />
 
-        <!-- Row 3: Clean Rounded Screenshot Thumbnail (12dp corners, centerCrop, borderless) -->
+        <!-- Row 3: Clean Rounded Screenshot Thumbnail (16dp corners, centerCrop) -->
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/cardThumbnail"
             android:layout_width="match_parent"
             android:layout_height="@dimen/card_thumb_height"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="12dp"
             android:layout_marginEnd="8dp"
             android:clickable="true"
             android:focusable="true"
@@ -149,7 +152,7 @@
                 app:shapeAppearanceOverlay="@style/ShapeAppearanceOverlay.DoubtBubble.Thumbnail" />
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Row 4: Text Body Preview (for text-only doubts/notes) -->
+        <!-- Row 4: Text Body Preview -->
         <TextView
             android:id="@+id/tvDoubtContent"
             android:layout_width="match_parent"
@@ -167,7 +170,7 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
+            android:layout_marginTop="6dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
@@ -177,14 +180,15 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:ellipsize="end"
+                android:letterSpacing="0.01"
                 android:maxLines="1"
                 android:textColor="@color/text_tertiary"
                 android:textSize="11.5sp" />
 
             <ImageButton
                 android:id="@+id/btnShare"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Share question"
                 android:padding="11dp"
@@ -193,8 +197,8 @@
 
             <ImageButton
                 android:id="@+id/btnMore"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="More actions"
                 android:padding="11dp"

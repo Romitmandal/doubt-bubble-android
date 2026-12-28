@@ -88,6 +88,19 @@ class ProgressRingView @JvmOverloads constructor(
         invalidate()
     }
 
+    fun setRingColors(
+        accent: Int,
+        track: Int,
+        text: Int,
+        success: Int
+    ) {
+        accentColor = accent
+        trackPaint.color = track
+        textPrimaryColor = text
+        successColor = success
+        invalidate()
+    }
+
     fun setProgress(
         solved: Int,
         total: Int,

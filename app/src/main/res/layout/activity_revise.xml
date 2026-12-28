@@ -12,6 +12,144 @@
         android:layout_height="match_parent"
         android:orientation="vertical">
 
+        <!-- Editorial Monochrome Top Header: Close + Giant Tabular Counter + Metadata + Doubt|Solution Pill -->
+        <LinearLayout
+            android:id="@+id/layoutReviseHeader"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="16dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="8dp">
+
+            <ImageButton
+                android:id="@+id/btnReviseBack"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_status_dot"
+                android:backgroundTint="@color/card_surface"
+                android:contentDescription="Close revise"
+                android:padding="10dp"
+                android:src="@drawable/ic_arrow_back"
+                app:tint="@color/text_primary" />
+
+            <!-- Giant Editorial Index / Counter -->
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:baselineAligned="true"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/tvReviseIndexCurrent"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFeatureSettings="tnum"
+                    android:includeFontPadding="false"
+                    android:letterSpacing="-0.045"
+                    android:text="01"
+                    android:textColor="@color/text_primary"
+                    android:textSize="36sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvReviseIndexTotal"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:fontFeatureSettings="tnum"
+                    android:includeFontPadding="false"
+                    android:text="/ 01"
+                    android:textColor="@color/text_tertiary"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Concise Chapter / Tag Metadata -->
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <View
+                        android:id="@+id/vReviseGoldDot"
+                        android:layout_width="6dp"
+                        android:layout_height="6dp"
+                        android:layout_marginEnd="5dp"
+                        android:background="@drawable/bg_status_dot"
+                        android:backgroundTint="@color/mono_gold" />
+
+                    <TextView
+                        android:id="@+id/tvReviseMetaTitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:letterSpacing="-0.01"
+                        android:maxLines="1"
+                        android:textColor="@color/text_primary"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/tvReviseMetaTags"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="@color/text_tertiary"
+                    android:textSize="10.5sp" />
+            </LinearLayout>
+
+            <!-- Minimal Monochrome Doubt | Solution Pill Toggle -->
+            <LinearLayout
+                android:id="@+id/layoutReviseFlipToggle"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:background="@drawable/bg_segmented_track"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:padding="3dp">
+
+                <TextView
+                    android:id="@+id/pillReviseDoubt"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="9dp"
+                    android:text="Doubt"
+                    android:textColor="@color/text_primary"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/pillReviseSolution"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="9dp"
+                    android:text="Sol"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </LinearLayout>
+
         <!-- Minimal Full-View Active Recall Pager -->
         <FrameLayout
             android:id="@+id/layoutReviseDeck"
@@ -25,7 +163,7 @@
                 android:layout_height="match_parent"
                 android:overScrollMode="never" />
 
-            <!-- Subtle low-opacity edge arrows (identical minimal chevron style) -->
+            <!-- Subtle low-opacity edge arrows -->
             <ImageButton
                 android:id="@+id/btnRevisePrev"
                 android:layout_width="44dp"
@@ -56,7 +194,7 @@
                 app:tint="@color/text_primary" />
         </FrameLayout>
 
-        <!-- Bottom Action Buttons: Still Stuck / Got It! with Center Flip Toggle (Doubt / Solution) -->
+        <!-- Bottom Action Buttons: Monochrome Still Stuck / Flip / Got It! -->
         <LinearLayout
             android:id="@+id/layoutReviseActions"
             android:layout_width="match_parent"
@@ -71,13 +209,13 @@
                 android:id="@+id/btnReviseStuck"
                 style="@style/Widget.Material3.Button.TonalButton"
                 android:layout_width="0dp"
-                android:layout_height="52dp"
+                android:layout_height="54dp"
                 android:layout_weight="1"
                 android:minHeight="48dp"
                 android:text="Still Stuck"
-                android:textColor="@color/category_or_text"
+                android:textColor="@color/text_primary"
                 android:textSize="14sp"
-                app:backgroundTint="@color/category_or_bg"
+                app:backgroundTint="@color/surface_container_high"
                 app:cornerRadius="999dp"
                 app:iconGravity="textStart"
                 app:iconPadding="6dp"
@@ -85,32 +223,33 @@
 
             <ImageButton
                 android:id="@+id/btnReviseModeToggle"
-                android:layout_width="@dimen/touch_target_min"
-                android:layout_height="@dimen/touch_target_min"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:layout_marginHorizontal="10dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
+                android:background="@drawable/bg_status_dot"
+                android:backgroundTint="@color/card_surface"
                 android:contentDescription="Toggle Doubt and Solution buttons"
                 android:padding="13dp"
                 android:src="@drawable/ic_info"
-                app:tint="@color/text_secondary" />
+                app:tint="@color/text_primary" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnReviseGotIt"
                 style="@style/Widget.Material3.Button"
                 android:layout_width="0dp"
-                android:layout_height="52dp"
+                android:layout_height="54dp"
                 android:layout_weight="1"
                 android:minHeight="48dp"
                 android:text="Got It!"
                 android:textColor="@color/on_primary"
                 android:textSize="14sp"
-                app:backgroundTint="@color/success"
+                app:backgroundTint="@color/primary"
                 app:cornerRadius="999dp"
                 app:icon="@drawable/ic_check"
                 app:iconGravity="textStart"
                 app:iconPadding="6dp"
                 app:iconSize="18dp"
-                app:iconTint="@color/on_primary" />
+                app:iconTint="@color/mono_gold" />
         </LinearLayout>
 
         <!-- Completion Summary -->
@@ -120,13 +259,13 @@
             android:layout_height="match_parent"
             android:gravity="center"
             android:orientation="vertical"
-            android:paddingHorizontal="24dp"
+            android:paddingHorizontal="28dp"
             android:visibility="gone">
 
             <FrameLayout
                 android:id="@+id/bgReviseCompleteBadge"
-                android:layout_width="76dp"
-                android:layout_height="76dp"
+                android:layout_width="80dp"
+                android:layout_height="80dp"
                 android:layout_marginBottom="@dimen/space_4"
                 android:background="@drawable/bg_resolved_badge">
 
@@ -137,7 +276,7 @@
                     android:layout_gravity="center"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_check"
-                    app:tint="@color/success" />
+                    app:tint="@color/mono_gold_text" />
             </FrameLayout>
 
             <TextView
@@ -146,16 +285,17 @@
                 android:layout_height="wrap_content"
                 android:fontFeatureSettings="tnum"
                 android:gravity="center"
+                android:letterSpacing="-0.03"
                 android:text="0/0 Mastered"
                 android:textColor="@color/text_primary"
-                android:textSize="22sp"
+                android:textSize="28sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/tvReviseSummarySubtitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="8dp"
                 android:gravity="center"
                 android:text="Every card you mastered is now marked Solved in your Vault."
                 android:textColor="@color/text_secondary"
@@ -171,7 +311,7 @@
                     android:id="@+id/btnReviseAgain"
                     style="@style/Widget.Material3.Button.OutlinedButton"
                     android:layout_width="0dp"
-                    android:layout_height="52dp"
+                    android:layout_height="54dp"
                     android:layout_marginEnd="6dp"
                     android:layout_weight="1"
                     android:text="Revise Again"
@@ -183,7 +323,7 @@
                     android:id="@+id/btnReviseDone"
                     style="@style/Widget.Material3.Button"
                     android:layout_width="0dp"
-                    android:layout_height="52dp"
+                    android:layout_height="54dp"
                     android:layout_marginStart="6dp"
                     android:layout_weight="1"
                     android:text="Done"

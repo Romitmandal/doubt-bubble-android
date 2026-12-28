@@ -30,7 +30,7 @@ android {
 
     buildTypes {
         getByName("debug") {
-            applicationIdSuffix = ".dev"
+            applicationIdSuffix = ".monodev"
             signingConfig = signingConfigs.getByName("debug")
         }
         release {

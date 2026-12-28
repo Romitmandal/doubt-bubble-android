@@ -90,20 +90,61 @@ class VaultAdapter(
             binding.root.alpha = 1f
             val ctx = binding.root.context
             val palette = AppThemeManager.palette(ctx)
+            val density = ctx.resources.displayMetrics.density
             val subject = row.subject
             val tint = AppThemeManager.resolveSubjectTint(subject.name, subject.colorHex, palette)
-            AppThemeManager.applyCardChrome(binding.root, palette)
-            binding.tvSubjectName.setTextColor(palette.textPrimary)
-            binding.tvSubjectMeta.setTextColor(palette.textTertiary)
-            binding.btnSubjectMore.imageTintList = ColorStateList.valueOf(palette.textTertiary)
-            binding.vSubjectAccentBar.backgroundTintList = ColorStateList.valueOf(tint.color)
+            val isFocal = palette.isMono && bindingAdapterPosition == 0
+            val pending = (row.totalCount - row.solvedCount).coerceAtLeast(0)
+            val numeralValue = if (row.totalCount > 0 && pending > 0) pending else row.totalCount
+
+            if (isFocal) {
+                binding.cardSubjectRoot.setCardBackgroundColor(palette.focalSurface)
+                binding.cardSubjectRoot.radius = 26f * density
+                binding.cardSubjectRoot.strokeWidth = 0
+                binding.cardSubjectRoot.cardElevation = 0f
+                binding.cardSubjectRoot.rippleColor = ColorStateList.valueOf(
+                    androidx.core.graphics.ColorUtils.setAlphaComponent(palette.focalOnSurface, 36)
+                )
+                binding.tvSubjectName.setTextColor(palette.focalOnSurface)
+                binding.tvSubjectMeta.setTextColor(palette.focalMuted)
+                binding.tvSubjectBigCount.setTextColor(palette.focalOnSurface)
+                binding.btnSubjectMore.imageTintList = ColorStateList.valueOf(palette.focalMuted)
+                binding.vSubjectAccentBar.backgroundTintList = ColorStateList.valueOf(palette.goldAccent)
+                binding.ringSubjectProgress.setRingColors(
+                    accent = palette.goldAccent,
+                    track = palette.focalDivider,
+                    text = palette.focalOnSurface,
+                    success = palette.goldAccent
+                )
+            } else {
+                binding.cardSubjectRoot.setCardBackgroundColor(if (palette.isMono) palette.surfaceHigh else palette.card)
+                binding.cardSubjectRoot.radius = 26f * density
+                binding.cardSubjectRoot.strokeWidth = 0
+                binding.cardSubjectRoot.cardElevation = 0f
+                binding.cardSubjectRoot.rippleColor = ColorStateList.valueOf(palette.rippleSubtle)
+                binding.tvSubjectName.setTextColor(palette.textPrimary)
+                binding.tvSubjectMeta.setTextColor(palette.textTertiary)
+                binding.tvSubjectBigCount.setTextColor(palette.textPrimary)
+                binding.btnSubjectMore.imageTintList = ColorStateList.valueOf(palette.textTertiary)
+                binding.vSubjectAccentBar.backgroundTintList = ColorStateList.valueOf(
+                    if (palette.isMono && row.totalCount > 0 && pending == 0) palette.goldAccent else tint.color
+                )
+                binding.ringSubjectProgress.setRingColors(
+                    accent = if (palette.isMono) palette.primary else tint.color,
+                    track = palette.divider,
+                    text = palette.textPrimary,
+                    success = if (palette.isMono) palette.goldAccent else palette.success
+                )
+            }
+
             binding.tvSubjectName.text = subject.name
             val chLabel = if (row.chapterCount == 1) "1 folder" else "${row.chapterCount} folders"
             val itemLabel = if (row.totalCount == 1) "1 item" else "${row.totalCount} items"
-            binding.tvSubjectMeta.text = "$chLabel • $itemLabel"
+            val statusSuffix = if (row.totalCount > 0 && pending == 0) " • All solved" else if (row.solvedCount > 0) " • ${row.solvedCount} solved" else ""
+            binding.tvSubjectMeta.text = "$chLabel • $itemLabel$statusSuffix"
+            binding.tvSubjectBigCount.text = String.format(java.util.Locale.US, "%02d", numeralValue)
 
             binding.ringSubjectProgress.onCompleted100 = onRingCompleted100
-            binding.ringSubjectProgress.setAccentColor(tint.color)
             val subKey = "sub:${subject.id}"
             val prevSub = lastSeenFolderStats[subKey]
             val subJustCompleted = prevSub != null && prevSub.second > 0 &&
@@ -161,18 +202,62 @@ class VaultAdapter(
             binding.root.alpha = 1f
             val ctx = binding.root.context
             val palette = AppThemeManager.palette(ctx)
+            val density = ctx.resources.displayMetrics.density
             val chapter = row.chapter
             val tint = AppThemeManager.resolveSubjectTint(null, row.accentColorHex, palette)
-            AppThemeManager.applyCardChrome(binding.root, palette)
-            binding.tvChapterName.setTextColor(palette.textPrimary)
-            binding.tvChapterMeta.setTextColor(palette.textTertiary)
-            binding.btnChapterMore.imageTintList = ColorStateList.valueOf(palette.textTertiary)
-            AppThemeManager.applyIconTile(
-                tile = binding.layoutChapterIconTile,
-                icon = binding.ivChapterIcon,
-                bgColor = tint.containerBg,
-                iconTint = tint.color
-            )
+            val isFocal = palette.isMono && bindingAdapterPosition == 0
+            val pending = (row.totalCount - row.solvedCount).coerceAtLeast(0)
+            val numeralValue = if (row.totalCount > 0 && pending > 0) pending else row.totalCount
+
+            if (isFocal) {
+                binding.cardChapterRoot.setCardBackgroundColor(palette.focalSurface)
+                binding.cardChapterRoot.radius = 24f * density
+                binding.cardChapterRoot.strokeWidth = 0
+                binding.cardChapterRoot.cardElevation = 0f
+                binding.cardChapterRoot.rippleColor = ColorStateList.valueOf(
+                    androidx.core.graphics.ColorUtils.setAlphaComponent(palette.focalOnSurface, 36)
+                )
+                binding.tvChapterName.setTextColor(palette.focalOnSurface)
+                binding.tvChapterMeta.setTextColor(palette.focalMuted)
+                binding.tvChapterBigCount.setTextColor(palette.focalOnSurface)
+                binding.btnChapterMore.imageTintList = ColorStateList.valueOf(palette.focalMuted)
+                AppThemeManager.applyIconTile(
+                    tile = binding.layoutChapterIconTile,
+                    icon = binding.ivChapterIcon,
+                    bgColor = palette.focalDivider,
+                    iconTint = palette.focalOnSurface,
+                    radiusDp = 12f
+                )
+                binding.ringChapterProgress.setRingColors(
+                    accent = palette.goldAccent,
+                    track = palette.focalDivider,
+                    text = palette.focalOnSurface,
+                    success = palette.goldAccent
+                )
+            } else {
+                binding.cardChapterRoot.setCardBackgroundColor(if (palette.isMono) palette.surfaceHigh else palette.card)
+                binding.cardChapterRoot.radius = 24f * density
+                binding.cardChapterRoot.strokeWidth = 0
+                binding.cardChapterRoot.cardElevation = 0f
+                binding.cardChapterRoot.rippleColor = ColorStateList.valueOf(palette.rippleSubtle)
+                binding.tvChapterName.setTextColor(palette.textPrimary)
+                binding.tvChapterMeta.setTextColor(palette.textTertiary)
+                binding.tvChapterBigCount.setTextColor(palette.textPrimary)
+                binding.btnChapterMore.imageTintList = ColorStateList.valueOf(palette.textTertiary)
+                AppThemeManager.applyIconTile(
+                    tile = binding.layoutChapterIconTile,
+                    icon = binding.ivChapterIcon,
+                    bgColor = if (palette.isMono) palette.card else tint.containerBg,
+                    iconTint = if (palette.isMono) palette.primary else tint.color,
+                    radiusDp = 12f
+                )
+                binding.ringChapterProgress.setRingColors(
+                    accent = if (palette.isMono) palette.primary else tint.color,
+                    track = palette.divider,
+                    text = palette.textPrimary,
+                    success = if (palette.isMono) palette.goldAccent else palette.success
+                )
+            }
             binding.tvChapterName.text = chapter.name
 
             val parts = mutableListOf<String>()
@@ -184,10 +269,13 @@ class VaultAdapter(
             if (row.doubtCount > 0) {
                 parts.add("${row.doubtCount} ${if (row.doubtCount == 1) "Doubt" else "Doubts"}")
             }
+            if (row.totalCount > 0 && pending == 0) {
+                parts.add("All solved")
+            }
             binding.tvChapterMeta.text = parts.joinToString(" • ")
+            binding.tvChapterBigCount.text = String.format(java.util.Locale.US, "%02d", numeralValue)
 
             binding.ringChapterProgress.onCompleted100 = onRingCompleted100
-            binding.ringChapterProgress.setAccentColor(tint.color)
             val chKey = "ch:${chapter.id}"
             val prevCh = lastSeenFolderStats[chKey]
             val chJustCompleted = prevCh != null && prevCh.second > 0 &&

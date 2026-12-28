@@ -269,7 +269,7 @@
                         android:layout_gravity="center"
                         android:importantForAccessibility="no"
                         android:src="@drawable/ic_bulb"
-                        app:tint="#5CE0A0" />
+                        app:tint="@color/mono_gold" />
 
                     <View
                         android:id="@+id/vViewerSolutionDot"
@@ -447,7 +447,7 @@
                     android:layout_gravity="center"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_dock_tools"
-                    app:tint="#A8CCFF" />
+                    app:tint="#F4F4F0" />
 
                 <ImageView
                     android:id="@+id/ivViewerDockCloseIcon"
@@ -458,7 +458,7 @@
                     android:importantForAccessibility="no"
                     android:rotation="-90"
                     android:src="@drawable/ic_close"
-                    app:tint="@color/viewer_text_primary" />
+                    app:tint="#0E0E0E" />
             </FrameLayout>
         </FrameLayout>
 

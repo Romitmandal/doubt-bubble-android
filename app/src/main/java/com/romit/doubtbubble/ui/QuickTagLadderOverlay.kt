@@ -1263,7 +1263,7 @@ class QuickTagLadderOverlay(
                     val iconSize = (15f * density).toInt()
                     layoutParams = FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER)
                     setImageResource(R.drawable.ic_tag)
-                    imageTintList = ColorStateList.valueOf(palette.primary)
+                    imageTintList = ColorStateList.valueOf(palette.onPrimaryContainer)
                 }
             )
         }
@@ -1315,7 +1315,7 @@ class QuickTagLadderOverlay(
             label = "Rename tag",
             iconRes = R.drawable.ic_edit,
             iconTileBg = palette.primaryContainer,
-            iconTint = palette.primary,
+            iconTint = palette.onPrimaryContainer,
             textColor = palette.textPrimary,
             rippleColor = palette.rippleSubtle,
             density = density
@@ -1793,7 +1793,7 @@ class QuickTagLadderOverlay(
                             val iconSize = (19f * density).toInt()
                             layoutParams = FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER)
                             setImageResource(R.drawable.ic_edit)
-                            imageTintList = ColorStateList.valueOf(palette.primary)
+                            imageTintList = ColorStateList.valueOf(palette.onPrimaryContainer)
                         }
                     )
                 }
