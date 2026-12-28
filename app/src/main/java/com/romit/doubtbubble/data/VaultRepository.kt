@@ -290,11 +290,15 @@ class VaultRepository private constructor(context: Context) {
         if (cleanName.isEmpty()) return false
         var changed = false
         synchronized(lock) {
-            if (loadFailedOnExistingData) return false
+            if (loadFailedOnExistingData) {
+                lastWriteError = lastLoadError ?: "Vault storage is read-only"
+                return false
+            }
             val idx = subjects.indexOfFirst { it.id == id }
             if (idx >= 0) {
                 val cur = subjects[idx]
-                val nextColor = newColorHex?.takeIf { it.startsWith("#") } ?: cur.colorHex
+                val nextColor = newColorHex?.takeIf { it.startsWith("#") && (it.length == 7 || it.length == 9) }
+                    ?: cur.colorHex
                 val next = cur.copy(name = cleanName, colorHex = nextColor)
                 if (next != cur) {
                     subjects[idx] = next
@@ -303,6 +307,8 @@ class VaultRepository private constructor(context: Context) {
                     } else {
                         subjects[idx] = cur
                     }
+                } else {
+                    lastWriteError = null
                 }
             }
         }
@@ -394,7 +400,10 @@ class VaultRepository private constructor(context: Context) {
         if (cleanName.isEmpty()) return false
         var changed = false
         synchronized(lock) {
-            if (loadFailedOnExistingData) return false
+            if (loadFailedOnExistingData) {
+                lastWriteError = lastLoadError ?: "Vault storage is read-only"
+                return false
+            }
             val idx = chapters.indexOfFirst { it.id == id }
             if (idx >= 0) {
                 val cur = chapters[idx]
@@ -405,6 +414,8 @@ class VaultRepository private constructor(context: Context) {
                     } else {
                         chapters[idx] = cur
                     }
+                } else {
+                    lastWriteError = null
                 }
             }
         }
@@ -880,7 +891,7 @@ class VaultRepository private constructor(context: Context) {
                         id = id,
                         name = name,
                         colorHex = obj.optString("colorHex", defaultColorHex)
-                            .takeIf { it.startsWith("#") } ?: defaultColorHex,
+                            .takeIf { it.startsWith("#") && (it.length == 7 || it.length == 9) } ?: defaultColorHex,
                         sortOrder = obj.optInt("sortOrder", i),
                         createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis())
                     )

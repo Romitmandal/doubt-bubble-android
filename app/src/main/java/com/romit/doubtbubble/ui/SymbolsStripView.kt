@@ -132,6 +132,7 @@ class SymbolsStripView @JvmOverloads constructor(
     }
 
     fun setTargetProvider(provider: () -> EditText?) {
+        attachedTarget = null
         targetProvider = provider
         refreshActiveStates()
     }

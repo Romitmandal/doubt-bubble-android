@@ -235,18 +235,21 @@
                     <FrameLayout
                         android:id="@+id/layoutActiveSessionChip"
                         android:layout_width="match_parent"
-                        android:layout_height="46dp"
+                        android:layout_height="wrap_content"
                         android:background="?attr/selectableItemBackground"
                         android:clickable="true"
                         android:focusable="true"
+                        android:minHeight="@dimen/touch_target_min"
                         android:paddingStart="16dp"
                         android:paddingEnd="6dp">
 
                         <LinearLayout
                             android:layout_width="match_parent"
-                            android:layout_height="match_parent"
+                            android:layout_height="wrap_content"
                             android:gravity="center_vertical"
-                            android:orientation="horizontal">
+                            android:minHeight="@dimen/touch_target_min"
+                            android:orientation="horizontal"
+                            android:paddingBottom="4dp">
 
                             <ImageView
                                 android:id="@+id/ivMainTimerIcon"

@@ -220,6 +220,13 @@ class GhostJumpRailView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         glowAnim?.cancel()
+        if (isScrubbing) {
+            isScrubbing = false
+            lastJumpedIndex = -1
+            currentGlow = 0f
+            parent?.requestDisallowInterceptTouchEvent(false)
+            onBubbleUpdate?.invoke(false, 0f, "")
+        }
         attachedRecyclerView?.removeOnScrollListener(scrollListener)
         super.onDetachedFromWindow()
     }

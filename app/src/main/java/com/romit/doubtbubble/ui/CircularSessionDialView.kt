@@ -21,6 +21,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -60,7 +61,6 @@ class CircularSessionDialView @JvmOverloads constructor(
     private var hourRingStroke = 0f
     private var centerR = 0f
     private var amPmCenterY = 0f
-    private var amPmHitR = 0f
 
     private var activeZone = DragZone.NONE
     private var downX = 0f
@@ -263,7 +263,6 @@ class CircularSessionDialView @JvmOverloads constructor(
         hourRingStroke = maxR * 0.18f
         centerR = maxR * 0.455f
         amPmCenterY = cy + centerR * 0.54f
-        amPmHitR = centerR * 0.34f
 
         outerArcRect.set(cx - outerR, cy - outerR, cx + outerR, cy + outerR)
 
@@ -528,8 +527,8 @@ class CircularSessionDialView @JvmOverloads constructor(
                 downY = y
                 activeZone = when {
                     dist <= centerR -> {
-                        val dAmPm = hypot((x - cx).toDouble(), (y - amPmCenterY).toDouble()).toFloat()
-                        if (dAmPm <= amPmHitR) DragZone.AM_PM else DragZone.CENTER
+                        val hitAmPm = abs(x - cx) <= centerR * 0.38f && abs(y - amPmCenterY) <= centerR * 0.20f
+                        if (hitAmPm) DragZone.AM_PM else DragZone.CENTER
                     }
                     dist <= maxR * 0.745f -> {
                         parent?.requestDisallowInterceptTouchEvent(true)

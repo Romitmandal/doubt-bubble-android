@@ -695,7 +695,7 @@ class DoubtAdapter(
                     )
                 } else {
                     binding.tvDoubtContent.visibility = View.VISIBLE
-                    binding.tvDoubtContent.text = "(No text details)"
+                    binding.tvDoubtContent.text = if (imgPath != null) "(Image missing)" else "(No text details)"
                 }
             }
 

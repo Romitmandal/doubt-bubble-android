@@ -203,10 +203,12 @@ object QuickTagStore {
     fun saveCustomTag(context: Context, rawTag: String): String? {
         val clean = normalizeInputTag(rawTag)
         if (clean.isEmpty() || clean.equals(DoubtItem.TAG_COPY, ignoreCase = true)) return null
-        val list = readSavedCustomTags(context)
-        if (list.none { it.equals(clean, ignoreCase = true) }) {
-            list.add(clean)
-            prefs(context).edit().putString(KEY_CUSTOM_TAGS, encodeTags(list)).apply()
+        if (!isBuiltInPreset(clean)) {
+            val list = readSavedCustomTags(context)
+            if (list.none { it.equals(clean, ignoreCase = true) }) {
+                list.add(clean)
+                prefs(context).edit().putString(KEY_CUSTOM_TAGS, encodeTags(list)).apply()
+            }
         }
         recordTagUsed(context, clean)
         return clean
@@ -477,6 +479,26 @@ class QuickTagLadderOverlay(
     private fun isHostAlive(): Boolean =
         context !is Activity || (!context.isFinishing && !context.isDestroyed)
 
+    private fun safeSystemInsets() =
+        if (rootContainer.fitsSystemWindows) {
+            null
+        } else {
+            ViewCompat.getRootWindowInsets(rootContainer)
+                ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        }
+
+    fun handleBackPress(): Boolean {
+        if (activePopoverLayer != null) {
+            dismissActionPopover(animate = true)
+            return true
+        }
+        if (isShowing) {
+            dismiss(animate = true)
+            return true
+        }
+        return false
+    }
+
     fun show() {
         if (!isHostAlive()) return
         if (getCurrentItem() == null) return
@@ -497,8 +519,7 @@ class QuickTagLadderOverlay(
         val freshItem = repository.getDoubtById(current.id) ?: current
         val appliedKeys = freshItem.tags.map { it.lowercase(Locale.ROOT) }.toSet()
 
-        val insets = ViewCompat.getRootWindowInsets(rootContainer)
-            ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        val insets = safeSystemInsets()
         val topMargin = (insets?.top ?: 0) + (10f * density).toInt()
         val startMargin = (insets?.left ?: 0) + (10f * density).toInt()
         val bottomInset = (insets?.bottom ?: 0) + (14f * density).toInt()
@@ -714,9 +735,7 @@ class QuickTagLadderOverlay(
 
     fun dismiss(animate: Boolean = true, notifyDismissed: Boolean = true) {
         cancelAllTimers()
-        if (!animate) {
-            dismissDialogsSafely()
-        }
+        dismissDialogsSafely()
         val view = backdropView ?: return
         if (isDismissing && animate) return
         if (!animate || MotionTokens.isReducedMotion(context)) {
@@ -728,6 +747,7 @@ class QuickTagLadderOverlay(
             activeNoticePill = null
             activeUndoPill = null
             pendingUndo = null
+            tagRowViews.forEach { MotionTokens.cancelAllSprings(it) }
             tagRowViews.clear()
             isDismissing = false
             isExpanded = false
@@ -737,6 +757,7 @@ class QuickTagLadderOverlay(
             return
         }
         isDismissing = true
+        tagRowViews.forEach { MotionTokens.cancelAllSprings(it) }
         view.animate().cancel()
         view.animate()
             .alpha(0f)
@@ -752,12 +773,13 @@ class QuickTagLadderOverlay(
                     activeNoticePill = null
                     activeUndoPill = null
                     pendingUndo = null
+                    tagRowViews.forEach { MotionTokens.cancelAllSprings(it) }
                     tagRowViews.clear()
+                    isDismissing = false
+                    isExpanded = false
+                    rootContainer.removeView(view)
+                    if (notifyDismissed) onDismissed?.invoke()
                 }
-                isDismissing = false
-                isExpanded = false
-                rootContainer.removeView(view)
-                if (notifyDismissed) onDismissed?.invoke()
             }
             .start()
     }
@@ -1186,8 +1208,7 @@ class QuickTagLadderOverlay(
             setOnClickListener { dismissActionPopover(animate = true) }
         }
 
-        val insets = ViewCompat.getRootWindowInsets(rootContainer)
-            ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        val insets = safeSystemInsets()
         val safePad = (12f * density).toInt()
         val safeLeft = (insets?.left ?: 0) + safePad
         val safeTop = (insets?.top ?: 0) + safePad
@@ -1366,7 +1387,7 @@ class QuickTagLadderOverlay(
         card.layoutParams = FrameLayout.LayoutParams(
             cardWidth,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.START
+            Gravity.TOP or Gravity.LEFT
         ).apply {
             leftMargin = targetLeft
             topMargin = targetTop
@@ -1512,8 +1533,7 @@ class QuickTagLadderOverlay(
 
         val palette = AppThemeManager.palette(context)
         val density = context.resources.displayMetrics.density
-        val insets = ViewCompat.getRootWindowInsets(rootContainer)
-            ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        val insets = safeSystemInsets()
         val undoOffset = if (activeUndoPill != null) (58f * density).toInt() else 0
         val bottomMargin = (insets?.bottom ?: 0) + (20f * density).toInt() + undoOffset
         val sideMargin = (insets?.left ?: 0).coerceAtLeast(insets?.right ?: 0) + (18f * density).toInt()
@@ -1600,8 +1620,7 @@ class QuickTagLadderOverlay(
 
         val palette = AppThemeManager.palette(context)
         val density = context.resources.displayMetrics.density
-        val insets = ViewCompat.getRootWindowInsets(rootContainer)
-            ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        val insets = safeSystemInsets()
         val bottomMargin = (insets?.bottom ?: 0) + (20f * density).toInt()
         val sideMargin = (insets?.left ?: 0).coerceAtLeast(insets?.right ?: 0) + (16f * density).toInt()
 
@@ -1640,7 +1659,8 @@ class QuickTagLadderOverlay(
                     ellipsize = TextUtils.TruncateAt.END
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        1f
                     ).apply {
                         marginEnd = (10f * density).toInt()
                     }
@@ -1952,8 +1972,19 @@ class QuickTagLadderOverlay(
         }
         card.addView(buttonsRow)
 
+        val scrollWrap = ScrollView(context).apply {
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            isFillViewport = false
+            addView(
+                card,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
         val dialog = MaterialAlertDialogBuilder(context)
-            .setView(card)
+            .setView(scrollWrap)
             .create()
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         @Suppress("DEPRECATION")
@@ -2453,6 +2484,7 @@ class QuickTagLadderOverlay(
 
     private fun showAddCustomTagDialog() {
         if (!isHostAlive()) return
+        dismissDialogsSafely()
         val palette = AppThemeManager.palette(context)
         val density = context.resources.displayMetrics.density
         val input = EditText(context).apply {

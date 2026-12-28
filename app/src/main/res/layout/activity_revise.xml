@@ -85,12 +85,12 @@
 
             <ImageButton
                 android:id="@+id/btnReviseModeToggle"
-                android:layout_width="46dp"
-                android:layout_height="46dp"
+                android:layout_width="@dimen/touch_target_min"
+                android:layout_height="@dimen/touch_target_min"
                 android:layout_marginHorizontal="10dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Toggle Doubt and Solution buttons"
-                android:padding="12dp"
+                android:padding="13dp"
                 android:src="@drawable/ic_info"
                 app:tint="@color/text_secondary" />
 

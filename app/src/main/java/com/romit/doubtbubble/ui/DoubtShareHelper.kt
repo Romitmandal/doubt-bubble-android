@@ -173,17 +173,24 @@ object DoubtShareHelper {
         copyText(context, plainDoubts, "Copied $count ${if (count == 1) "item" else "items"}")
 
         if (sessionPrefs.askToClearAfterCopyAll) {
+            if (context is android.app.Activity && (context.isFinishing || context.isDestroyed)) return
             val palette = AppThemeManager.palette(context)
+            val fullCount = repository.getDoubtsBySession(session.dateIso, session.sessionId).size
+                .takeIf { it > 0 } ?: count
             val vaultedCount = repository.countVaultedInSession(session.dateIso, session.sessionId)
-            val nonVaulted = (count - vaultedCount).coerceAtLeast(0)
+            val nonVaulted = (fullCount - vaultedCount).coerceAtLeast(0)
             if (vaultedCount > 0 && nonVaulted == 0) {
                 AppThemeManager.showStyledDialog(
                     MaterialAlertDialogBuilder(context)
                         .setTitle("Clear Copied Session?")
-                        .setMessage("All $count item(s) in \"${session.title}\" are saved in your Vault. Delete them permanently or keep them?")
-                        .setPositiveButton("Delete All ($count)") { _, _ ->
-                            repository.deleteSessionDoubts(session.dateIso, session.sessionId, skipVaulted = false)
-                            Toast.makeText(context, "Session cleared", Toast.LENGTH_SHORT).show()
+                        .setMessage("All $fullCount item(s) in \"${session.title}\" are saved in your Vault. Delete them permanently or keep them?")
+                        .setPositiveButton("Delete All ($fullCount)") { _, _ ->
+                            val removed = repository.deleteSessionDoubts(session.dateIso, session.sessionId, skipVaulted = false)
+                            if (removed > 0) {
+                                Toast.makeText(context, "Session cleared", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, repository.lastWriteError ?: "Could not clear session", Toast.LENGTH_LONG).show()
+                            }
                         }
                         .setNegativeButton("Keep", null),
                     palette
@@ -194,12 +201,20 @@ object DoubtShareHelper {
                         .setTitle("Clear Copied Session?")
                         .setMessage("$vaultedCount item(s) are saved in your Vault. Clear only non-vaulted items ($nonVaulted) or delete everything?")
                         .setPositiveButton("Keep Vaulted ($nonVaulted)") { _, _ ->
-                            repository.deleteSessionDoubts(session.dateIso, session.sessionId, skipVaulted = true)
-                            Toast.makeText(context, "Cleared $nonVaulted item(s) • Vaulted kept safe", Toast.LENGTH_SHORT).show()
+                            val removed = repository.deleteSessionDoubts(session.dateIso, session.sessionId, skipVaulted = true)
+                            if (removed > 0) {
+                                Toast.makeText(context, "Cleared $removed item(s) • Vaulted kept safe", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, repository.lastWriteError ?: "Could not clear session", Toast.LENGTH_LONG).show()
+                            }
                         }
-                        .setNeutralButton("Delete All ($count)") { _, _ ->
-                            repository.deleteSessionDoubts(session.dateIso, session.sessionId, skipVaulted = false)
-                            Toast.makeText(context, "Session cleared", Toast.LENGTH_SHORT).show()
+                        .setNeutralButton("Delete All ($fullCount)") { _, _ ->
+                            val removed = repository.deleteSessionDoubts(session.dateIso, session.sessionId, skipVaulted = false)
+                            if (removed > 0) {
+                                Toast.makeText(context, "Session cleared", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, repository.lastWriteError ?: "Could not clear session", Toast.LENGTH_LONG).show()
+                            }
                         }
                         .setNegativeButton("Keep", null),
                     palette
@@ -208,10 +223,14 @@ object DoubtShareHelper {
                 AppThemeManager.showStyledDialog(
                     MaterialAlertDialogBuilder(context)
                         .setTitle("Clear Copied Session?")
-                        .setMessage("Remove all $count item(s) from \"${session.title}\"?")
+                        .setMessage("Remove all $fullCount item(s) from \"${session.title}\"?")
                         .setPositiveButton("Clear") { _, _ ->
-                            repository.deleteSessionDoubts(session.dateIso, session.sessionId)
-                            Toast.makeText(context, "Session cleared", Toast.LENGTH_SHORT).show()
+                            val removed = repository.deleteSessionDoubts(session.dateIso, session.sessionId)
+                            if (removed > 0) {
+                                Toast.makeText(context, "Session cleared", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, repository.lastWriteError ?: "Could not clear session", Toast.LENGTH_LONG).show()
+                            }
                         }
                         .setNegativeButton("Keep", null),
                     palette
@@ -225,8 +244,10 @@ object DoubtShareHelper {
         repository: DoubtRepository,
         session: SessionGroup
     ) {
+        if (context is android.app.Activity && (context.isFinishing || context.isDestroyed)) return
         val palette = AppThemeManager.palette(context)
-        val count = session.doubts.size
+        val count = repository.getDoubtsBySession(session.dateIso, session.sessionId).size
+            .takeIf { it > 0 } ?: session.doubts.size
         val vaultedCount = repository.countVaultedInSession(session.dateIso, session.sessionId)
         val nonVaulted = (count - vaultedCount).coerceAtLeast(0)
         if (vaultedCount > 0 && nonVaulted == 0) {
@@ -235,12 +256,16 @@ object DoubtShareHelper {
                     .setTitle("Clear Section?")
                     .setMessage("All $count item(s) in \"${session.title}\" are saved in your Vault. Delete them permanently?")
                     .setPositiveButton("Delete All ($count)") { _, _ ->
-                        repository.deleteSessionDoubts(
+                        val removed = repository.deleteSessionDoubts(
                             session.dateIso,
                             session.sessionId,
                             skipVaulted = false
                         )
-                        Toast.makeText(context, "Cleared $count item(s)", Toast.LENGTH_SHORT).show()
+                        if (removed > 0) {
+                            Toast.makeText(context, "Cleared $removed item(s)", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, repository.lastWriteError ?: "Could not clear section", Toast.LENGTH_LONG).show()
+                        }
                     }
                     .setNegativeButton("Cancel", null),
                 palette
@@ -256,15 +281,23 @@ object DoubtShareHelper {
                             session.sessionId,
                             skipVaulted = true
                         )
-                        Toast.makeText(context, "Cleared $removed item(s) • $vaultedCount kept in Vault", Toast.LENGTH_SHORT).show()
+                        if (removed > 0) {
+                            Toast.makeText(context, "Cleared $removed item(s) • $vaultedCount kept in Vault", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, repository.lastWriteError ?: "Could not clear section", Toast.LENGTH_LONG).show()
+                        }
                     }
                     .setNeutralButton("Delete All ($count)") { _, _ ->
-                        repository.deleteSessionDoubts(
+                        val removed = repository.deleteSessionDoubts(
                             session.dateIso,
                             session.sessionId,
                             skipVaulted = false
                         )
-                        Toast.makeText(context, "Cleared $count item(s)", Toast.LENGTH_SHORT).show()
+                        if (removed > 0) {
+                            Toast.makeText(context, "Cleared $removed item(s)", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, repository.lastWriteError ?: "Could not clear section", Toast.LENGTH_LONG).show()
+                        }
                     }
                     .setNegativeButton("Cancel", null),
                 palette
@@ -275,8 +308,12 @@ object DoubtShareHelper {
                     .setTitle("Clear Section?")
                     .setMessage("Delete $count item(s) in \"${session.title}\"? Other sessions will not be affected.")
                     .setPositiveButton("Clear") { _, _ ->
-                        repository.deleteSessionDoubts(session.dateIso, session.sessionId)
-                        Toast.makeText(context, "Cleared $count item(s)", Toast.LENGTH_SHORT).show()
+                        val removed = repository.deleteSessionDoubts(session.dateIso, session.sessionId)
+                        if (removed > 0) {
+                            Toast.makeText(context, "Cleared $removed item(s)", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, repository.lastWriteError ?: "Could not clear section", Toast.LENGTH_LONG).show()
+                        }
                     }
                     .setNegativeButton("Cancel", null),
                 palette

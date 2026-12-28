@@ -190,12 +190,11 @@ class ReviseActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (quickTagLadder.isShowing) {
-                    quickTagLadder.dismiss(animate = true)
-                } else {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
+                if (quickTagLadder.handleBackPress()) {
+                    return
                 }
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
             }
         })
 
@@ -223,7 +222,7 @@ class ReviseActivity : AppCompatActivity() {
             if (savedIds != null) {
                 val savedInitialIds = savedInstanceState.getStringArrayList(STATE_INITIAL_IDS)
                 val restoredInitial = if (!savedInitialIds.isNullOrEmpty()) {
-                    savedInitialIds.mapNotNull { id -> repository.getDoubtById(id) }
+                    savedInitialIds.mapNotNull { id -> repository.getDoubtById(id)?.takeUnless { it.trashed } }
                 } else {
                     loaded
                 }
@@ -233,7 +232,7 @@ class ReviseActivity : AppCompatActivity() {
                     finish()
                     return
                 }
-                val restoredDeck = savedIds.mapNotNull { id -> repository.getDoubtById(id) }
+                val restoredDeck = savedIds.mapNotNull { id -> repository.getDoubtById(id)?.takeUnless { it.trashed } }
                 deckItems.clear()
                 deckItems.addAll(restoredDeck)
                 masteredCount = savedInstanceState.getInt(STATE_MASTERED_COUNT, 0)
@@ -625,12 +624,15 @@ class ReviseActivity : AppCompatActivity() {
         MotionTokens.attachPressFeedback(binding.btnReviseDone, 0.96f, haptic = true)
 
         binding.btnReviseAgain.setOnClickListener {
-            val refreshed = initialItems.mapNotNull { repository.getDoubtById(it.id) }
-            if (refreshed.isNotEmpty()) {
-                initialItems.clear()
-                initialItems.addAll(refreshed)
-                totalUniqueCount = initialItems.size
+            val refreshed = initialItems.mapNotNull { repository.getDoubtById(it.id)?.takeUnless { item -> item.trashed } }
+            if (refreshed.isEmpty()) {
+                Toast.makeText(this, "No items left to revise", Toast.LENGTH_SHORT).show()
+                finish()
+                return@setOnClickListener
             }
+            initialItems.clear()
+            initialItems.addAll(refreshed)
+            totalUniqueCount = initialItems.size
             startDeck()
         }
 
@@ -864,6 +866,7 @@ class ReviseActivity : AppCompatActivity() {
     }
 
     private fun showNoteSheet(isSolution: Boolean) {
+        if (isFinishing || isDestroyed) return
         val idx = resolveCurrentIndex()
         val current = deckItems.getOrNull(idx) ?: return
         val fresh = repository.findDoubtByIdOrShortCode(current.id) ?: current
@@ -1038,20 +1041,47 @@ class ReviseActivity : AppCompatActivity() {
 
     private fun refreshDeckMetadata() {
         if (deckItems.isEmpty()) return
+        val removedIds = mutableSetOf<String>()
         var changed = false
-        for (i in deckItems.indices) {
-            val fresh = repository.getDoubtById(deckItems[i].id) ?: continue
+        var listMutated = false
+        for (i in deckItems.lastIndex downTo 0) {
+            val id = deckItems[i].id
+            val fresh = repository.getDoubtById(id)
+            if (fresh == null || fresh.trashed) {
+                removedIds.add(id)
+                deckItems.removeAt(i)
+                listMutated = true
+                continue
+            }
             if (fresh != deckItems[i]) {
                 val pathChanged = fresh.imagePath != deckItems[i].imagePath
                 deckItems[i] = fresh
                 val initIdx = initialItems.indexOfFirst { it.id == fresh.id }
                 if (initIdx >= 0) initialItems[initIdx] = fresh
                 if (pathChanged) {
-                    pagerAdapter.notifyItemChanged(i)
+                    if (!listMutated) pagerAdapter.notifyItemChanged(i)
                 } else {
                     changed = true
                 }
             }
+        }
+        if (removedIds.isNotEmpty()) {
+            initialItems.removeAll { it.id in removedIds }
+            totalUniqueCount = maxOf(initialItems.size, masteredCount)
+            if (deckItems.isEmpty()) {
+                if (masteredCount > 0) {
+                    showCompletionSummary(allowConfetti = false)
+                } else {
+                    Toast.makeText(this, "Items were removed from your deck", Toast.LENGTH_SHORT).show()
+                    finish()
+                }
+                return
+            }
+            currentIndex = currentIndex.coerceIn(0, deckItems.lastIndex)
+            pagerAdapter.notifyDataSetChanged()
+            binding.rvRevisePager.scrollToPosition(currentIndex)
+            updateEdgeArrows()
+            return
         }
         if (changed) {
             val current = deckItems.getOrNull(currentIndex)
@@ -1064,7 +1094,11 @@ class ReviseActivity : AppCompatActivity() {
     private fun handleGotIt() {
         val targetIdx = resolveCurrentIndex()
         val current = deckItems.getOrNull(targetIdx) ?: return
-        val fresh = repository.findDoubtByIdOrShortCode(current.id) ?: current
+        val fresh = repository.findDoubtByIdOrShortCode(current.id)
+        if (fresh == null || fresh.trashed) {
+            refreshDeckMetadata()
+            return
+        }
         if (!repository.setSolved(fresh.id, true)) {
             Toast.makeText(
                 this,
@@ -1140,6 +1174,10 @@ class ReviseActivity : AppCompatActivity() {
     }
 
     private fun showCompletionSummary(allowConfetti: Boolean = true) {
+        cancelLandscapeControlsDim()
+        binding.layoutReviseActions.animate().cancel()
+        if (::quickTagHold.isInitialized) quickTagHold.cancel()
+        if (::quickTagLadder.isInitialized) quickTagLadder.dismiss(animate = false)
         if (isInfoMode) setInfoMode(false, animate = false)
         activeNoteSheet?.dismiss()
         binding.layoutReviseDeck.visibility = View.GONE

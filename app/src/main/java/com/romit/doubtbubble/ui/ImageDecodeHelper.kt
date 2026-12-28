@@ -19,6 +19,7 @@ object ImageDecodeHelper {
         preferredConfig: Bitmap.Config = Bitmap.Config.ARGB_8888
     ): Bitmap? {
         return try {
+            if (maxWidthPx <= 0 || maxHeightPx <= 0) return null
             if (!file.exists() || !file.isFile || file.length() <= 0L) return null
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, boundsOpts)

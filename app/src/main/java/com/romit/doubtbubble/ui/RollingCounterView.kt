@@ -70,6 +70,7 @@ class RollingCounterView @JvmOverloads constructor(
         val shouldAnimate = animate && old.isNotEmpty() && !MotionTokens.isReducedMotion(context)
         if (!shouldAnimate) {
             rollSpring?.cancel()
+            previousText = ""
             rollProgress = 1f
             invalidate()
             return

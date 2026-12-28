@@ -1555,6 +1555,8 @@ class DoubtRepository private constructor(context: Context) {
     }
 
     fun assignToVault(id: String, subjectId: String, chapterId: String?): Boolean {
+        val cleanSubject = subjectId.trim()
+        if (cleanSubject.isEmpty()) return false
         val cleanChapter = chapterId?.takeIf { it.isNotBlank() }
         var changed = false
         synchronized(lock) {
@@ -1563,7 +1565,7 @@ class DoubtRepository private constructor(context: Context) {
             if (idx >= 0) {
                 val cur = doubts[idx]
                 val next = cur.copy(
-                    vaultSubjectId = subjectId,
+                    vaultSubjectId = cleanSubject,
                     vaultChapterId = cleanChapter,
                     isVaulted = true
                 )
@@ -2300,17 +2302,21 @@ class DoubtRepository private constructor(context: Context) {
     }
 
     fun bulkAssignToVault(ids: Set<String>, subjectId: String, chapterId: String?): Int {
-        if (ids.isEmpty()) return 0
+        val cleanSubject = subjectId.trim()
+        if (ids.isEmpty() || cleanSubject.isEmpty()) return 0
         val cleanChapter = chapterId?.takeIf { it.isNotBlank() }
         var count = 0
         synchronized(lock) {
-            if (loadFailedOnExistingData) return 0
+            if (loadFailedOnExistingData) {
+                lastWriteError = lastLoadError ?: "Storage is read-only"
+                return 0
+            }
             val prevSnapshot = doubts.toList()
             for (i in doubts.indices) {
                 val cur = doubts[i]
                 if (!ids.contains(cur.id)) continue
                 val next = cur.copy(
-                    vaultSubjectId = subjectId,
+                    vaultSubjectId = cleanSubject,
                     vaultChapterId = cleanChapter,
                     isVaulted = true
                 )
@@ -2323,6 +2329,8 @@ class DoubtRepository private constructor(context: Context) {
                 doubts.clear()
                 doubts.addAll(prevSnapshot)
                 return 0
+            } else if (count == 0) {
+                lastWriteError = null
             }
         }
         if (count > 0) notifyListeners()
@@ -2433,6 +2441,8 @@ class DoubtRepository private constructor(context: Context) {
                 doubts.clear()
                 doubts.addAll(prevSnapshot)
                 return MetaUpdateResult(0, 0)
+            } else if (count == 0) {
+                lastWriteError = null
             }
         }
         if (count > 0) notifyListeners()
@@ -2580,6 +2590,8 @@ class DoubtRepository private constructor(context: Context) {
                 doubts.clear()
                 doubts.addAll(prevSnapshot)
                 return 0
+            } else if (count == 0) {
+                lastWriteError = null
             }
         }
         if (count > 0) notifyListeners()

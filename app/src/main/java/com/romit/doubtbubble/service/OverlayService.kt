@@ -90,6 +90,9 @@ class OverlayService : Service() {
     private var isArcMenuAttached = false
     private var isArcMenuActive = false
     private var pendingVaultAfterProjection = false
+    private var isServiceDestroyed = false
+    private var isSavingDoubt = false
+    private var isBubbleDockedRight = true
 
     private var isExpanded = false
     private var isMiniBarMode = true
@@ -127,10 +130,15 @@ class OverlayService : Service() {
     private var lastAppliedThemeSignature: String = ""
 
     private val sessionPrefsThemeListener: () -> Unit = {
-        val currentSig = sessionPrefs.themeSignature
-        if (currentSig != lastAppliedThemeSignature) {
-            lastAppliedThemeSignature = currentSig
-            applyCardThemeColors()
+        if (!isServiceDestroyed) {
+            val currentSig = sessionPrefs.themeSignature
+            if (currentSig != lastAppliedThemeSignature) {
+                lastAppliedThemeSignature = currentSig
+                applyCardThemeColors()
+            }
+            if (::cardBinding.isInitialized && isCardAttached) {
+                renderSessionStrip()
+            }
         }
     }
 
@@ -138,6 +146,7 @@ class OverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isServiceDestroyed = false
         if (!Settings.canDrawOverlays(this)) {
             Log.w(TAG, "Overlay permission missing; stopping OverlayService safely")
             isRunning = false
@@ -154,6 +163,7 @@ class OverlayService : Service() {
 
         screenCaptureHelper = ScreenCaptureHelper(this) {
             hasActiveProjection = false
+            if (isServiceDestroyed) return@ScreenCaptureHelper
             startForegroundCompat(includeMediaProjection = false)
             notifyRunningChanged(isRunning)
             Toast.makeText(
@@ -230,7 +240,7 @@ class OverlayService : Service() {
                         ).show()
                         if (captureForVault) {
                             uiHandler.postDelayed({
-                                if (isRunning && screenCaptureHelper.isReady) {
+                                if (!isServiceDestroyed && isRunning && screenCaptureHelper.isReady) {
                                     triggerScreenshotCapture(DoubtItem.CATEGORY_DOUBT, openVaultPickerAfter = true)
                                 }
                             }, 650L)
@@ -254,7 +264,7 @@ class OverlayService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (!::screenCaptureHelper.isInitialized || !::bubbleBinding.isInitialized) return
+        if (isServiceDestroyed || !::screenCaptureHelper.isInitialized || !::bubbleBinding.isInitialized) return
         val metrics = resources.displayMetrics
         val screenW = metrics.widthPixels
         val screenH = metrics.heightPixels
@@ -267,12 +277,20 @@ class OverlayService : Service() {
 
         if (isBubbleAttached) {
             snapAnimator?.cancel()
-            bubbleParams.x = bubbleParams.x.coerceIn(0, (screenW - dp(52)).coerceAtLeast(0))
-            bubbleParams.y = bubbleParams.y.coerceIn(0, (screenH - dp(68)).coerceAtLeast(0))
+            val bw = bubbleBinding.root.width.takeIf { it > 0 } ?: dp(52)
+            val bh = bubbleBinding.root.height.takeIf { it > 0 } ?: dp(52)
+            val margin = dp(8)
+            bubbleParams.x = if (isBubbleDockedRight) {
+                (screenW - bw - margin).coerceAtLeast(margin)
+            } else {
+                margin.coerceIn(0, (screenW - bw).coerceAtLeast(0))
+            }
+            bubbleParams.y = bubbleParams.y.coerceIn(0, (screenH - bh).coerceAtLeast(0))
             updateViewLayoutSafe(bubbleBinding.root, bubbleParams)
         }
         if (isCardAttached) {
-            cardParams.y = cardParams.y.coerceIn(0, (screenH - dp(80)).coerceAtLeast(0))
+            val minVisibleH = if (isMiniBarMode) dp(56) else dp(120)
+            cardParams.y = cardParams.y.coerceIn(0, (screenH - minVisibleH).coerceAtLeast(0))
             applyCardSize()
         }
         if (isCaptureBarAttached) {
@@ -282,6 +300,7 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        isServiceDestroyed = true
         super.onDestroy()
         if (::sessionPrefs.isInitialized) {
             sessionPrefs.removeListener(sessionPrefsThemeListener)
@@ -587,8 +606,10 @@ class OverlayService : Service() {
                         showCloseTarget()
                     }
                     if (dragging) {
-                        bubbleParams.x = (startX + dx).coerceIn(0, (screenW - dp(50)).coerceAtLeast(0))
-                        bubbleParams.y = (startY + dy).coerceIn(0, (screenH - dp(68)).coerceAtLeast(0))
+                        val bw = bubbleBinding.root.width.takeIf { it > 0 } ?: dp(52)
+                        val bh = bubbleBinding.root.height.takeIf { it > 0 } ?: dp(52)
+                        bubbleParams.x = (startX + dx).coerceIn(0, (screenW - bw).coerceAtLeast(0))
+                        bubbleParams.y = (startY + dy).coerceIn(0, (screenH - bh).coerceAtLeast(0))
                         if (isBubbleAttached) {
                             updateViewLayoutSafe(bubbleBinding.root, bubbleParams)
                         }
@@ -905,7 +926,8 @@ class OverlayService : Service() {
             }
         }
 
-        val submitQNumber: () -> Unit = {
+        val submitQNumber: () -> Unit = submitQ@{
+            if (!isCaptureBarAttached) return@submitQ
             val digits = captureBarBinding.etQuickQNumber.text?.toString()?.trim().orEmpty()
             val id = lastCapturedItemId
             if (id != null && digits.isNotEmpty()) {
@@ -951,14 +973,20 @@ class OverlayService : Service() {
             }
         }
 
-        val submitDoubtNote: () -> Unit = {
+        val submitDoubtNote: () -> Unit = submitNote@{
+            if (!isCaptureBarAttached) return@submitNote
             val note = captureBarBinding.etQuickDoubtNote.text?.toString()?.trim().orEmpty()
             val id = lastCapturedItemId
-            if (id != null) {
-                repository.updateScreenshotDoubtNote(id, note)
-                if (note.isNotEmpty()) {
-                    Toast.makeText(this, "Doubt note attached", Toast.LENGTH_SHORT).show()
+            if (id != null && note.isNotEmpty()) {
+                if (!repository.updateScreenshotDoubtNote(id, note)) {
+                    Toast.makeText(
+                        this,
+                        repository.lastWriteError ?: "Could not attach doubt note",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@submitNote
                 }
+                Toast.makeText(this, "Doubt note attached", Toast.LENGTH_SHORT).show()
             }
             dismissCaptureBar()
         }
@@ -1117,9 +1145,12 @@ class OverlayService : Service() {
                 if (isArcMenuAttached) radialArcMenuView.visibility = View.INVISIBLE
             },
             onAfterHideComplete = {
-                bubbleBinding.root.visibility = View.VISIBLE
+                if (!isServiceDestroyed && isBubbleAttached) {
+                    bubbleBinding.root.visibility = View.VISIBLE
+                }
             },
             onResult = { result ->
+                if (isServiceDestroyed) return@captureScreenshot
                 when (result) {
                     is ScreenCaptureHelper.CaptureResult.Success -> {
                         val hapticConstant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -1127,7 +1158,9 @@ class OverlayService : Service() {
                         } else {
                             HapticFeedbackConstants.VIRTUAL_KEY
                         }
-                        bubbleBinding.root.performHapticFeedback(hapticConstant)
+                        if (isBubbleAttached) {
+                            bubbleBinding.root.performHapticFeedback(hapticConstant)
+                        }
 
                         val addResult = repository.addScreenshotDoubt(
                             imagePath = result.filePath,
@@ -1161,7 +1194,9 @@ class OverlayService : Service() {
                         } else {
                             HapticFeedbackConstants.LONG_PRESS
                         }
-                        bubbleBinding.root.performHapticFeedback(failHaptic)
+                        if (isBubbleAttached) {
+                            bubbleBinding.root.performHapticFeedback(failHaptic)
+                        }
                         Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
                         if (result.needsPermission) {
                             pendingVaultAfterProjection = openVaultPickerAfter
@@ -1204,8 +1239,10 @@ class OverlayService : Service() {
         val bubbleW = bubbleBinding.root.width.takeIf { it > 0 } ?: dp(52)
         val margin = dp(8)
         val targetX = if (bubbleParams.x + bubbleW / 2 < screenW / 2) {
+            isBubbleDockedRight = false
             margin
         } else {
+            isBubbleDockedRight = true
             (screenW - bubbleW - margin).coerceAtLeast(margin)
         }
         snapAnimator?.cancel()
@@ -1370,6 +1407,14 @@ class OverlayService : Service() {
                 false
             }
         }
+        dialBinding.etDialLabel.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                labelBackOrDone()
+                true
+            } else {
+                false
+            }
+        }
 
         dialBinding.sessionDialView.onSessionConfirmed = { startMs, endMs ->
             if (dialBinding.etDialLabel.visibility == View.VISIBLE) {
@@ -1429,6 +1474,9 @@ class OverlayService : Service() {
                 currentDialLabel
             } else {
                 "+ Label"
+            }
+            if (isDialAttached) {
+                dialBinding.dialRoot.requestFocus()
             }
         }
     }
@@ -1644,6 +1692,7 @@ class OverlayService : Service() {
     }
 
     private fun showCard() {
+        isSavingDoubt = false
         clearPendingFocusListener()
         cancelPendingSingleTap()
         cancelPendingArcHold()
@@ -1703,6 +1752,7 @@ class OverlayService : Service() {
     }
 
     private fun showExpandedCardDirect() {
+        isSavingDoubt = false
         clearPendingFocusListener()
         cardBinding.layoutQuickPrompt.visibility = View.GONE
         renderSessionStrip()
@@ -1733,6 +1783,7 @@ class OverlayService : Service() {
     }
 
     private fun collapseToBubble(clearDraft: Boolean) {
+        isSavingDoubt = false
         clearPendingFocusListener()
         wasImeVisible = false
         lastKnownImeTopCardY = null
@@ -2032,6 +2083,7 @@ class OverlayService : Service() {
     }
 
     private fun saveCurrentDoubt() {
+        if (isSavingDoubt) return
         val title = cardBinding.etTitle.text?.toString().orEmpty()
         val content = cardBinding.etDoubt.text?.toString().orEmpty()
         if (title.isBlank() && content.isBlank()) {
@@ -2039,6 +2091,7 @@ class OverlayService : Service() {
             return
         }
 
+        isSavingDoubt = true
         val captureGroup = sessionPrefs.resolveCaptureGroup()
         val result = repository.addDoubt(
             rawTitle = title,
@@ -2048,6 +2101,7 @@ class OverlayService : Service() {
             captureGroup = captureGroup
         )
         if (!result.persisted) {
+            isSavingDoubt = false
             val reason = repository.lastWriteError?.takeIf { it.isNotBlank() }
                 ?: "storage is read-only or unavailable"
             Toast.makeText(
@@ -2081,6 +2135,9 @@ class OverlayService : Service() {
             false
         } catch (e: IllegalStateException) {
             Log.w(TAG, "addView failed (IllegalStateException)", e)
+            false
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "addView failed (IllegalArgumentException)", e)
             false
         }
     }

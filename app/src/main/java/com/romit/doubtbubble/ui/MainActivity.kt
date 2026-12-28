@@ -463,15 +463,16 @@ class MainActivity : AppCompatActivity() {
             DoubtFilter.SOLVED -> R.id.chipFilterSolved
             DoubtFilter.ALL -> R.id.chipFilterAll
         }
-        binding.chipGroupFilter.check(recentChipId)
-
         val vaultChipId = when (currentVaultFilter) {
             DoubtFilter.SKIPPED_OR -> R.id.chipVaultSkipped
             DoubtFilter.DOUBTS -> R.id.chipVaultDoubts
             DoubtFilter.SOLVED -> R.id.chipVaultSolved
             DoubtFilter.ALL -> R.id.chipVaultAll
         }
+        binding.chipGroupFilter.check(recentChipId)
         binding.chipGroupVaultFilter.check(vaultChipId)
+        pendingRecentFilterCascade = false
+        pendingVaultFilterCascade = false
 
         if (searchQuery.isNotEmpty() || isSearchExpanded) {
             isSearchExpanded = true
@@ -1896,7 +1897,7 @@ class MainActivity : AppCompatActivity() {
                         } else {
                             val text = items.mapIndexed { idx, item ->
                                 val label = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
-                                val note = item.content.trim()
+                                val note = RichTextMarkup.stripFormatting(item.content).trim()
                                 if (note.isNotBlank()) "${idx + 1}. $label\n$note" else "${idx + 1}. $label"
                             }.joinToString("\n\n")
                             DoubtShareHelper.copyText(this, text, "Copied ${items.size} item(s)")
@@ -2292,6 +2293,7 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnBulkSolved.setOnClickListener {
             val items = getSelectedItems()
+            if (items.isEmpty()) return@setOnClickListener
             val prevStates = items.associate { it.id to it.isEffectivelySolved }
             val markSolved = !items.all { it.isEffectivelySolved }
             val updated = repository.bulkSetSolved(items.map { it.id }.toSet(), markSolved)
@@ -3321,8 +3323,16 @@ class MainActivity : AppCompatActivity() {
                     if (fullItems.isNotEmpty()) {
                         val nextSolved = !allSolved
                         val updated = repository.bulkSetSolved(fullItems.map { it.id }.toSet(), nextSolved)
-                        val label = if (nextSolved) "solved" else "unsolved"
-                        Toast.makeText(this, "Marked $updated item(s) as $label", Toast.LENGTH_SHORT).show()
+                        if (updated == 0 && (repository.isReadOnly || repository.lastWriteError != null)) {
+                            Toast.makeText(
+                                this,
+                                repository.lastWriteError ?: repository.lastLoadError ?: "Could not update solved state",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        } else {
+                            val label = if (nextSolved) "solved" else "unsolved"
+                            Toast.makeText(this, "Marked $updated item(s) as $label", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
                 SESS_MENU_SELECT -> {
@@ -3336,6 +3346,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showRenameSessionDialog(session: SessionGroup) {
+        if (isFinishing || isDestroyed) return
         val dialogBinding = DialogRenameSessionBinding.inflate(layoutInflater)
         val initialLabel = when {
             session.isGeneral -> ""
@@ -3392,8 +3403,10 @@ class MainActivity : AppCompatActivity() {
             }
             dialogBinding.etRenameSession.requestFocus()
             dialogBinding.etRenameSession.post {
-                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                imm.showSoftInput(dialogBinding.etRenameSession, InputMethodManager.SHOW_IMPLICIT)
+                if (!isFinishing && !isDestroyed && dialog.isShowing) {
+                    val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                    imm.showSoftInput(dialogBinding.etRenameSession, InputMethodManager.SHOW_IMPLICIT)
+                }
             }
         }
         dialog.show()
@@ -4835,6 +4848,10 @@ class MainActivity : AppCompatActivity() {
                     .setNegativeButton("Cancel") { _, _ ->
                         pendingStartAfterPermissions = false
                         updateBubbleStatusUi()
+                    }
+                    .setOnCancelListener {
+                        pendingStartAfterPermissions = false
+                        updateBubbleStatusUi()
                     },
                 activePalette
             )
@@ -4913,6 +4930,12 @@ class MainActivity : AppCompatActivity() {
                 .setNegativeButton("Not Now") { _, _ ->
                     if (pendingStartAfterPermissions) {
                         requestMediaProjection(projectionOnly = false)
+                    }
+                }
+                .setOnCancelListener {
+                    if (pendingStartAfterPermissions) {
+                        pendingStartAfterPermissions = false
+                        updateBubbleStatusUi()
                     }
                 },
             activePalette

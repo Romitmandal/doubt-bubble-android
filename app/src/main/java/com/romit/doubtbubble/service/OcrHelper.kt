@@ -91,7 +91,7 @@ object OcrHelper {
     ): Boolean {
         if (!isBackfillRunning.compareAndSet(false, true)) return false
         val appContext = context.applicationContext
-        runCatching {
+        return try {
             ocrExecutor.execute {
                 val repo = DoubtRepository.getInstance(appContext)
                 val targets = repo.getItemsMissingOcr()
@@ -126,10 +126,12 @@ object OcrHelper {
                 )
                 mainHandler.post { onComplete(summary) }
             }
-        }.onFailure {
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to schedule OCR backfill: ${t.message}")
             isBackfillRunning.set(false)
+            false
         }
-        return true
     }
 
     /**

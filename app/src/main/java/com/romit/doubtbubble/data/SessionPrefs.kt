@@ -368,6 +368,7 @@ class SessionPrefs private constructor(context: Context) {
             .remove(KEY_ACTIVE_START)
             .remove(KEY_ACTIVE_END)
             .remove(KEY_ACTIVE_LABEL)
+            .putInt(KEY_ACTIVE_SESSION_DOUBT_COUNT, 0)
             .putBoolean(KEY_SUPPRESSED, true)
             .apply()
         notifyListeners()

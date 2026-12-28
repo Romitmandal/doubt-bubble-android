@@ -248,7 +248,7 @@ object AppThemeManager {
                     vaultAccent = c("#5B52D6"),
                     vaultContainer = c("#ECEBFC"),
                     sessionStripBg = c("#FBF2E4"),
-                    dialOrange = c("#DC7119"),
+                    dialOrange = c("#B55208"),
                     chipBg = c("#EAE7DF"),
                     rippleSubtle = c("#141C1B18"),
                     dragPill = c("#CBC6B9"),

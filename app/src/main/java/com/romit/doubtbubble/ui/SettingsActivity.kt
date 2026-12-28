@@ -3,6 +3,7 @@ package com.romit.doubtbubble.ui
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -10,11 +11,13 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PersistableBundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -53,6 +56,8 @@ class SettingsActivity : AppCompatActivity() {
     private val backupExecutor: ExecutorService = AppExecutors.backupExecutor
     private var suppressMcpSwitchCallback = false
     private var pendingStartMcpAfterNotif = false
+    private var isCleaningOrphans = false
+    private var isBackupInFlight = false
     private lateinit var activePalette: AppThemeManager.Palette
 
     private val mcpBridgeStateListener: (McpBridgeService.State, String?) -> Unit = { state, error ->
@@ -97,6 +102,7 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingStartMcpAfterNotif = savedInstanceState?.getBoolean(KEY_PENDING_START_MCP, false) ?: false
         binding = ActivitySettingsBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
@@ -115,6 +121,11 @@ class SettingsActivity : AppCompatActivity() {
         bindStorageSection()
         bindMcpBridgeSection()
         bindDeviceAndHelpSection()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_PENDING_START_MCP, pendingStartMcpAfterNotif)
     }
 
     override fun onStart() {
@@ -229,7 +240,7 @@ class SettingsActivity : AppCompatActivity() {
                         view === binding.tvThemeWarmDarkTitle || view === binding.tvThemeWarmDarkSub ||
                         view === binding.tvThemePaperLightTitle || view === binding.tvThemePaperLightSub
                     ) return
-                    val sizeSp = view.textSize / resources.displayMetrics.scaledDensity
+                    val sizeSp = pxToSp(view.textSize)
                     if (view.typeface?.isBold == true && sizeSp >= 13f) {
                         view.setTextColor(p.textPrimary)
                     } else if (view.typeface?.isBold != true && sizeSp <= 11.75f) {
@@ -525,11 +536,16 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         binding.rowSettingsExport.setOnClickListener {
+            if (isBackupInFlight) {
+                Toast.makeText(this, "Backup operation already in progress…", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
             DoubtShareHelper.showExportDialog(
                 context = this,
                 repository = repository,
                 vaultRepo = vaultRepo,
                 onSaveBackupFile = {
+                    if (isBackupInFlight) return@showExportDialog
                     val suggestedName = "doubtbubble-backup-${LocalDate.now()}.zip"
                     try {
                         createBackupLauncher.launch(suggestedName)
@@ -538,6 +554,7 @@ class SettingsActivity : AppCompatActivity() {
                     }
                 },
                 onRestoreBackupFile = {
+                    if (isBackupInFlight) return@showExportDialog
                     try {
                         importBackupLauncher.launch(
                             arrayOf(
@@ -556,16 +573,18 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         binding.btnSettingsCleanOrphans.setOnClickListener {
-            if (backupExecutor.isShutdown) return@setOnClickListener
+            if (backupExecutor.isShutdown || isCleaningOrphans) return@setOnClickListener
+            isCleaningOrphans = true
             binding.btnSettingsCleanOrphans.isEnabled = false
+            binding.btnSettingsCleanOrphans.alpha = 0.65f
             try {
                 backupExecutor.execute {
                     val before = repository.getStorageStats()
                     val deleted = repository.cleanOrphanCaptureFiles()
                     val after = repository.getStorageStats()
                     runOnUiThread {
+                        isCleaningOrphans = false
                         if (isFinishing || isDestroyed) return@runOnUiThread
-                        binding.btnSettingsCleanOrphans.isEnabled = true
                         updateStorageStatsUi(after)
                         if (deleted > 0) {
                             val freedBytes = (before.orphanBytes - after.orphanBytes).coerceAtLeast(0L)
@@ -581,7 +600,9 @@ class SettingsActivity : AppCompatActivity() {
                     }
                 }
             } catch (_: Exception) {
+                isCleaningOrphans = false
                 binding.btnSettingsCleanOrphans.isEnabled = true
+                binding.btnSettingsCleanOrphans.alpha = 1f
             }
         }
     }
@@ -645,19 +666,28 @@ class SettingsActivity : AppCompatActivity() {
         binding.btnMcpCopyToken.setOnClickListener {
             val token = McpBridgePrefs.getOrCreateToken(this)
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("DoubtBubble MCP Token", token))
+            val clip = ClipData.newPlainText("DoubtBubble MCP Token", token)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                clip.description.extras = PersistableBundle().apply {
+                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+            }
+            clipboard.setPrimaryClip(clip)
             Toast.makeText(this, "MCP token copied to clipboard", Toast.LENGTH_SHORT).show()
         }
 
         binding.btnMcpRegenerateToken.setOnClickListener {
+            if (isFinishing || isDestroyed) return@setOnClickListener
             AppThemeManager.showStyledDialog(
                 MaterialAlertDialogBuilder(this)
                     .setTitle("Regenerate MCP Token?")
                     .setMessage("Any connected client using the previous token will get 401 Unauthorized until updated.")
                     .setPositiveButton("Regenerate") { _, _ ->
                         val newToken = McpBridgePrefs.regenerateToken(this)
-                        binding.tvMcpTokenPreview.text = McpBridgePrefs.maskToken(newToken)
-                        Toast.makeText(this, "New MCP token generated", Toast.LENGTH_SHORT).show()
+                        if (!isFinishing && !isDestroyed) {
+                            binding.tvMcpTokenPreview.text = McpBridgePrefs.maskToken(newToken)
+                            Toast.makeText(this, "New MCP token generated", Toast.LENGTH_SHORT).show()
+                        }
                     }
                     .setNegativeButton("Cancel", null),
                 activePalette
@@ -789,8 +819,12 @@ class SettingsActivity : AppCompatActivity() {
         }
         binding.tvSettingsStorageStats.text = summary
         val hasOrphans = stats.orphanFileCount > 0
-        binding.btnSettingsCleanOrphans.isEnabled = hasOrphans
-        binding.btnSettingsCleanOrphans.alpha = if (hasOrphans) 1f else 0.45f
+        binding.btnSettingsCleanOrphans.isEnabled = hasOrphans && !isCleaningOrphans
+        binding.btnSettingsCleanOrphans.alpha = when {
+            isCleaningOrphans -> 0.65f
+            hasOrphans -> 1f
+            else -> 0.45f
+        }
         binding.btnSettingsCleanOrphans.text = if (hasOrphans) {
             "Clean"
         } else {
@@ -857,6 +891,11 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun saveBackupToUri(uri: Uri) {
         if (backupExecutor.isShutdown) return
+        if (isBackupInFlight) {
+            Toast.makeText(this, "Backup operation already in progress…", Toast.LENGTH_SHORT).show()
+            return
+        }
+        isBackupInFlight = true
         Toast.makeText(this, "Saving backup archive…", Toast.LENGTH_SHORT).show()
         try {
             backupExecutor.execute {
@@ -869,6 +908,7 @@ class SettingsActivity : AppCompatActivity() {
                     Result.failure(e)
                 }
                 runOnUiThread {
+                    isBackupInFlight = false
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     outcome.onSuccess { res ->
                         DoubtShareHelper.presentBackupExportResult(this, res)
@@ -882,11 +922,18 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
         } catch (_: RejectedExecutionException) {
+            isBackupInFlight = false
+            Toast.makeText(this, "Backup executor busy — please try again", Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun importBackupFromUri(uri: Uri) {
         if (backupExecutor.isShutdown) return
+        if (isBackupInFlight) {
+            Toast.makeText(this, "Backup operation already in progress…", Toast.LENGTH_SHORT).show()
+            return
+        }
+        isBackupInFlight = true
         Toast.makeText(this, "Importing backup…", Toast.LENGTH_SHORT).show()
         try {
             backupExecutor.execute {
@@ -914,6 +961,7 @@ class SettingsActivity : AppCompatActivity() {
                 }
 
                 runOnUiThread {
+                    isBackupInFlight = false
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     outcome.onSuccess { res ->
                         DoubtShareHelper.presentBackupImportResult(this, res)
@@ -928,6 +976,8 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
         } catch (_: RejectedExecutionException) {
+            isBackupInFlight = false
+            Toast.makeText(this, "Backup executor busy — please try again", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -951,6 +1001,17 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    private fun pxToSp(px: Float): Float {
+        val dm = resources.displayMetrics
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            TypedValue.deriveDimension(TypedValue.COMPLEX_UNIT_SP, px, dm)
+        } else {
+            @Suppress("DEPRECATION")
+            val sd = dm.scaledDensity
+            if (sd > 0f) px / sd else px
+        }
+    }
+
     private fun formatBytes(bytes: Long): String {
         val safe = bytes.coerceAtLeast(0L)
         return when {
@@ -962,6 +1023,7 @@ class SettingsActivity : AppCompatActivity() {
 
     companion object {
         private const val MAX_BACKUP_ARCHIVE_BYTES = BackupArchiveManager.MAX_COMPRESSED_ARCHIVE_BYTES
+        private const val KEY_PENDING_START_MCP = "pending_start_mcp_after_notif"
 
         fun createIntent(context: Context): Intent = Intent(context, SettingsActivity::class.java)
     }

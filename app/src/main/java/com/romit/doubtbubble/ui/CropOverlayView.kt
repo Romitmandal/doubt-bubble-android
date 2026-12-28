@@ -66,6 +66,8 @@ class CropOverlayView @JvmOverloads constructor(
     private var lastY = 0f
 
     fun setImageBounds(bounds: RectF) {
+        activeHandle = Handle.NONE
+        activePointerId = MotionEvent.INVALID_POINTER_ID
         imageBounds.set(bounds)
         if (imageBounds.width() <= 1f || imageBounds.height() <= 1f) {
             cropRect.setEmpty()
@@ -104,12 +106,16 @@ class CropOverlayView @JvmOverloads constructor(
 
         val vw = width.toFloat()
         val vh = height.toFloat()
+        val scrimLeft = cropRect.left.coerceIn(0f, vw)
+        val scrimTop = cropRect.top.coerceIn(0f, vh)
+        val scrimRight = cropRect.right.coerceIn(scrimLeft, vw)
+        val scrimBottom = cropRect.bottom.coerceIn(scrimTop, vh)
 
         // Dim exterior using 4 rects (avoids clipOutRect differences across hardware layers)
-        canvas.drawRect(0f, 0f, vw, cropRect.top, scrimPaint)
-        canvas.drawRect(0f, cropRect.bottom, vw, vh, scrimPaint)
-        canvas.drawRect(0f, cropRect.top, cropRect.left, cropRect.bottom, scrimPaint)
-        canvas.drawRect(cropRect.right, cropRect.top, vw, cropRect.bottom, scrimPaint)
+        canvas.drawRect(0f, 0f, vw, scrimTop, scrimPaint)
+        canvas.drawRect(0f, scrimBottom, vw, vh, scrimPaint)
+        canvas.drawRect(0f, scrimTop, scrimLeft, scrimBottom, scrimPaint)
+        canvas.drawRect(scrimRight, scrimTop, vw, scrimBottom, scrimPaint)
 
         // Subtle rule-of-thirds grid
         val thirdW = cropRect.width() / 3f
@@ -150,9 +156,9 @@ class CropOverlayView @JvmOverloads constructor(
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                parent?.requestDisallowInterceptTouchEvent(true)
                 activeHandle = hitTestHandle(event.x, event.y)
                 if (activeHandle != Handle.NONE) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
                     activePointerId = event.getPointerId(0)
                     lastX = event.x
                     lastY = event.y
@@ -222,6 +228,7 @@ class CropOverlayView @JvmOverloads constructor(
                 val handled = activeHandle != Handle.NONE
                 activeHandle = Handle.NONE
                 activePointerId = MotionEvent.INVALID_POINTER_ID
+                parent?.requestDisallowInterceptTouchEvent(false)
                 if (event.actionMasked == MotionEvent.ACTION_UP && handled) {
                     performClick()
                 }

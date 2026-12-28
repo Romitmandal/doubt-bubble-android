@@ -1,7 +1,6 @@
 package com.romit.doubtbubble.ui
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
@@ -54,6 +53,7 @@ class TrashAdapter(
 
     private fun loadThumbnailAsync(path: String, target: ImageView) {
         val cacheKey = thumbnailCacheKey(path)
+        target.tag = cacheKey
         val cached = thumbCache.get(cacheKey)
         if (cached != null && !cached.isRecycled) {
             target.setImageBitmap(cached)
@@ -71,7 +71,7 @@ class TrashAdapter(
                     }
                     thumbCache.put(cacheKey, bitmap)
                     thumbHandler.post {
-                        if (target.tag == path && !bitmap.isRecycled) {
+                        if (target.tag == cacheKey && !bitmap.isRecycled) {
                             target.setImageBitmap(bitmap)
                         }
                     }
@@ -81,28 +81,13 @@ class TrashAdapter(
         }
     }
 
-    private fun decodeThumbnail(path: String): Bitmap? {
-        return try {
-            val file = File(path)
-            if (!file.exists()) return null
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(path, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            var sample = 1
-            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 240) {
-                sample *= 2
-            }
-            BitmapFactory.decodeFile(
-                path,
-                BitmapFactory.Options().apply {
-                    inSampleSize = sample
-                    inPreferredConfig = Bitmap.Config.RGB_565
-                }
-            )
-        } catch (_: Throwable) {
-            null
-        }
-    }
+    private fun decodeThumbnail(path: String): Bitmap? =
+        ImageDecodeHelper.decodeSampledBitmap(
+            file = File(path),
+            maxWidthPx = 240,
+            maxHeightPx = 240,
+            preferredConfig = Bitmap.Config.RGB_565
+        )
 
     inner class TrashVH(private val binding: ItemTrashBinding) : RecyclerView.ViewHolder(binding.root) {
 

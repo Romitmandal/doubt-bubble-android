@@ -466,6 +466,16 @@ object ImageViewerDialog {
                             bitmapCache.put(cacheKey, decoded)
                             if (holder.boundKey == cacheKey) {
                                 holder.imageView.setImageBitmap(decoded)
+                                if (isCropMode && holder.bindingAdapterPosition == currentIndex) {
+                                    holder.imageView.post {
+                                        if (!dialog.isShowing || isClosing || !isCropMode) return@post
+                                        if (holder.bindingAdapterPosition == currentIndex) {
+                                            holder.imageView.getDisplayedImageRect()?.let { bounds ->
+                                                binding.cropOverlayView.setImageBounds(bounds)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1208,7 +1218,8 @@ object ImageViewerDialog {
                         binding.actionViewerEditCrop.alpha = if (isDockExpanded) 1f else 0f
                         if (rotated != null && committedFile != null) {
                             val newPath = committedFile.absolutePath
-                            val updatedItem = pageItems[targetIndex].copy(imagePath = newPath, ocrText = "")
+                            val baseItem = repository.getDoubtById(itemId) ?: pageItems[targetIndex]
+                            val updatedItem = baseItem.copy(imagePath = newPath, ocrText = "")
                             pageItems[targetIndex] = updatedItem
                             if (currentIndex == targetIndex) {
                                 currentItem = updatedItem
@@ -1253,21 +1264,26 @@ object ImageViewerDialog {
         binding.btnViewerPanelSave.setOnClickListener {
             val mode = activePanelMode ?: return@setOnClickListener
             val trimmed = panelEditorController.exportMarkup().trim()
+            val latest = repository.getDoubtById(currentItem.id)
+            if (latest == null) {
+                Toast.makeText(context, "Item no longer exists", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
             when (mode) {
                 NotePanelMode.DOUBT -> {
-                    if (!repository.updateScreenshotDoubtNote(currentItem.id, trimmed) && repository.lastWriteError != null) {
+                    if (latest.content != trimmed && !repository.updateScreenshotDoubtNote(latest.id, trimmed)) {
                         Toast.makeText(context, repository.lastWriteError ?: "Could not save doubt note", Toast.LENGTH_LONG).show()
                         return@setOnClickListener
                     }
-                    currentItem = currentItem.copy(content = trimmed)
+                    currentItem = latest.copy(content = trimmed)
                     Toast.makeText(context, "Doubt note saved", Toast.LENGTH_SHORT).show()
                 }
                 NotePanelMode.SOLUTION -> {
-                    if (!repository.updateSolutionText(currentItem.id, trimmed) && repository.lastWriteError != null) {
+                    if (latest.solutionText != trimmed && !repository.updateSolutionText(latest.id, trimmed)) {
                         Toast.makeText(context, repository.lastWriteError ?: "Could not save solution", Toast.LENGTH_LONG).show()
                         return@setOnClickListener
                     }
-                    currentItem = currentItem.copy(solutionText = trimmed)
+                    currentItem = latest.copy(solutionText = trimmed)
                     Toast.makeText(context, "Solution saved", Toast.LENGTH_SHORT).show()
                 }
             }
@@ -1355,7 +1371,8 @@ object ImageViewerDialog {
                         binding.btnViewerCropCancel.isEnabled = true
                         if (cropped != null && committedFile != null) {
                             val newPath = committedFile.absolutePath
-                            val updatedItem = pageItems[targetIndex].copy(imagePath = newPath, ocrText = "")
+                            val baseItem = repository.getDoubtById(itemId) ?: pageItems[targetIndex]
+                            val updatedItem = baseItem.copy(imagePath = newPath, ocrText = "")
                             pageItems[targetIndex] = updatedItem
                             if (currentIndex == targetIndex) {
                                 currentItem = updatedItem
@@ -1402,7 +1419,7 @@ object ImageViewerDialog {
         dialog.setOnKeyListener { _, keyCode, event ->
             if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
                 when {
-                    quickTagLadder?.isShowing == true -> quickTagLadder?.dismiss(animate = true)
+                    quickTagLadder?.handleBackPress() == true -> Unit
                     activePanelMode != null -> requestCancelNotePanel()
                     isCropMode && !isProcessing -> setCropMode(false)
                     isDockExpanded && !isProcessing -> setDockExpanded(false, true)

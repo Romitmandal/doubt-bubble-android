@@ -13,7 +13,6 @@ import android.widget.ImageView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
 import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -35,6 +34,7 @@ object DoubtEditorDialogs {
         repository: DoubtRepository,
         session: SessionGroup
     ) {
+        if (activity.isFinishing || activity.isDestroyed) return
         val dialogBinding = DialogEditDoubtBinding.inflate(activity.layoutInflater)
         dialogBinding.layoutEditScreenshotHeader.visibility = View.GONE
         dialogBinding.tilEditContent.hint = "Doubt details"
@@ -109,7 +109,7 @@ object DoubtEditorDialogs {
                     activeTags.any { it.equals(normalizedPending, ignoreCase = true) }
                 if (normalizedPending.isNotEmpty() && !isDuplicatePending &&
                     !addNormalizedTag(activeTags, normalizedPending) &&
-                    activeTags.size >= DoubtItem.MAX_TAGS
+                    nonCopyTagCount(activeTags) >= DoubtItem.MAX_TAGS
                 ) {
                     Toast.makeText(
                         activity,
@@ -158,8 +158,10 @@ object DoubtEditorDialogs {
             }
             dialogBinding.etEditContent.requestFocus()
             dialogBinding.etEditContent.post {
-                val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                imm.showSoftInput(dialogBinding.etEditContent, InputMethodManager.SHOW_IMPLICIT)
+                if (!activity.isFinishing && !activity.isDestroyed && dialog.isShowing) {
+                    val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                    imm.showSoftInput(dialogBinding.etEditContent, InputMethodManager.SHOW_IMPLICIT)
+                }
             }
         }
         dialog.show()
@@ -173,7 +175,7 @@ object DoubtEditorDialogs {
         showUndoPill: (message: String, onUndo: () -> Unit) -> Unit,
         onApplied: (() -> Unit)? = null
     ) {
-        if (items.isEmpty()) return
+        if (items.isEmpty() || activity.isFinishing || activity.isDestroyed) return
         val singleItem = items.singleOrNull()
         val dialogBinding = DialogBulkTagBinding.inflate(activity.layoutInflater)
         dialogBinding.tvBulkTagSubtitle.text = if (singleItem != null) {
@@ -261,7 +263,7 @@ object DoubtEditorDialogs {
                 var pendingTagDropped = false
                 if (normalizedPending.isNotEmpty() && !isDuplicatePending) {
                     val added = addNormalizedTag(tagsToAdd, normalizedPending)
-                    if (!added && tagsToAdd.size >= DoubtItem.MAX_TAGS) {
+                    if (!added && nonCopyTagCount(tagsToAdd) >= DoubtItem.MAX_TAGS) {
                         pendingTagDropped = true
                     }
                 }
@@ -311,6 +313,12 @@ object DoubtEditorDialogs {
                         },
                         Toast.LENGTH_SHORT
                     ).show()
+                } else if (repository.isReadOnly || repository.lastWriteError != null) {
+                    Toast.makeText(
+                        activity,
+                        repository.lastWriteError ?: repository.lastLoadError ?: "Could not save changes — storage read-only",
+                        Toast.LENGTH_LONG
+                    ).show()
                 } else {
                     Toast.makeText(activity, "No changes made", Toast.LENGTH_SHORT).show()
                 }
@@ -330,6 +338,7 @@ object DoubtEditorDialogs {
         focusDoubtNote: Boolean = false,
         onShare: (DoubtItem) -> Unit
     ) {
+        if (activity.isFinishing || activity.isDestroyed) return
         val dialogBinding = DialogEditDoubtBinding.inflate(activity.layoutInflater)
         val palette = AppThemeManager.palette(activity)
         val initialTitle = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
@@ -449,67 +458,9 @@ object DoubtEditorDialogs {
         val dialog = MaterialAlertDialogBuilder(activity)
             .setTitle(dialogTitle)
             .setView(dialogBinding.root)
-            .setPositiveButton("Save") { _, _ ->
-                val newCategory = when (dialogBinding.chipGroupEditCategory.checkedChipId) {
-                    R.id.chipEditCatOr -> DoubtItem.CATEGORY_SKIPPED_OR
-                    R.id.chipEditCatDoubt -> DoubtItem.CATEGORY_DOUBT
-                    else -> DoubtItem.CATEGORY_NOTE
-                }
-                val rawTitle = dialogBinding.etEditTitle.text?.toString()?.trim().orEmpty()
-                    .ifEmpty { initialTitle }
-                val newTitle = DoubtItem.syncCategorySuffix(
-                    rawTitle,
-                    newCategory,
-                    forceAppendForCapture = preserveCategorySuffix
-                )
-                val newContent = contentEditor.exportMarkup().trim()
-                val newSolutionText = solutionEditor.exportMarkup().trim()
-                val newSubject = when (dialogBinding.chipGroupEditSubject.checkedChipId) {
-                    R.id.chipEditMath -> "Math"
-                    R.id.chipEditScience -> "Science"
-                    R.id.chipEditSst -> "SST"
-                    R.id.chipEditEnglish -> "English"
-                    R.id.chipEditOther -> "Other"
-                    else -> ""
-                }
-                val pendingTag = dialogBinding.etEditNewTag.text?.toString().orEmpty()
-                val normalizedPending = DoubtItem.normalizeTag(pendingTag)
-                val isDuplicatePending = normalizedPending.isNotEmpty() &&
-                    activeTags.any { it.equals(normalizedPending, ignoreCase = true) }
-                if (normalizedPending.isNotEmpty() && !isDuplicatePending &&
-                    !addNormalizedTag(activeTags, normalizedPending) &&
-                    activeTags.size >= DoubtItem.MAX_TAGS
-                ) {
-                    Toast.makeText(
-                        activity,
-                        "Skipped \"$pendingTag\" — max ${DoubtItem.MAX_TAGS} tags",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-                val solved = dialogBinding.switchEditResolved.isChecked
-                val updatedOk = repository.updateDoubt(
-                    item.copy(
-                        title = newTitle,
-                        questionLabel = if (item.questionLabel != null || !item.imagePath.isNullOrBlank()) newTitle else null,
-                        content = newContent,
-                        solutionText = newSolutionText,
-                        subject = newSubject,
-                        category = newCategory,
-                        tags = DoubtItem.normalizeTags(activeTags),
-                        resolved = solved,
-                        isSolved = solved
-                    )
-                )
-                if (!updatedOk) {
-                    Toast.makeText(
-                        activity,
-                        repository.lastWriteError ?: "Could not save changes — storage read-only",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
+            .setPositiveButton("Save", null)
             .setNeutralButton("Share") { _, _ ->
-                onShare(item)
+                onShare(repository.getDoubtById(item.id) ?: item)
             }
             .setNegativeButton("Cancel", null)
             .create()
@@ -529,6 +480,69 @@ object DoubtEditorDialogs {
             }
         }
 
+        val saveAction = {
+            val latest = repository.getDoubtById(item.id) ?: item
+            val newCategory = when (dialogBinding.chipGroupEditCategory.checkedChipId) {
+                R.id.chipEditCatOr -> DoubtItem.CATEGORY_SKIPPED_OR
+                R.id.chipEditCatDoubt -> DoubtItem.CATEGORY_DOUBT
+                else -> DoubtItem.CATEGORY_NOTE
+            }
+            val rawTitle = dialogBinding.etEditTitle.text?.toString()?.trim().orEmpty()
+                .ifEmpty { initialTitle }
+            val newTitle = DoubtItem.syncCategorySuffix(
+                rawTitle,
+                newCategory,
+                forceAppendForCapture = preserveCategorySuffix
+            )
+            val newContent = contentEditor.exportMarkup().trim()
+            val newSolutionText = solutionEditor.exportMarkup().trim()
+            val newSubject = when (dialogBinding.chipGroupEditSubject.checkedChipId) {
+                R.id.chipEditMath -> "Math"
+                R.id.chipEditScience -> "Science"
+                R.id.chipEditSst -> "SST"
+                R.id.chipEditEnglish -> "English"
+                R.id.chipEditOther -> "Other"
+                else -> ""
+            }
+            val pendingTag = dialogBinding.etEditNewTag.text?.toString().orEmpty()
+            val normalizedPending = DoubtItem.normalizeTag(pendingTag)
+            val isDuplicatePending = normalizedPending.isNotEmpty() &&
+                activeTags.any { it.equals(normalizedPending, ignoreCase = true) }
+            if (normalizedPending.isNotEmpty() && !isDuplicatePending &&
+                !addNormalizedTag(activeTags, normalizedPending) &&
+                nonCopyTagCount(activeTags) >= DoubtItem.MAX_TAGS
+            ) {
+                Toast.makeText(
+                    activity,
+                    "Skipped \"$pendingTag\" — max ${DoubtItem.MAX_TAGS} tags",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            val solved = dialogBinding.switchEditResolved.isChecked
+            val updatedOk = repository.updateDoubt(
+                latest.copy(
+                    title = newTitle,
+                    questionLabel = if (latest.questionLabel != null || !latest.imagePath.isNullOrBlank()) newTitle else null,
+                    content = newContent,
+                    solutionText = newSolutionText,
+                    subject = newSubject,
+                    category = newCategory,
+                    tags = DoubtItem.normalizeTags(activeTags),
+                    resolved = solved,
+                    isSolved = solved
+                )
+            )
+            if (!updatedOk) {
+                Toast.makeText(
+                    activity,
+                    repository.lastWriteError ?: "Could not save changes — storage read-only",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                dialog.dismiss()
+            }
+        }
+
         if (focusDoubtNote) {
             dialog.window?.setSoftInputMode(
                 WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
@@ -536,17 +550,21 @@ object DoubtEditorDialogs {
             )
             dialog.setOnShowListener {
                 AppThemeManager.styleAlertDialog(dialog, palette)
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { saveAction() }
                 dialogBinding.etEditContent.requestFocus()
                 dialogBinding.etEditContent.setSelection(dialogBinding.etEditContent.text?.length ?: 0)
                 dialogBinding.etEditContent.post {
-                    if (!dialogDismissed) {
+                    if (!dialogDismissed && !activity.isFinishing && !activity.isDestroyed && dialog.isShowing) {
                         val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
                         imm.showSoftInput(dialogBinding.etEditContent, InputMethodManager.SHOW_IMPLICIT)
                     }
                 }
             }
         } else {
-            dialog.setOnShowListener { AppThemeManager.styleAlertDialog(dialog, palette) }
+            dialog.setOnShowListener {
+                AppThemeManager.styleAlertDialog(dialog, palette)
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { saveAction() }
+            }
         }
 
         dialog.show()
@@ -557,6 +575,7 @@ object DoubtEditorDialogs {
         repository: DoubtRepository,
         item: DoubtItem
     ) {
+        if (context is android.app.Activity && (context.isFinishing || context.isDestroyed)) return
         val displayTitle = item.questionLabel?.takeIf { it.isNotBlank() } ?: item.title
         AppThemeManager.showStyledDialog(
             MaterialAlertDialogBuilder(context)
@@ -615,12 +634,10 @@ object DoubtEditorDialogs {
 
         val updateBadge: (String) -> Unit = { text ->
             val hasText = text.trim().isNotEmpty()
+            val badgePalette = AppThemeManager.palette(dialogBinding.root.context)
             dialogBinding.tvEditSolutionBadge.text = if (hasText) "Added" else "Optional"
             dialogBinding.tvEditSolutionBadge.setTextColor(
-                ContextCompat.getColor(
-                    dialogBinding.root.context,
-                    if (hasText) R.color.category_note_text else R.color.text_tertiary
-                )
+                if (hasText) badgePalette.noteText else badgePalette.textTertiary
             )
         }
         updateBadge(cleanInitial)
@@ -763,7 +780,7 @@ object DoubtEditorDialogs {
                 if (added) {
                     etNewTag.setText("")
                     renderActive()
-                } else if (activeTags.size >= DoubtItem.MAX_TAGS) {
+                } else if (nonCopyTagCount(activeTags) >= DoubtItem.MAX_TAGS) {
                     Toast.makeText(context, "Up to ${DoubtItem.MAX_TAGS} tags per item", Toast.LENGTH_SHORT).show()
                 }
             }
@@ -805,11 +822,16 @@ object DoubtEditorDialogs {
         renderActive()
     }
 
+    private fun nonCopyTagCount(tags: Collection<String>): Int =
+        tags.count { !it.equals(DoubtItem.TAG_COPY, ignoreCase = true) }
+
     private fun addNormalizedTag(target: MutableList<String>, raw: String): Boolean {
         val clean = DoubtItem.normalizeTag(raw)
         if (clean.isEmpty()) return false
         if (target.any { it.equals(clean, ignoreCase = true) }) return false
-        if (target.size >= DoubtItem.MAX_TAGS) return false
+        if (!clean.equals(DoubtItem.TAG_COPY, ignoreCase = true) && nonCopyTagCount(target) >= DoubtItem.MAX_TAGS) {
+            return false
+        }
         target.add(clean)
         return true
     }

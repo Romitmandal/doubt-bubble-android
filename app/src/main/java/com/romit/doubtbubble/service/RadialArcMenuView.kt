@@ -70,6 +70,8 @@ class RadialArcMenuView(context: Context) : View(context) {
     private val nodeCy = FloatArray(actions.size)
     private val screenLoc = IntArray(2)
 
+    private var anchorScreenX = 0f
+    private var anchorScreenY = 0f
     private var anchorX = 0f
     private var anchorY = 0f
     private var fanRight = false
@@ -167,15 +169,27 @@ class RadialArcMenuView(context: Context) : View(context) {
         }
     }
 
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        if (visibility == VISIBLE && width > 0 && height > 0) {
+            getLocationOnScreen(screenLoc)
+            anchorX = anchorScreenX - screenLoc[0]
+            anchorY = anchorScreenY - screenLoc[1]
+            recomputeNodeCenters(1f)
+            if (hasPendingPointer) {
+                updatePointer(pendingRawX, pendingRawY)
+            }
+        }
+    }
+
     fun showAt(
         bubbleCenterScreenX: Float,
         bubbleCenterScreenY: Float,
         fanToRight: Boolean,
         preservePointer: Boolean = false
     ) {
-        getLocationOnScreen(screenLoc)
-        anchorX = bubbleCenterScreenX - screenLoc[0]
-        anchorY = bubbleCenterScreenY - screenLoc[1]
+        anchorScreenX = bubbleCenterScreenX
+        anchorScreenY = bubbleCenterScreenY
         fanRight = fanToRight
         if (!preservePointer) {
             activeIndex = -1
@@ -187,6 +201,9 @@ class RadialArcMenuView(context: Context) : View(context) {
             }
         }
         visibility = VISIBLE
+        getLocationOnScreen(screenLoc)
+        anchorX = anchorScreenX - screenLoc[0]
+        anchorY = anchorScreenY - screenLoc[1]
         recomputeNodeCenters(1f)
 
         if (MotionTokens.isReducedMotion(context)) {
@@ -224,6 +241,8 @@ class RadialArcMenuView(context: Context) : View(context) {
         }
 
         getLocationOnScreen(screenLoc)
+        anchorX = anchorScreenX - screenLoc[0]
+        anchorY = anchorScreenY - screenLoc[1]
         pointerX = rawX - screenLoc[0]
         pointerY = rawY - screenLoc[1]
         hasPointer = true

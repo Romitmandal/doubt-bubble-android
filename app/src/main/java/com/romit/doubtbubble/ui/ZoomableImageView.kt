@@ -164,11 +164,12 @@ class ZoomableImageView @JvmOverloads constructor(
     }
 
     override fun setImageBitmap(bm: Bitmap?) {
+        // super.setImageBitmap delegates to setImageDrawable, which cancels snap animation and fits.
         super.setImageBitmap(bm)
-        post { fitToScreen() }
     }
 
     override fun setImageDrawable(drawable: Drawable?) {
+        cancelRotationSnapAnimation()
         super.setImageDrawable(drawable)
         post { fitToScreen() }
     }
@@ -295,10 +296,20 @@ class ZoomableImageView @JvmOverloads constructor(
                 }
             }
             MotionEvent.ACTION_POINTER_UP -> {
-                if (isRotating && event.pointerCount <= 2) {
-                    finishRotationAndSnap90()
-                }
                 val upIndex = event.actionIndex
+                if (isRotating) {
+                    if (event.pointerCount <= 2) {
+                        finishRotationAndSnap90()
+                    } else {
+                        // Recompute baseline angle from the first two remaining pointers so indices shifting cannot jump rotation.
+                        val remaining = (0 until event.pointerCount).filter { it != upIndex }
+                        if (remaining.size >= 2) {
+                            val dx = (event.getX(remaining[1]) - event.getX(remaining[0])).toDouble()
+                            val dy = (event.getY(remaining[1]) - event.getY(remaining[0])).toDouble()
+                            prevFingerAngleDeg = Math.toDegrees(atan2(dy, dx)).toFloat()
+                        }
+                    }
+                }
                 val remainingIndex = if (upIndex == 0) 1 else 0
                 if (remainingIndex < event.pointerCount) {
                     lastTouch.set(event.getX(remainingIndex), event.getY(remainingIndex))
@@ -487,6 +498,10 @@ class ZoomableImageView @JvmOverloads constructor(
             duration = ROTATION_SNAP_DURATION_MS
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
+                if (drawable !== d) {
+                    anim.cancel()
+                    return@addUpdateListener
+                }
                 val v = anim.animatedValue as Float
                 val frameDelta = v - lastVal
                 lastVal = v
@@ -502,6 +517,7 @@ class ZoomableImageView @JvmOverloads constructor(
                 override fun onAnimationCancel(animation: Animator) {
                     if (rotationSnapAnimator === animation) {
                         rotationSnapAnimator = null
+                        if (drawable !== d) return
                         val remainingDelta = totalAngleAdjust - lastVal
                         appliedLiveTwistDeg = 0f
                         currentRotationDeg = targetCardinal.toFloat()
@@ -523,6 +539,7 @@ class ZoomableImageView @JvmOverloads constructor(
                 override fun onAnimationEnd(animation: Animator) {
                     if (rotationSnapAnimator !== animation) return
                     rotationSnapAnimator = null
+                    if (drawable !== d) return
                     appliedLiveTwistDeg = 0f
                     currentRotationDeg = targetCardinal.toFloat()
                     if (currentScaleFactor <= 1.05f) {
@@ -540,6 +557,8 @@ class ZoomableImageView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         cancelRotationSnapAnimation()
+        velocityTracker?.recycle()
+        velocityTracker = null
         super.onDetachedFromWindow()
     }
 

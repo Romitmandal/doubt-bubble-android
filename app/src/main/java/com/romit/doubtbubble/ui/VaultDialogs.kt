@@ -42,6 +42,7 @@ object VaultDialogs {
         existing: VaultSubject? = null,
         onSaved: (VaultSubject) -> Unit
     ) {
+        if (context is android.app.Activity && (context.isFinishing || context.isDestroyed)) return
         val binding = DialogVaultFolderBinding.inflate(LayoutInflater.from(context))
         binding.tilFolderName.hint = "Subject name (e.g. Maths)"
         binding.etFolderName.setText(existing?.name.orEmpty())
@@ -175,6 +176,7 @@ object VaultDialogs {
         existing: VaultChapter? = null,
         onSaved: (VaultChapter) -> Unit
     ) {
+        if (context is android.app.Activity && (context.isFinishing || context.isDestroyed)) return
         val binding = DialogVaultFolderBinding.inflate(LayoutInflater.from(context))
         val palette = AppThemeManager.palette(context)
         val effectiveParent = if (existing != null) existing.parentChapterId else parentChapterId
@@ -246,6 +248,7 @@ object VaultDialogs {
         subject: VaultSubject,
         onDeleted: () -> Unit
     ) {
+        if (context is android.app.Activity && (context.isFinishing || context.isDestroyed)) return
         val palette = AppThemeManager.palette(context)
         val (_, total) = doubtRepo.getSubjectStats(subject.id)
         val trashedCount = doubtRepo.countTrashedBySubject(subject.id)
@@ -337,6 +340,7 @@ object VaultDialogs {
         chapter: VaultChapter,
         onDeleted: () -> Unit
     ) {
+        if (context is android.app.Activity && (context.isFinishing || context.isDestroyed)) return
         val subtreeIds = vaultRepo.getDescendantChapterIds(chapter.id, includeSelf = true)
         val subfolderCount = (subtreeIds.size - 1).coerceAtLeast(0)
         val (_, total) = doubtRepo.getFolderSubtreeStats(subtreeIds)
@@ -440,6 +444,7 @@ object VaultDialogs {
         chapter: VaultChapter?,
         breadcrumbPath: String? = null
     ) {
+        if (context is android.app.Activity && (context.isFinishing || context.isDestroyed)) return
         val targetLabel = chapter?.name ?: subject.name
         val destPath = breadcrumbPath?.takeIf { it.isNotBlank() }
             ?: if (chapter != null) "${subject.name} → ${chapter.name}" else subject.name
@@ -488,8 +493,11 @@ object VaultDialogs {
             }
             binding.etVaultNoteContent.requestFocus()
             binding.etVaultNoteContent.post {
-                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                imm.showSoftInput(binding.etVaultNoteContent, InputMethodManager.SHOW_IMPLICIT)
+                val dead = context is android.app.Activity && (context.isFinishing || context.isDestroyed)
+                if (!dead && dialog.isShowing) {
+                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                    imm.showSoftInput(binding.etVaultNoteContent, InputMethodManager.SHOW_IMPLICIT)
+                }
             }
         }
         dialog.show()
@@ -511,6 +519,7 @@ object VaultDialogs {
         initialVaultChapter: VaultChapter? = null,
         onConfirm: (tags: List<String>, selectedSubject: VaultSubject?, selectedChapter: VaultChapter?) -> Unit
     ) {
+        if (context is android.app.Activity && (context.isFinishing || context.isDestroyed)) return
         val binding = DialogMultiImageImportBinding.inflate(LayoutInflater.from(context))
         var chosenSubject = initialVaultSubject
         var chosenChapter = initialVaultChapter
@@ -725,7 +734,23 @@ object VaultDialogs {
             subtitle = subtitle,
             onDismissed = onDismissed
         ) { subject, chapter ->
-            doubtRepo.bulkAssignToVault(itemIds, subject.id, chapter?.id)
+            if (doubtRepo.isReadOnly) {
+                Toast.makeText(
+                    context,
+                    doubtRepo.lastLoadError ?: "Storage is read-only — cannot save to Vault",
+                    Toast.LENGTH_LONG
+                ).show()
+                return@showVaultFolderBottomSheet
+            }
+            val moved = doubtRepo.bulkAssignToVault(itemIds, subject.id, chapter?.id)
+            if (moved == 0 && doubtRepo.lastWriteError != null) {
+                Toast.makeText(
+                    context,
+                    doubtRepo.lastWriteError ?: "Could not save to Vault",
+                    Toast.LENGTH_LONG
+                ).show()
+                return@showVaultFolderBottomSheet
+            }
             vaultRepo.recordLastUsed(subject.id, chapter?.id)
             val path = vaultRepo.formatBreadcrumbPath(subject.id, chapter?.id)
             val toastMsg = if (items.size == 1) {
@@ -773,12 +798,28 @@ object VaultDialogs {
             subtitle = "Copies \"$pickerTitle\" — shares images with zero extra space",
             onDismissed = null
         ) { subject, chapter ->
+            if (doubtRepo.isReadOnly) {
+                Toast.makeText(
+                    context,
+                    doubtRepo.lastLoadError ?: "Storage is read-only — cannot copy",
+                    Toast.LENGTH_LONG
+                ).show()
+                return@showVaultFolderBottomSheet
+            }
             val result = doubtRepo.copyItemsToFolder(
                 refs = items.map { it.id },
                 targetSubjectId = subject.id,
                 targetChapterId = chapter?.id,
                 targetSubjectName = subject.name
             )
+            if (result.copiedCount == 0) {
+                Toast.makeText(
+                    context,
+                    doubtRepo.lastWriteError ?: "Could not copy items",
+                    Toast.LENGTH_LONG
+                ).show()
+                return@showVaultFolderBottomSheet
+            }
             vaultRepo.recordLastUsed(subject.id, chapter?.id)
             val path = vaultRepo.formatBreadcrumbPath(subject.id, chapter?.id).ifBlank { subject.name }
             val word = if (result.copiedCount == 1) "item" else "items"
@@ -795,6 +836,10 @@ object VaultDialogs {
         onDismissed: (() -> Unit)?,
         onPicked: (VaultSubject, VaultChapter?) -> Unit
     ) {
+        if (context is android.app.Activity && (context.isFinishing || context.isDestroyed)) {
+            onDismissed?.invoke()
+            return
+        }
         val p = AppThemeManager.palette(context)
         val dialog = BottomSheetDialog(context)
         val binding = DialogSaveToVaultBinding.inflate(LayoutInflater.from(context))
@@ -824,6 +869,7 @@ object VaultDialogs {
         binding.rvVaultPicker.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
             if (v.height > maxListHeight) {
                 v.post {
+                    if (!dialog.isShowing) return@post
                     val lp = v.layoutParams
                     if (lp != null && lp.height != maxListHeight) {
                         lp.height = maxListHeight

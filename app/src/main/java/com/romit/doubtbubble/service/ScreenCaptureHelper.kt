@@ -135,7 +135,8 @@ class ScreenCaptureHelper(
             isReady = true
             Log.i(TAG, "VirtualDisplay ready: ${w}x${h} @ ${dpi}dpi")
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to initialize MediaProjection", e)
             release()
             false
         }
