@@ -1,6 +1,6 @@
 # PROJECT_CONTEXT.md — DoubtBubble Architecture & Technical Reference
 
-Complete technical reference for **`Romitmandal/doubt-bubble-android`** verified against actual source code (`versionName = "3.2.3"`, `versionCode = 41`).
+Complete technical reference for **`Romitmandal/doubt-bubble-android`** verified against actual source code (`versionName = "3.2.4"`, `versionCode = 42`).
 
 > **Note on removed features:** Legacy Gemini API key rotation, `GeminiTranscriber.kt`, `overlay_mic_target.xml`, `RECORD_AUDIO` / `FOREGROUND_SERVICE_MICROPHONE`, `ReviseCardView.kt`, and `dialog_settings.xml` / `SettingsDialog.show()` were intentionally removed. Always treat `app/build.gradle.kts` and the Kotlin/XML sources as authoritative.
 
@@ -12,7 +12,7 @@ Complete technical reference for **`Romitmandal/doubt-bubble-android`** verified
 |---|---|---|
 | App Name | `DoubtBubble` | `settings.gradle.kts`, `strings.xml` |
 | `applicationId` / `namespace` | `com.romit.doubtbubble` (debug uses `.dev` suffix) | `app/build.gradle.kts` |
-| Version | `versionCode = 41`, `versionName = "3.2.3"` | `app/build.gradle.kts` |
+| Version | `versionCode = 42`, `versionName = "3.2.4"` | `app/build.gradle.kts` |
 | SDK Levels | `minSdk = 26`, `compileSdk = 34`, `targetSdk = 34` | `app/build.gradle.kts` |
 | ABI Filter | `arm64-v8a` only (`ndk.abiFilters`) | `app/build.gradle.kts` |
 | Minification | `release.isMinifyEnabled = false` (deferred until device-tested) | `app/build.gradle.kts` |

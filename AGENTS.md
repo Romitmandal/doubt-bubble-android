@@ -20,7 +20,7 @@ Read this file **and** [`PROJECT_CONTEXT.md`](PROJECT_CONTEXT.md) before modifyi
    - `app/build.gradle.kts` configures `signingConfigs.getByName("debug")` to use `app/fixed-debug.keystore` (`storePassword = "android"`, `keyAlias = "androiddebugkey"`, `keyPassword = "android"`), shared by both `debug` and `release` build types.
    - **NEVER** delete `app/fixed-debug.keystore`, revert to ephemeral runner keystores, or add GitHub Secrets decode steps—doing so causes `"App not installed as package conflicts with an existing package"` errors and forces uninstalling (wiping local `doubts.json`).
 4. **Versioning & ABI (`app/build.gradle.kts`):**
-   - Authoritative state: `applicationId = "com.romit.doubtbubble"`, `versionCode = 41`, `versionName = "3.2.3"`, `compileSdk = 34`, `minSdk = 26`, `targetSdk = 34`, `debug.applicationIdSuffix = ".dev"`.
+   - Authoritative state: `applicationId = "com.romit.doubtbubble"`, `versionCode = 42`, `versionName = "3.2.4"`, `compileSdk = 34`, `minSdk = 26`, `targetSdk = 34`, `debug.applicationIdSuffix = ".dev"`.
    - **ABI Filter:** `ndk.abiFilters += listOf("arm64-v8a")` — APK targets 64-bit ARM devices only (reduces APK size with ML Kit native libs).
    - `release.isMinifyEnabled` is intentionally `false` until R8 keep rules are validated on device.
    - Do **NOT** bump `versionCode` / `versionName` on docs-only commits or review/fix branches until preparing an actual release.
