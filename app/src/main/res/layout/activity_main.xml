@@ -913,8 +913,8 @@
                     android:layout_height="match_parent"
                     android:clipToPadding="false"
                     android:paddingStart="12dp"
-                    android:paddingEnd="24dp"
-                    android:paddingBottom="104dp" />
+                    android:paddingEnd="22dp"
+                    android:paddingBottom="116dp" />
 
                 <!-- Ghost Quick Jump Rail (Recent) sitting in outer right gutter -->
                 <com.romit.doubtbubble.ui.GhostJumpRailView

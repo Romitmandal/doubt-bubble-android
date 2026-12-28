@@ -181,7 +181,7 @@ class SettingsActivity : AppCompatActivity() {
         binding.tvAccentLabel.setTextColor(p.textSecondary)
         binding.tvAccentSelectedName.setTextColor(p.primary)
         binding.vAppearanceDivider.setBackgroundColor(p.divider)
-        AppThemeManager.applyIconTile(binding.bgAppearanceIcon, binding.ivAppearanceIcon, p.primaryContainer, p.primary)
+        AppThemeManager.applyIconTile(binding.bgAppearanceIcon, binding.ivAppearanceIcon, p.primaryContainer, p.onPrimaryContainer)
 
         AppThemeManager.applySwitchTint(binding.switchAutoSessionPrompt, p)
         AppThemeManager.applySwitchTint(binding.switchAskClearAfterCopy, p)

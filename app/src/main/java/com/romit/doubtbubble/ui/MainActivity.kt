@@ -58,7 +58,9 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.SimpleItemAnimator
+import android.graphics.Typeface
 import com.google.android.material.appbar.AppBarLayout
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.romit.doubtbubble.R
@@ -1119,6 +1121,7 @@ class MainActivity : AppCompatActivity() {
         if (isSearchExpanded) return
         collapseSpeedDial(animate = false)
         isSearchExpanded = true
+        updateMonoBottomDockVisuals()
         syncHeaderScrollState()
         binding.appBarMain.setExpanded(true, true)
         val searchView = binding.layoutSearchExpanded
@@ -1256,10 +1259,10 @@ class MainActivity : AppCompatActivity() {
         currentTab = tab
         positionSegmentIndicator(animate = true)
 
-        val primaryText = activePalette.primary
+        val activeTabText = if (activePalette.isMono) activePalette.onPrimary else activePalette.primary
         val secondaryText = activePalette.textSecondary
         if (tab == MainTab.RECENT) {
-            binding.tabRecent.setTextColor(primaryText)
+            binding.tabRecent.setTextColor(activeTabText)
             binding.tabVault.setTextColor(secondaryText)
             MotionTokens.cancelAllSprings(binding.layoutVaultContainer)
             MotionTokens.cancelAllSprings(binding.layoutRecentContainer)
@@ -1280,7 +1283,7 @@ class MainActivity : AppCompatActivity() {
             binding.railRecentJump.refreshAvailability(!isSelectionMode)
         } else {
             binding.tabRecent.setTextColor(secondaryText)
-            binding.tabVault.setTextColor(primaryText)
+            binding.tabVault.setTextColor(activeTabText)
             MotionTokens.cancelAllSprings(binding.layoutRecentContainer)
             MotionTokens.cancelAllSprings(binding.layoutVaultContainer)
             MotionTokens.cancelStaggerCascade(binding.rvDoubts)
@@ -1299,6 +1302,7 @@ class MainActivity : AppCompatActivity() {
             MotionTokens.runStaggerCascade(binding.rvVault)
             binding.railVaultJump.refreshAvailability(!isSelectionMode)
         }
+        updateMonoBottomDockVisuals()
         repositionUndoPill()
     }
 
@@ -2500,7 +2504,9 @@ class MainActivity : AppCompatActivity() {
             syncSelectionToAdapters()
             updateSelectionBarUi(animate = false)
         }
+        recentAdapter.setActiveSessionId(sessionPrefs.getActiveSession()?.id)
         refreshDoubts()
+        refreshMonoQuickStrip()
         if (currentTab == MainTab.VAULT) {
             refreshVaultView()
         }
