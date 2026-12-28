@@ -4,13 +4,14 @@ import android.app.Activity
 import android.app.Dialog
 import android.content.Context
 import android.content.res.ColorStateList
-import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -20,12 +21,16 @@ import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.FloatPropertyCompat
@@ -49,6 +54,13 @@ import kotlin.math.max
 
 object ImageViewerDialog {
 
+    data class ViewerSnapshot(
+        val itemIds: List<String>,
+        val currentItemId: String,
+        val rotationDeg: Int,
+        val controlsVisible: Boolean
+    )
+
     private enum class NotePanelMode {
         DOUBT,
         SOLUTION
@@ -58,6 +70,11 @@ object ImageViewerDialog {
         context: Context,
         item: DoubtItem,
         sourceRect: Rect? = null,
+        skipEntranceAnimation: Boolean = false,
+        initialRotationDeg: Int = 0,
+        initialControlsVisible: Boolean = true,
+        onSnapshotProviderReady: ((() -> ViewerSnapshot)?) -> Unit = {},
+        onUserDismiss: (() -> Unit)? = null,
         onEditClick: ((DoubtItem) -> Unit)? = null,
         onImageRotated: ((String) -> Unit)? = null,
         onShareClick: (DoubtItem) -> Unit
@@ -67,6 +84,11 @@ object ImageViewerDialog {
             items = listOf(item),
             startIndex = 0,
             sourceRect = sourceRect,
+            skipEntranceAnimation = skipEntranceAnimation,
+            initialRotationDeg = initialRotationDeg,
+            initialControlsVisible = initialControlsVisible,
+            onSnapshotProviderReady = onSnapshotProviderReady,
+            onUserDismiss = onUserDismiss,
             onEditClick = onEditClick,
             onImageRotated = onImageRotated,
             onShareClick = onShareClick
@@ -78,6 +100,11 @@ object ImageViewerDialog {
         items: List<DoubtItem>,
         startIndex: Int,
         sourceRect: Rect? = null,
+        skipEntranceAnimation: Boolean = false,
+        initialRotationDeg: Int = 0,
+        initialControlsVisible: Boolean = true,
+        onSnapshotProviderReady: ((() -> ViewerSnapshot)?) -> Unit = {},
+        onUserDismiss: (() -> Unit)? = null,
         onEditClick: ((DoubtItem) -> Unit)? = null,
         onImageRotated: ((String) -> Unit)? = null,
         onShareClick: (DoubtItem) -> Unit
@@ -102,6 +129,8 @@ object ImageViewerDialog {
         var currentIndex = initialFilteredIndex
         var currentItem = repository.getDoubtById(pageItems[currentIndex].id) ?: pageItems[currentIndex]
         pageItems[currentIndex] = currentItem
+        var pendingRestoreRotationDeg = initialRotationDeg
+        val pendingRestoreItemId = currentItem.id
 
         var isProcessing = false
         var isCropMode = false
@@ -113,11 +142,13 @@ object ImageViewerDialog {
         var isPanelExpanded = false
         var panelHeightAnim: SpringAnimation? = null
         var panelOriginalText = ""
-        var areControlsVisible = true
+        var areControlsVisible = initialControlsVisible
         var hideControlsRunnable: Runnable? = null
         var quickTagHold: QuickTagHoldDetector? = null
         var quickTagLadder: QuickTagLadderOverlay? = null
         var discardDialog: AlertDialog? = null
+        var isConfigChangeDestroying = false
+        var notifiedUserDismiss = false
         val imageExecutor = Executors.newFixedThreadPool(2)
         val mainHandler = Handler(Looper.getMainLooper())
 
@@ -140,13 +171,98 @@ object ImageViewerDialog {
         val dialog = Dialog(context, android.R.style.Theme_Translucent_NoTitleBar)
         dialog.setContentView(binding.root)
         dialog.setCanceledOnTouchOutside(false)
-        dialog.window?.let { win ->
-            win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-            WindowInsetsControllerCompat(win, win.decorView).apply {
-                isAppearanceLightStatusBars = false
-                isAppearanceLightNavigationBars = false
+
+        val applyImmersiveFullscreen: () -> Unit = {
+            dialog.window?.let { win ->
+                win.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+                win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                win.statusBarColor = Color.TRANSPARENT
+                win.navigationBarColor = Color.TRANSPARENT
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    win.isStatusBarContrastEnforced = false
+                    win.isNavigationBarContrastEnforced = false
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val lp = win.attributes
+                    val desiredCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    } else {
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                    if (lp.layoutInDisplayCutoutMode != desiredCutoutMode) {
+                        lp.layoutInDisplayCutoutMode = desiredCutoutMode
+                        win.attributes = lp
+                    }
+                }
+                WindowCompat.setDecorFitsSystemWindows(win, false)
+                WindowCompat.getInsetsController(win, win.decorView).apply {
+                    isAppearanceLightStatusBars = false
+                    isAppearanceLightNavigationBars = false
+                    systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    hide(WindowInsetsCompat.Type.systemBars())
+                }
             }
         }
+        applyImmersiveFullscreen()
+
+        // Keep overlay buttons/panels strictly inside safe display-cutout (and IME) insets
+        // while the pure black scrim and photo extend edge-to-edge behind system bars & cutout.
+        val baseTopPadStart = binding.viewerChromeTop.getChildAt(0)?.paddingStart ?: 0
+        val baseTopPadTop = binding.viewerChromeTop.getChildAt(0)?.paddingTop ?: 0
+        val baseTopPadEnd = binding.viewerChromeTop.getChildAt(0)?.paddingEnd ?: 0
+        val baseTopPadBottom = binding.viewerChromeTop.getChildAt(0)?.paddingBottom ?: 0
+        val baseBottomPadBottom = binding.viewerChromeBottom.paddingBottom
+        val basePanelLp = binding.layoutViewerNotePanel.layoutParams as? ViewGroup.MarginLayoutParams
+        val basePanelMarginStart = basePanelLp?.leftMargin ?: 0
+        val basePanelMarginEnd = basePanelLp?.rightMargin ?: 0
+        val basePanelMarginBottom = basePanelLp?.bottomMargin ?: 0
+
+        ViewCompat.setOnApplyWindowInsetsListener(binding.viewerRoot) { root, insets ->
+            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val isRtl = root.layoutDirection == View.LAYOUT_DIRECTION_RTL
+            val cutoutStart = if (isRtl) cutout.right else cutout.left
+            val cutoutEnd = if (isRtl) cutout.left else cutout.right
+
+            binding.viewerChromeTop.getChildAt(0)?.let { topRow ->
+                val pl = baseTopPadStart + cutoutStart
+                val pt = baseTopPadTop + cutout.top
+                val pr = baseTopPadEnd + cutoutEnd
+                if (topRow.paddingStart != pl || topRow.paddingTop != pt ||
+                    topRow.paddingEnd != pr || topRow.paddingBottom != baseTopPadBottom
+                ) {
+                    topRow.setPaddingRelative(pl, pt, pr, baseTopPadBottom)
+                }
+            }
+            val botPb = baseBottomPadBottom + cutout.bottom
+            if (binding.viewerChromeBottom.paddingLeft != cutout.left ||
+                binding.viewerChromeBottom.paddingRight != cutout.right ||
+                binding.viewerChromeBottom.paddingBottom != botPb
+            ) {
+                binding.viewerChromeBottom.setPadding(cutout.left, 0, cutout.right, botPb)
+            }
+            (binding.layoutViewerNotePanel.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                val targetL = basePanelMarginStart + cutout.left
+                val targetR = basePanelMarginEnd + cutout.right
+                val targetB = basePanelMarginBottom + max(cutout.bottom, ime.bottom)
+                if (lp.leftMargin != targetL || lp.rightMargin != targetR || lp.bottomMargin != targetB) {
+                    lp.leftMargin = targetL
+                    lp.rightMargin = targetR
+                    lp.bottomMargin = targetB
+                    binding.layoutViewerNotePanel.layoutParams = lp
+                }
+            }
+            insets
+        }
+
+        val windowFocusListener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+            if (hasFocus && dialog.isShowing && !isConfigChangeDestroying) {
+                applyImmersiveFullscreen()
+            }
+        }
+        dialog.window?.decorView?.viewTreeObserver?.addOnWindowFocusChangeListener(windowFocusListener)
 
         val density = context.resources.displayMetrics.density
         val dismissThresholdPx = 120f * density
@@ -408,16 +524,13 @@ object ImageViewerDialog {
 
         val pagerAdapter = object : RecyclerView.Adapter<PageViewHolder>() {
             override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageViewHolder {
-                val isLand = parent.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-                val padTop = ((if (isLand) 44f else 60f) * density).toInt()
-                val padBottom = ((if (isLand) 56f else 96f) * density).toInt()
                 val imageView = ZoomableImageView(parent.context).apply {
                     layoutParams = RecyclerView.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                     contentDescription = "Captured question screenshot"
-                    setPadding(0, padTop, 0, padBottom)
+                    setPadding(0, 0, 0, 0)
                 }
                 return PageViewHolder(imageView)
             }
@@ -444,8 +557,20 @@ object ImageViewerDialog {
                     }
                 }
 
+                val applyRestoredRotationIfPending = {
+                    if (pendingRestoreRotationDeg != 0 && item.id == pendingRestoreItemId) {
+                        val deg = pendingRestoreRotationDeg
+                        pendingRestoreRotationDeg = 0
+                        holder.imageView.setInitialCardinalRotation(deg)
+                    }
+                }
+
                 val cached = bitmapCache.get(cacheKey)
                 if (cached != null && !cached.isRecycled) {
+                    if (pendingRestoreRotationDeg != 0 && item.id == pendingRestoreItemId) {
+                        holder.imageView.setInitialCardinalRotation(pendingRestoreRotationDeg)
+                        pendingRestoreRotationDeg = 0
+                    }
                     holder.imageView.setImageBitmap(cached)
                     return
                 }
@@ -465,6 +590,7 @@ object ImageViewerDialog {
                             }
                             bitmapCache.put(cacheKey, decoded)
                             if (holder.boundKey == cacheKey) {
+                                applyRestoredRotationIfPending()
                                 holder.imageView.setImageBitmap(decoded)
                                 if (isCropMode && holder.bindingAdapterPosition == currentIndex) {
                                     holder.imageView.post {
@@ -1403,6 +1529,9 @@ object ImageViewerDialog {
         val hostLifecycle = (context as? ComponentActivity)?.lifecycle
         val hostObserver = object : DefaultLifecycleObserver {
             override fun onDestroy(owner: LifecycleOwner) {
+                if ((context as? Activity)?.isChangingConfigurations == true) {
+                    isConfigChangeDestroying = true
+                }
                 try {
                     discardDialog?.dismiss()
                 } catch (_: Exception) {
@@ -1433,6 +1562,10 @@ object ImageViewerDialog {
 
         dialog.setOnDismissListener {
             hostLifecycle?.removeObserver(hostObserver)
+            dialog.window?.decorView?.viewTreeObserver?.let { vto ->
+                if (vto.isAlive) vto.removeOnWindowFocusChangeListener(windowFocusListener)
+            }
+            ViewCompat.setOnApplyWindowInsetsListener(binding.viewerRoot, null)
             try {
                 discardDialog?.dismiss()
             } catch (_: Exception) {
@@ -1464,10 +1597,18 @@ object ImageViewerDialog {
             panelEditorController.detach()
             bitmapCache.evictAll()
             binding.cropOverlayView.visibility = View.GONE
+            if (!isConfigChangeDestroying && !notifiedUserDismiss) {
+                notifiedUserDismiss = true
+                onSnapshotProviderReady(null)
+                onUserDismiss?.invoke()
+            }
         }
 
-        // Hero entrance morph from tapped thumbnail Rect
-        if (!MotionTokens.isReducedMotion(context)) {
+        // Hero entrance morph from tapped thumbnail Rect (skipped when restoring after rotation)
+        if (skipEntranceAnimation) {
+            binding.vViewerScrim.alpha = 1f
+            setControlsVisible(initialControlsVisible, false)
+        } else if (!MotionTokens.isReducedMotion(context)) {
             binding.vViewerScrim.alpha = 0f
             binding.viewerChromeTop.alpha = 0f
             binding.viewerChromeBottom.alpha = 0f
@@ -1519,6 +1660,16 @@ object ImageViewerDialog {
         }
         hostLifecycle?.addObserver(hostObserver)
         dialog.show()
+        applyImmersiveFullscreen()
+        ViewCompat.requestApplyInsets(binding.viewerRoot)
+        onSnapshotProviderReady {
+            ViewerSnapshot(
+                itemIds = pageItems.map { it.id },
+                currentItemId = currentItem.id,
+                rotationDeg = activeZoomView()?.getSnappedRotationDeg() ?: pendingRestoreRotationDeg,
+                controlsVisible = areControlsVisible
+            )
+        }
         scheduleAutoHide()
     }
 

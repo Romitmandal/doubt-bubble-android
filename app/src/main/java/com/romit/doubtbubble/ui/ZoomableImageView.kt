@@ -77,7 +77,23 @@ class ZoomableImageView @JvmOverloads constructor(
 
     fun isTransformed(): Boolean = isZoomedIn() || isRotated()
 
+    private var pendingRestoreRotationDeg: Int? = null
+
+    fun getSnappedRotationDeg(): Int = snappedRotationDeg
+
+    fun setInitialCardinalRotation(deg: Int) {
+        val norm = normalizeToCardinalInt(deg)
+        pendingRestoreRotationDeg = if (norm != 0) norm else null
+        snappedRotationDeg = norm
+        currentRotationDeg = norm.toFloat()
+        if (drawable != null && width > 0 && height > 0) {
+            pendingRestoreRotationDeg = null
+            if (norm != 0) fitToCardinalRotation(norm) else fitToScreen()
+        }
+    }
+
     fun resetZoom() {
+        pendingRestoreRotationDeg = null
         fitToScreen()
     }
 
@@ -171,7 +187,15 @@ class ZoomableImageView @JvmOverloads constructor(
     override fun setImageDrawable(drawable: Drawable?) {
         cancelRotationSnapAnimation()
         super.setImageDrawable(drawable)
-        post { fitToScreen() }
+        post {
+            val restoreDeg = pendingRestoreRotationDeg
+            if (drawable != null && restoreDeg != null && restoreDeg != 0) {
+                pendingRestoreRotationDeg = null
+                fitToCardinalRotation(restoreDeg)
+            } else {
+                fitToScreen()
+            }
+        }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {

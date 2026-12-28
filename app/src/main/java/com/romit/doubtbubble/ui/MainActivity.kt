@@ -176,6 +176,7 @@ class MainActivity : AppCompatActivity() {
     private var openedForVaultPicker = false
     private var hasPromptedBatteryThisSession = false
     private var hasShownLoadWarningToast = false
+    private var activeViewerSnapshotProvider: (() -> ImageViewerDialog.ViewerSnapshot)? = null
 
     private val pickMediaLauncher = registerForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia()
@@ -390,6 +391,30 @@ class MainActivity : AppCompatActivity() {
         applyRestoredUiState()
 
         handleIncomingIntent(intent)
+
+        savedInstanceState?.let { state ->
+            val currentId = state.getString(STATE_VIEWER_CURRENT_ID)?.takeIf { it.isNotBlank() }
+            val savedIds = state.getStringArrayList(STATE_VIEWER_ITEM_IDS)
+            if (currentId != null && !savedIds.isNullOrEmpty()) {
+                val restoredRot = state.getInt(STATE_VIEWER_ROTATION_DEG, 0)
+                val restoredControls = state.getBoolean(STATE_VIEWER_CONTROLS_VISIBLE, true)
+                binding.root.post {
+                    if (isFinishing || isDestroyed) return@post
+                    val items = savedIds.mapNotNull { id -> repository.getDoubtById(id)?.takeUnless { it.trashed } }
+                    if (items.isNotEmpty()) {
+                        val idx = items.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
+                        openImageViewer(
+                            items = items,
+                            startIndex = idx,
+                            sourceRect = null,
+                            skipEntranceAnimation = true,
+                            initialRotationDeg = restoredRot,
+                            initialControlsVisible = restoredControls
+                        )
+                    }
+                }
+            }
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -412,6 +437,12 @@ class MainActivity : AppCompatActivity() {
         outState.putBoolean(STATE_OPENED_FOR_PROJECTION_ONLY, openedForProjectionOnly)
         outState.putBoolean(STATE_OPENED_FOR_VAULT_PICKER, openedForVaultPicker)
         savePendingImageTarget(outState)
+        activeViewerSnapshotProvider?.invoke()?.let { snap ->
+            outState.putStringArrayList(STATE_VIEWER_ITEM_IDS, ArrayList(snap.itemIds))
+            outState.putString(STATE_VIEWER_CURRENT_ID, snap.currentItemId)
+            outState.putInt(STATE_VIEWER_ROTATION_DEG, snap.rotationDeg)
+            outState.putBoolean(STATE_VIEWER_CONTROLS_VISIBLE, snap.controlsVisible)
+        }
     }
 
     private fun savePendingImageTarget(outState: Bundle) {
@@ -577,21 +608,10 @@ class MainActivity : AppCompatActivity() {
                 val rect = Rect(loc[0], loc[1], loc[0] + sourceView.width, loc[1] + sourceView.height)
                 val ordered = recentAdapter.getDisplayedItems()
                 val startIdx = ordered.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
-                ImageViewerDialog.show(
-                    context = this,
+                openImageViewer(
                     items = ordered.ifEmpty { listOf(item) },
                     startIndex = startIdx,
-                    sourceRect = rect,
-                    onEditClick = { target ->
-                        DoubtEditorDialogs.showEditDialog(this, repository, dialogThumbExecutor, target) {
-                            DoubtShareHelper.shareDoubt(this, it)
-                        }
-                    },
-                    onImageRotated = { rotatedPath ->
-                        recentAdapter.evictThumbnail(rotatedPath)
-                        vaultItemsAdapter.evictThumbnail(rotatedPath)
-                    },
-                    onShareClick = { DoubtShareHelper.shareDoubt(this, it) }
+                    sourceRect = rect
                 )
             },
             onShareClick = { item -> DoubtShareHelper.shareDoubt(this, item) },
@@ -752,6 +772,7 @@ class MainActivity : AppCompatActivity() {
             },
             isSwipeEnabled = { !isSelectionMode }
         )
+        binding.rvDoubts.addOnItemTouchListener(recentSwipeCallback.gestureGateListener)
         ItemTouchHelper(recentSwipeCallback).attachToRecyclerView(binding.rvDoubts)
         binding.rvDoubts.setRecyclerListener { holder ->
             recentSwipeCallback.flushPendingForView(holder.itemView)
@@ -856,21 +877,10 @@ class MainActivity : AppCompatActivity() {
                 val rect = Rect(loc[0], loc[1], loc[0] + sourceView.width, loc[1] + sourceView.height)
                 val ordered = vaultItemsAdapter.getDisplayedItems()
                 val startIdx = ordered.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
-                ImageViewerDialog.show(
-                    context = this,
+                openImageViewer(
                     items = ordered.ifEmpty { listOf(item) },
                     startIndex = startIdx,
-                    sourceRect = rect,
-                    onEditClick = { target ->
-                        DoubtEditorDialogs.showEditDialog(this, repository, dialogThumbExecutor, target) {
-                            DoubtShareHelper.shareDoubt(this, it)
-                        }
-                    },
-                    onImageRotated = { rotatedPath ->
-                        recentAdapter.evictThumbnail(rotatedPath)
-                        vaultItemsAdapter.evictThumbnail(rotatedPath)
-                    },
-                    onShareClick = { DoubtShareHelper.shareDoubt(this, it) }
+                    sourceRect = rect
                 )
             },
             onShareClick = { item -> DoubtShareHelper.shareDoubt(this, item) },
@@ -1018,6 +1028,7 @@ class MainActivity : AppCompatActivity() {
             isSwipeEnabled = { !isSelectionMode },
             canSwipeHolder = { vh -> vh.bindingAdapter === vaultItemsAdapter }
         )
+        binding.rvVault.addOnItemTouchListener(vaultSwipeCallback.gestureGateListener)
         vaultItemsSwipeHelper = ItemTouchHelper(vaultSwipeCallback)
         vaultItemsSwipeHelper.attachToRecyclerView(binding.rvVault)
         binding.rvVault.setRecyclerListener { holder ->
@@ -4978,6 +4989,42 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun openImageViewer(
+        items: List<DoubtItem>,
+        startIndex: Int,
+        sourceRect: Rect?,
+        skipEntranceAnimation: Boolean = false,
+        initialRotationDeg: Int = 0,
+        initialControlsVisible: Boolean = true
+    ) {
+        if (isFinishing || isDestroyed) return
+        ImageViewerDialog.show(
+            context = this,
+            items = items,
+            startIndex = startIndex,
+            sourceRect = sourceRect,
+            skipEntranceAnimation = skipEntranceAnimation,
+            initialRotationDeg = initialRotationDeg,
+            initialControlsVisible = initialControlsVisible,
+            onSnapshotProviderReady = { provider ->
+                activeViewerSnapshotProvider = provider
+            },
+            onUserDismiss = {
+                activeViewerSnapshotProvider = null
+            },
+            onEditClick = { target ->
+                DoubtEditorDialogs.showEditDialog(this, repository, dialogThumbExecutor, target) {
+                    DoubtShareHelper.shareDoubt(this, it)
+                }
+            },
+            onImageRotated = { rotatedPath ->
+                recentAdapter.evictThumbnail(rotatedPath)
+                vaultItemsAdapter.evictThumbnail(rotatedPath)
+            },
+            onShareClick = { DoubtShareHelper.shareDoubt(this, it) }
+        )
+    }
+
     companion object {
         private const val TAG = "MainActivity"
         const val EXTRA_REQUEST_PROJECTION = "extra_request_projection"
@@ -5027,5 +5074,9 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_PENDING_PROJECTION_ONLY = "state_pending_projection_only"
         private const val STATE_OPENED_FOR_PROJECTION_ONLY = "state_opened_for_projection_only"
         private const val STATE_OPENED_FOR_VAULT_PICKER = "state_opened_for_vault_picker"
+        private const val STATE_VIEWER_ITEM_IDS = "state_viewer_item_ids"
+        private const val STATE_VIEWER_CURRENT_ID = "state_viewer_current_id"
+        private const val STATE_VIEWER_ROTATION_DEG = "state_viewer_rotation_deg"
+        private const val STATE_VIEWER_CONTROLS_VISIBLE = "state_viewer_controls_visible"
     }
 }

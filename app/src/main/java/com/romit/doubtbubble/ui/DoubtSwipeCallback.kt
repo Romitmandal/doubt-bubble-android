@@ -8,11 +8,14 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Build
 import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import androidx.core.content.ContextCompat
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.card.MaterialCardView
 import com.romit.doubtbubble.R
 import com.romit.doubtbubble.data.SessionPrefs
 import com.romit.doubtbubble.model.DoubtItem
@@ -23,7 +26,8 @@ import kotlin.math.abs
  * Horizontal swipe callback restricted strictly to DoubtRow cards:
  * - Swipe RIGHT -> Toggle Solved ("Mark solved" green sweep + check icon, or "Mark unsolved" muted sweep + close icon + haptic tick)
  * - Swipe LEFT  -> Save to Vault / Move (indigo sweep + bookmark icon + haptic tick)
- * Returns smoothly with a spatial spring instead of snapping abruptly to 0.
+ * Enforces strict horizontal gesture locking so vertical scrolling never triggers swipe,
+ * triggers strictly once per completed drag past threshold, and resets cleanly on release.
  */
 class DoubtSwipeCallback(
     context: Context,
@@ -35,8 +39,11 @@ class DoubtSwipeCallback(
     private val canSwipeHolder: (RecyclerView.ViewHolder) -> Boolean = { true }
 ) : ItemTouchHelper.SimpleCallback(0, ItemTouchHelper.LEFT or ItemTouchHelper.RIGHT) {
 
+    private data class SwipeKey(val itemId: String, val isSolved: Boolean)
+
     private val density = context.resources.displayMetrics.density
     private val dp = { v: Float -> v * density }
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
     private val solveBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.swipe_solve_bg)
@@ -75,19 +82,103 @@ class DoubtSwipeCallback(
     private val pendingResetRunnables = WeakHashMap<View, Runnable>()
     private val suppressedDrawViews = WeakHashMap<View, Boolean>()
     private val resettingViews = WeakHashMap<View, Boolean>()
+    private val activeSwipeKeys = WeakHashMap<View, SwipeKey>()
+
+    // Strict horizontal vs vertical gesture lock evaluated BEFORE ItemTouchHelper intercepts.
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
+    private var downX = 0f
+    private var downY = 0f
+    private var gestureLock = LOCK_UNDECIDED
+    private var swipedInCurrentGesture = false
+    private var lastDispatchedKeyForGesture: SwipeKey? = null
+
+    /**
+     * Register on the RecyclerView BEFORE attaching ItemTouchHelper so vertical drags and
+     * diagonal scrolls lock to LOCK_VERTICAL before ItemTouchHelper queries getSwipeDirs().
+     */
+    val gestureGateListener: RecyclerView.OnItemTouchListener = object : RecyclerView.OnItemTouchListener {
+        override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    activePointerId = e.getPointerId(0)
+                    downX = e.x
+                    downY = e.y
+                    gestureLock = LOCK_UNDECIDED
+                    swipedInCurrentGesture = false
+                    lastDispatchedKeyForGesture = null
+                    lastThresholdPosition = RecyclerView.NO_POSITION
+                    lastThresholdCrossed = false
+                    // Clear stale suppressed state for the touched card once it is at rest so a
+                    // fresh deliberate swipe works cleanly without replaying the old action.
+                    rv.findChildViewUnder(e.x, e.y)?.let { child ->
+                        if (resettingViews[child] != true && abs(child.translationX) <= 1f) {
+                            suppressedDrawViews.remove(child)
+                            activeSwipeKeys.remove(child)
+                        }
+                    }
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    if (e.pointerCount > 1 && gestureLock == LOCK_UNDECIDED) {
+                        gestureLock = LOCK_VERTICAL
+                    }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (gestureLock == LOCK_UNDECIDED && activePointerId != MotionEvent.INVALID_POINTER_ID) {
+                        val idx = e.findPointerIndex(activePointerId)
+                        if (idx >= 0) {
+                            val absDx = abs(e.getX(idx) - downX)
+                            val absDy = abs(e.getY(idx) - downY)
+                            if (absDx > touchSlop && absDx > absDy * HORIZONTAL_BIAS_RATIO) {
+                                gestureLock = LOCK_HORIZONTAL
+                            } else if (absDy > touchSlop) {
+                                gestureLock = LOCK_VERTICAL
+                            }
+                        }
+                    }
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    val upIdx = e.actionIndex
+                    if (e.getPointerId(upIdx) == activePointerId) {
+                        val nextIdx = if (upIdx == 0) 1 else 0
+                        if (nextIdx < e.pointerCount) {
+                            activePointerId = e.getPointerId(nextIdx)
+                            downX = e.getX(nextIdx)
+                            downY = e.getY(nextIdx)
+                        } else {
+                            activePointerId = MotionEvent.INVALID_POINTER_ID
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    gestureLock = LOCK_UNDECIDED
+                    swipedInCurrentGesture = false
+                    lastDispatchedKeyForGesture = null
+                }
+            }
+            return false
+        }
+
+        override fun onTouchEvent(rv: RecyclerView, e: MotionEvent) = Unit
+
+        override fun onRequestDisallowInterceptTouchEvent(disallowIntercept: Boolean) = Unit
+    }
 
     override fun getSwipeDirs(
         recyclerView: RecyclerView,
         viewHolder: RecyclerView.ViewHolder
     ): Int {
         if (!isSwipeEnabled() || !canSwipeHolder(viewHolder)) return 0
+        if (swipedInCurrentGesture || gestureLock != LOCK_HORIZONTAL) return 0
         val pos = viewHolder.bindingAdapterPosition
         if (pos == RecyclerView.NO_POSITION) return 0
-        return if (getRowAt(pos) is DoubtAdapter.Row.DoubtRow) {
-            ItemTouchHelper.LEFT or ItemTouchHelper.RIGHT
-        } else {
-            0
+        val row = getRowAt(pos) as? DoubtAdapter.Row.DoubtRow ?: return 0
+        val key = SwipeKey(row.doubt.id, row.doubt.isEffectivelySolved)
+        if (key == lastDispatchedKeyForGesture) return 0
+        if (suppressedDrawViews[viewHolder.itemView] == true || resettingViews[viewHolder.itemView] == true) {
+            return 0
         }
+        return ItemTouchHelper.LEFT or ItemTouchHelper.RIGHT
     }
 
     override fun onMove(
@@ -97,6 +188,12 @@ class DoubtSwipeCallback(
     ): Boolean = false
 
     override fun getSwipeThreshold(viewHolder: RecyclerView.ViewHolder): Float = SWIPE_THRESHOLD
+
+    override fun getSwipeEscapeVelocity(defaultValue: Float): Float =
+        defaultValue * SWIPE_ESCAPE_VELOCITY_MULTIPLIER
+
+    override fun getSwipeVelocityThreshold(defaultValue: Float): Float =
+        defaultValue * SWIPE_VELOCITY_THRESHOLD_MULTIPLIER
 
     override fun getAnimationDuration(
         recyclerView: RecyclerView,
@@ -141,12 +238,19 @@ class DoubtSwipeCallback(
         val pos = viewHolder.bindingAdapterPosition
         if (pos == RecyclerView.NO_POSITION) return
         val row = getRowAt(pos) as? DoubtAdapter.Row.DoubtRow ?: return
+        val doubt = row.doubt
+        val key = SwipeKey(doubt.id, doubt.isEffectivelySolved)
+        if (swipedInCurrentGesture || key == lastDispatchedKeyForGesture) {
+            resetViewVisualState(viewHolder.itemView, viewHolder)
+            return
+        }
+        swipedInCurrentGesture = true
+        lastDispatchedKeyForGesture = key
         lastThresholdPosition = RecyclerView.NO_POSITION
         lastThresholdCrossed = false
 
         val itemView = viewHolder.itemView
-        val adapter = viewHolder.bindingAdapter
-        val doubt = row.doubt
+        activeSwipeKeys[itemView] = key
         // Flush any prior unfinished swipe action and cancel competing animations before starting reset.
         pendingResetRunnables.remove(itemView)?.let { itemView.removeCallbacks(it) }
         itemView.animate().cancel()
@@ -177,8 +281,8 @@ class DoubtSwipeCallback(
                 }
             }
         }
-        // Dispatch immediately so clearView(), rapid re-swipes, or external refreshes can never
-        // drop the action or leave an orphaned callback in pendingSwipeActions.
+        // Dispatch strictly once immediately so clearView(), rapid re-swipes, or external refreshes
+        // can never drop or replay the action.
         dispatchAction()
 
         var finished = false
@@ -187,24 +291,10 @@ class DoubtSwipeCallback(
                 finished = true
                 pendingResetRunnables.remove(itemView)?.let { itemView.removeCallbacks(it) }
                 resettingViews.remove(itemView)
+                activeSwipeKeys.remove(itemView)
                 resetViewVisualState(itemView, viewHolder)
                 itemView.invalidate()
                 attachedRecyclerView?.invalidate()
-                // Notify only AFTER translationX is fully reset to 0f (never mid-translation) and
-                // only if clearView() hasn't already cleared ItemTouchHelper's mPendingCleanup.
-                val rv = attachedRecyclerView
-                if (rv != null) {
-                    rv.post {
-                        val curPos = viewHolder.bindingAdapterPosition
-                        if (curPos != RecyclerView.NO_POSITION &&
-                            suppressedDrawViews[itemView] == true &&
-                            abs(itemView.translationX) <= 0.5f &&
-                            !rv.isComputingLayout
-                        ) {
-                            adapter?.notifyItemChanged(curPos)
-                        }
-                    }
-                }
             }
         }
 
@@ -244,9 +334,20 @@ class DoubtSwipeCallback(
 
         attachedRecyclerView = recyclerView
         val itemView = viewHolder.itemView
+        if (swipedInCurrentGesture || suppressedDrawViews[itemView] == true) {
+            // Block stale ItemTouchHelper RecoverAnimation redraws and prevent the card from
+            // snapping back to old dX during or immediately after a completed swipe.
+            if (resettingViews[itemView] != true) {
+                resetViewVisualState(itemView, viewHolder)
+            }
+            return
+        }
         if (isCurrentlyActive) {
+            if (gestureLock != LOCK_HORIZONTAL) {
+                resetViewVisualState(itemView, viewHolder)
+                return
+            }
             pendingResetRunnables.remove(itemView)?.let { itemView.removeCallbacks(it) }
-            suppressedDrawViews.remove(itemView)
             resettingViews.remove(itemView)
             itemView.animate().cancel()
             MotionTokens.cancelViewSprings(
@@ -257,13 +358,6 @@ class DoubtSwipeCallback(
             pendingSwipeActions.remove(itemView)?.let { pending ->
                 itemView.post { pending() }
             }
-        } else if (suppressedDrawViews[itemView] == true) {
-            // ItemTouchHelper keeps invoking onChildDraw with the old swiped dX while the view sits
-            // in mPendingCleanup. Never redraw the background or overwrite our reset translationX.
-            if (resettingViews[itemView] != true) {
-                resetViewVisualState(itemView, viewHolder)
-            }
-            return
         }
         if (itemView.width <= 0) {
             if (!isCurrentlyActive) resetViewVisualState(itemView, viewHolder)
@@ -299,14 +393,21 @@ class DoubtSwipeCallback(
             }
         }
 
-        val radius = dp(16f)
-        val insetBottom = dp(13f)
-        val insetStart = dp(4f)
-        val insetEnd = dp(4f)
+        // Match the swipe background strictly to the MaterialCardView's exact layout bounds
+        // (margins are outside left/top/right/bottom) and exact corner radius so no sharp
+        // edges peek out behind the sliding card.
+        val radius = (itemView as? MaterialCardView)?.radius
+            ?: itemView.resources.getDimension(R.dimen.radius_lg)
+        bgRect.set(
+            itemView.left.toFloat(),
+            itemView.top.toFloat(),
+            itemView.right.toFloat(),
+            itemView.bottom.toFloat()
+        )
         val progress = (abs(clampedDx) / dp(84f)).coerceIn(0f, 1f)
         val iconScale = if (crossed) 1.15f else 0.72f + 0.28f * progress
         val iconSize = (dp(22f) * iconScale).toInt()
-        val cy = itemView.top + (itemView.height - insetBottom) / 2f
+        val cy = itemView.top + itemView.height / 2f
 
         if (clampedDx > 1f) {
             val row = if (pos != RecyclerView.NO_POSITION) getRowAt(pos) as? DoubtAdapter.Row.DoubtRow else null
@@ -315,16 +416,10 @@ class DoubtSwipeCallback(
             val icon = if (isSolved) unsolveIcon else checkIcon
             val text = if (isSolved) "Mark unsolved" else "Mark solved"
 
-            bgRect.set(
-                itemView.left + insetStart,
-                itemView.top.toFloat(),
-                itemView.right - insetEnd,
-                itemView.bottom - insetBottom
-            )
             bgPaint.alpha = (progress * 255).toInt()
             c.drawRoundRect(bgRect, radius, radius, bgPaint)
 
-            val iconLeft = (itemView.left + insetStart + dp(14f)).toInt()
+            val iconLeft = (itemView.left + dp(16f)).toInt()
             val iconTop = (cy - iconSize / 2f).toInt()
             icon?.setBounds(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize)
             icon?.alpha = (progress * 255).toInt()
@@ -335,16 +430,10 @@ class DoubtSwipeCallback(
             val textY = cy - (labelPaint.descent() + labelPaint.ascent()) / 2f
             c.drawText(text, iconLeft + iconSize + dp(6f), textY, labelPaint)
         } else if (clampedDx < -1f) {
-            bgRect.set(
-                itemView.left + insetStart,
-                itemView.top.toFloat(),
-                itemView.right - insetEnd,
-                itemView.bottom - insetBottom
-            )
             vaultBgPaint.alpha = (progress * 255).toInt()
             c.drawRoundRect(bgRect, radius, radius, vaultBgPaint)
 
-            val iconRight = (itemView.right - insetEnd - dp(18f)).toInt()
+            val iconRight = (itemView.right - dp(18f)).toInt()
             val iconLeft = iconRight - iconSize
             val iconTop = (cy - iconSize / 2f).toInt()
             vaultIcon?.setBounds(iconLeft, iconTop, iconRight, iconTop + iconSize)
@@ -365,6 +454,7 @@ class DoubtSwipeCallback(
         pendingSwipeActions.remove(view)
         resettingViews.remove(view)
         suppressedDrawViews.remove(view)
+        activeSwipeKeys.remove(view)
         view.animate().cancel()
         MotionTokens.cancelViewSprings(
             view,
@@ -380,6 +470,7 @@ class DoubtSwipeCallback(
         pendingResetRunnables.remove(view)?.let { view.removeCallbacks(it) }
         resettingViews.remove(view)
         suppressedDrawViews.remove(view)
+        activeSwipeKeys.remove(view)
         view.animate().cancel()
         MotionTokens.cancelViewSprings(
             view,
@@ -408,6 +499,7 @@ class DoubtSwipeCallback(
         pendingResetRunnables.remove(itemView)?.let { itemView.removeCallbacks(it) }
         resettingViews.remove(itemView)
         suppressedDrawViews.remove(itemView)
+        activeSwipeKeys.remove(itemView)
         val pos = viewHolder.bindingAdapterPosition
         if (pos == RecyclerView.NO_POSITION) {
             flushPendingForView(itemView)
@@ -419,7 +511,13 @@ class DoubtSwipeCallback(
     }
 
     companion object {
-        private const val SWIPE_THRESHOLD = 0.28f
+        private const val LOCK_UNDECIDED = 0
+        private const val LOCK_HORIZONTAL = 1
+        private const val LOCK_VERTICAL = 2
+        private const val HORIZONTAL_BIAS_RATIO = 1.5f
+        private const val SWIPE_THRESHOLD = 0.38f
+        private const val SWIPE_ESCAPE_VELOCITY_MULTIPLIER = 4.5f
+        private const val SWIPE_VELOCITY_THRESHOLD_MULTIPLIER = 1.6f
         private const val MAX_SWIPE_FRACTION = 0.48f
         private const val SWIPE_RESET_TIMEOUT_MS = 240L
     }

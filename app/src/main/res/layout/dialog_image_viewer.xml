@@ -7,7 +7,7 @@
     android:background="@android:color/transparent"
     android:clipChildren="false"
     android:clipToPadding="false"
-    android:fitsSystemWindows="true">
+    android:fitsSystemWindows="false">
 
     <View
         android:id="@+id/vViewerScrim"

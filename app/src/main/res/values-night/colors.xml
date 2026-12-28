@@ -73,7 +73,7 @@
     <color name="overlay_ripple">#33FFFFFF</color>
 
     <!-- Fullscreen Image Viewer -->
-    <color name="viewer_scrim">#F50A0D12</color>
+    <color name="viewer_scrim">#FF000000</color>
     <color name="viewer_chrome_bg">#CC0F131B</color>
     <color name="viewer_chrome_divider">#26FFFFFF</color>
     <color name="viewer_text_primary">#F0F3F8</color>
